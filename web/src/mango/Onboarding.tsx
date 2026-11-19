@@ -1,0 +1,349 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import './onboarding.css';
+
+export type OnboardingChoice = { clusterIds: number[]; artists: string[] };
+
+type ClusterSample = { id: number; artist: string; title: string };
+
+type Cluster = {
+  id: number;
+  label: string;
+  count: number;
+  cover_url: string | null;
+  samples: ClusterSample[];
+};
+
+const API = 'http://127.0.0.1:4540';
+const MIN_CLUSTERS = 3;
+const MAX_CLUSTERS = 5;
+
+function toSamples(raw: unknown): ClusterSample[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ClusterSample[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const id = Number(r.id);
+    if (!Number.isFinite(id)) continue;
+    out.push({
+      id,
+      artist: typeof r.artist === 'string' ? r.artist : '',
+      title: typeof r.title === 'string' ? r.title : '',
+    });
+  }
+  return out;
+}
+
+/** Терпимый разбор ответа: массив кластеров или { clusters: [...] }. */
+function toClusters(payload: unknown): Cluster[] {
+  const raw = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === 'object' && Array.isArray((payload as { clusters?: unknown }).clusters)
+      ? (payload as { clusters: unknown[] }).clusters
+      : [];
+  const out: Cluster[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const id = Number(r.id);
+    if (!Number.isFinite(id)) continue;
+    const label = typeof r.label === 'string' && r.label.trim() ? r.label.trim() : `Кластер ${id}`;
+    out.push({
+      id,
+      label,
+      count: Number.isFinite(Number(r.count)) ? Number(r.count) : 0,
+      cover_url: typeof r.cover_url === 'string' && r.cover_url ? r.cover_url : null,
+      samples: toSamples(r.samples),
+    });
+  }
+  return out;
+}
+
+export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoice) => void }) {
+  const [clusters, setClusters] = useState<Cluster[]>([]);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [attempt, setAttempt] = useState(0);
+
+  const [step, setStep] = useState<1 | 2>(1);
+  const [selected, setSelected] = useState<number[]>([]);
+  const [artists, setArtists] = useState<string[]>([]);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<OnboardingChoice | null>(null);
+  const [broken, setBroken] = useState<number[]>([]);
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    let alive = true;
+    setStatus('loading');
+    fetch(`${API}/onboarding/clusters`, { signal: ctrl.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data) => {
+        if (!alive) return;
+        const list = toClusters(data);
+        setClusters(list);
+        setStatus(list.length ? 'ready' : 'error');
+      })
+      .catch(() => {
+        if (!alive) return;
+        setStatus('error');
+      });
+    return () => {
+      alive = false;
+      ctrl.abort();
+    };
+  }, [attempt]);
+
+  useEffect(() => {
+    if (step === 2) inputRef.current?.focus();
+  }, [step]);
+
+  const toggle = useCallback((id: number) => {
+    setSelected((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= MAX_CLUSTERS) return prev;
+      return [...prev, id];
+    });
+  }, []);
+
+  const addArtist = useCallback(() => {
+    const name = draft.trim().replace(/\s+/g, ' ');
+    if (!name) return;
+    setArtists((prev) => (prev.some((a) => a.toLowerCase() === name.toLowerCase()) ? prev : [...prev, name]));
+    setDraft('');
+  }, [draft]);
+
+  const removeArtist = useCallback((name: string) => {
+    setArtists((prev) => prev.filter((a) => a !== name));
+  }, []);
+
+  const canNext = selected.length >= MIN_CLUSTERS;
+
+  const finish = useCallback(
+    async (artistList: string[]) => {
+      if (busy) return;
+      const choice: OnboardingChoice = { clusterIds: [...selected], artists: [...artistList] };
+      setBusy(true);
+      setError(null);
+      setPending(null);
+      try {
+        const res = await fetch(`${API}/onboarding/choice`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(choice),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        onDone(choice);
+      } catch {
+        setError('Не удалось сохранить выбор. Проверьте, что плеер запущен.');
+        setPending(choice);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, onDone, selected],
+  );
+
+  const counter = useMemo(() => {
+    const n = selected.length;
+    if (n < MIN_CLUSTERS) return `Выбрано ${n}. Нужно минимум ${MIN_CLUSTERS}, максимум ${MAX_CLUSTERS}.`;
+    return `Выбрано ${n} из ${MAX_CLUSTERS}. Можно переходить дальше.`;
+  }, [selected.length]);
+
+  return (
+    <div className="onb" role="dialog" aria-modal="true" aria-labelledby="onb-title">
+      <div className="onb-panel">
+        <header className="onb-head">
+          <div>
+            <p className="onb-kicker">Шаг {step} из 2</p>
+            <h1 className="onb-title" id="onb-title">
+              {step === 1 ? 'С чего начнём?' : 'Кого вы слушаете?'}
+            </h1>
+            <p className="onb-sub">
+              {step === 1
+                ? 'Выберите 3–5 подборок — по ним соберём первый профиль вкуса.'
+                : 'Добавьте любимых исполнителей по одному. Этот шаг можно пропустить.'}
+            </p>
+          </div>
+        </header>
+
+        {step === 1 && status === 'loading' && (
+          <div className="onb-grid" aria-busy="true" aria-label="Загрузка подборок">
+            {Array.from({ length: 8 }, (_, i) => (
+              <div className="onb-skel" key={i} />
+            ))}
+          </div>
+        )}
+
+        {step === 1 && status === 'error' && (
+          <div className="onb-state">
+            <p className="onb-state-title">Подборки не загрузились</p>
+            <p className="onb-state-sub">Сервер каталога не ответил. Можно повторить или продолжить без выбора.</p>
+            <div className="onb-row">
+              <button type="button" className="onb-btn onb-btn-primary" onClick={() => setAttempt((n) => n + 1)}>
+                Повторить
+              </button>
+              <button
+                type="button"
+                className="onb-btn"
+                onClick={() => onDone({ clusterIds: [], artists: [] })}
+              >
+                Пропустить
+              </button>
+            </div>
+          </div>
+        )}
+
+        {step === 1 && status === 'ready' && (
+          <>
+            <div className="onb-grid" role="group" aria-label="Подборки">
+              {clusters.map((c) => {
+                const on = selected.includes(c.id);
+                const disabled = !on && selected.length >= MAX_CLUSTERS;
+                return (
+                  <button
+                    type="button"
+                    key={c.id}
+                    className="onb-tile"
+                    aria-pressed={on}
+                    aria-label={`${c.label}, треков: ${c.count}`}
+                    disabled={disabled}
+                    onClick={() => toggle(c.id)}
+                  >
+                    <span className="onb-art">
+                      {c.cover_url && !broken.includes(c.id) ? (
+                        <img
+                          src={c.cover_url}
+                          alt=""
+                          loading="lazy"
+                          onError={() => setBroken((prev) => [...prev, c.id])}
+                        />
+                      ) : (
+                        <span className="onb-mono" aria-hidden="true">
+                          {c.label.slice(0, 1).toUpperCase()}
+                        </span>
+                      )}
+                      {on && <span className="onb-tick" aria-hidden="true" />}
+                    </span>
+                    <span className="onb-tile-label">{c.label}</span>
+                    <span className="onb-tile-meta">{c.count} треков</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <footer className="onb-foot">
+              <p className="onb-counter" aria-live="polite">
+                {counter}
+              </p>
+              <div className="onb-row">
+                <button
+                  type="button"
+                  className="onb-btn onb-btn-primary"
+                  disabled={!canNext}
+                  onClick={() => setStep(2)}
+                >
+                  Далее
+                </button>
+              </div>
+            </footer>
+          </>
+        )}
+
+        {step === 2 && (
+          <>
+            <div className="onb-artists">
+              <div className="onb-add">
+                <input
+                  ref={inputRef}
+                  className="onb-input"
+                  type="text"
+                  value={draft}
+                  placeholder="Например, Кино"
+                  aria-label="Имя исполнителя"
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ',') {
+                      e.preventDefault();
+                      addArtist();
+                    }
+                    if (e.key === 'Backspace' && !draft && artists.length) {
+                      removeArtist(artists[artists.length - 1]);
+                    }
+                  }}
+                />
+                <button type="button" className="onb-btn" onClick={addArtist} disabled={!draft.trim()}>
+                  Добавить
+                </button>
+              </div>
+
+              {artists.length ? (
+                <ul className="onb-chips" aria-label="Выбранные исполнители">
+                  {artists.map((a) => (
+                    <li className="onb-chip" key={a}>
+                      <span>{a}</span>
+                      <button
+                        type="button"
+                        className="onb-chip-x"
+                        aria-label={`Убрать ${a}`}
+                        onClick={() => removeArtist(a)}
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="onb-hint">Пока никого нет. Пропустите шаг, если не хотите перечислять.</p>
+              )}
+            </div>
+
+            {error && (
+              <div className="onb-error" role="alert">
+                <p>{error}</p>
+                {pending && (
+                  <button type="button" className="onb-link" onClick={() => onDone(pending)}>
+                    Продолжить без сохранения
+                  </button>
+                )}
+              </div>
+            )}
+
+            <footer className="onb-foot">
+              <p className="onb-counter">
+                Исполнителей: {artists.length}
+              </p>
+              <div className="onb-row">
+                <button type="button" className="onb-btn" onClick={() => setStep(1)} disabled={busy}>
+                  Назад
+                </button>
+                <button
+                  type="button"
+                  className="onb-btn"
+                  onClick={() => finish([])}
+                  disabled={busy || pending !== null}
+                >
+                  Пропустить
+                </button>
+                <button
+                  type="button"
+                  className="onb-btn onb-btn-primary"
+                  onClick={() => finish(artists)}
+                  disabled={busy || pending !== null}
+                >
+                  {busy ? 'Сохраняем…' : 'Готово'}
+                </button>
+              </div>
+            </footer>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

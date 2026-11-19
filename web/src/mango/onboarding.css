@@ -1,0 +1,256 @@
+/* Экран холодного старта. Только переменные из tokens.css, без новых цветов,
+   градиентов, свечений и эмодзи. Все классы с префиксом .onb-. */
+
+.onb {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  overflow-y: auto;
+  padding: 40px 24px;
+  background: var(--bg);
+  color: var(--txt);
+  animation: onbIn var(--dur-2) var(--ease);
+}
+
+@keyframes onbIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.onb-panel {
+  width: 100%;
+  max-width: 1080px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.onb-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.onb-kicker {
+  font-size: 11px;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--txt-2);
+  margin-bottom: 8px;
+}
+.onb-title {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -.02em;
+  line-height: 1.1;
+}
+.onb-sub { margin-top: 8px; font-size: 14.5px; color: var(--txt-2); max-width: 62ch; line-height: 1.45; }
+
+/* --- сетка плиток --- */
+.onb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+  gap: 14px;
+}
+
+.onb-skel {
+  height: 196px;
+  border-radius: var(--radius-1, 12px);
+  background: var(--card);
+  border: 1px solid var(--line);
+  opacity: .55;
+}
+
+.onb-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 0 12px;
+  overflow: hidden;
+  text-align: left;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-1, 12px);
+  color: var(--txt);
+  transition: border-color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+.onb-tile:hover { border-color: var(--line-2); background: var(--card-hi); }
+.onb-tile:active { transform: scale(.99); }
+.onb-tile[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--card));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.onb-tile[disabled] { opacity: .4; pointer-events: none; }
+
+.onb-art {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  margin-bottom: 10px;
+  background: var(--bg-3);
+  overflow: hidden;
+}
+.onb-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.onb-mono {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 40px;
+  font-weight: 800;
+  letter-spacing: -.02em;
+  color: color-mix(in srgb, var(--accent) 45%, var(--txt-2));
+}
+.onb-tick {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.onb-tick::after {
+  content: '';
+  position: absolute;
+  left: 7px;
+  top: 5px;
+  width: 6px;
+  height: 10px;
+  border-right: 2px solid var(--bg);
+  border-bottom: 2px solid var(--bg);
+  transform: rotate(40deg);
+}
+
+.onb-tile-label {
+  padding: 0 12px;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.onb-tile-meta { padding: 0 12px; font-size: 12px; color: var(--txt-2); }
+
+/* --- подвал и кнопки --- */
+.onb-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.onb-counter { font-size: 13px; color: var(--txt-2); }
+.onb-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+.onb-btn {
+  height: 42px;
+  padding: 0 20px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background: transparent;
+  color: var(--txt);
+  font-size: 13.5px;
+  font-weight: 600;
+  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+}
+.onb-btn:hover { background: rgba(255, 255, 255, .07); }
+.onb-btn:active { transform: scale(.97); }
+.onb-btn[disabled] { opacity: .45; pointer-events: none; }
+.onb-btn-primary { background: var(--accent); border-color: transparent; color: var(--bg); }
+.onb-btn-primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--txt)); }
+
+/* --- состояния загрузки/ошибки --- */
+.onb-state {
+  padding: 56px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-1, 12px);
+}
+.onb-state-title { font-size: 17px; font-weight: 700; }
+.onb-state-sub { font-size: 13.5px; color: var(--txt-2); max-width: 46ch; }
+.onb-state .onb-row { margin-top: 8px; }
+
+/* --- шаг с исполнителями --- */
+.onb-artists { display: flex; flex-direction: column; gap: 16px; max-width: 640px; }
+.onb-add { display: flex; gap: 10px; }
+.onb-input {
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  padding: 0 14px;
+  border-radius: var(--radius-1, 12px);
+  border: 1px solid var(--line-2);
+  background: var(--card);
+  color: var(--txt);
+  font-size: 14px;
+}
+.onb-input::placeholder { color: var(--txt-2); }
+.onb-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.onb-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+.onb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 6px 0 12px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--line-2);
+  font-size: 13px;
+}
+.onb-chip-x {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--txt-2);
+  font-size: 15px;
+  line-height: 1;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.onb-chip-x:hover { background: rgba(255, 255, 255, .1); color: var(--txt); }
+
+.onb-hint { font-size: 13px; color: var(--txt-2); }
+
+.onb-error {
+  max-width: 640px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  border-radius: var(--radius-1, 12px);
+  border: 1px solid var(--line-2);
+  background: var(--card);
+  font-size: 13.5px;
+  color: var(--txt);
+}
+.onb-link {
+  font-size: 13px;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  padding: 0;
+}
+
+/* --- клавиатура --- */
+.onb :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.onb-tile:focus-visible { outline-offset: -2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .onb { animation: none; }
+  .onb-tile, .onb-btn, .onb-chip-x { transition: none; }
+  .onb-tile:active, .onb-btn:active { transform: none; }
+}

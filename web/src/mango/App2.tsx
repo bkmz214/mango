@@ -16,12 +16,12 @@ import {
 type Tab = 'wave' | 'search' | 'library' | 'playlists' | 'import'
 type Item = {
   key: string; title: string; artist: string; cover?: string; duration?: number
-  ymId?: string; songId?: string; preview?: string; source?: string
+  ymId?: string; songId?: string; preview?: string; source?: string; reason?: string
 }
 type Dl = { id: string; title: string; artist: string; pct: number; status: string }
 type MixTrack = { artist: string; title: string; songId?: string; score: number; reason: string }
 type MixState = { ready: boolean; evidence: number; results: MixTrack[] }
-type PickItem = { title: string; artist: string; songId?: string; mediaId?: string }
+type PickItem = { key?: string; title: string; artist: string; songId?: string; mediaId?: string }
 type CtxState = { x: number; y: number; item: PickItem; fromPlaylist?: boolean; index?: number }
 
 const EQ_BANDS = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000]
@@ -53,6 +53,7 @@ function sourceOf(it: Item): { id: string; label: string } {
   const s = String(it.source || '').toLowerCase()
   const key = String(it.key || '')
   if (it.songId || key.startsWith('s:')) return { id: 'local', label: 'в библиотеке' }
+  if (s === 'catalog' || key.startsWith('cat:')) return { id: 'catalog', label: 'не в библиотеке' }
   if (it.ymId || s.includes('yandex') || s === 'ym' || key.startsWith('ym:')) return { id: 'yandex', label: 'яндекс' }
   if (s.includes('youtube') || s === 'yt' || key.startsWith('yt:')) return { id: 'youtube', label: 'youtube' }
   if (s.includes('deezer') || s === 'dz' || key.startsWith('dz:')) return { id: 'deezer', label: 'deezer' }
@@ -74,7 +75,7 @@ const normName = (s: string) => String(s || '').toLowerCase().replace(/\.[a-z0-9
 
 function hubToItem(h: HubMedia): Item {
   const ymId = String(h.id || '').startsWith('ym:') ? String(h.id).slice(3) : undefined
-  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source }
+  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason }
 }
 function songToItem(s: Song): Item {
   return { key: 's:' + s.id, title: s.title || '', artist: s.artist || '', cover: s.coverArt ? coverUrl(s.coverArt) : '', duration: s.duration, songId: s.id }
@@ -591,10 +592,10 @@ export default function App2() {
   }, [pos, lyrics.length])
 
   // --- wave ---
-  async function startWave() {
+  async function startWave(seed?: string) {
     setWaveLoading(true)
     try {
-      const r = await hubWave(24)
+      const r = await hubWave(24, seed)
       if (!r.length) { setNote('Волна пуста — в библиотеке нет треков с векторами'); return }
       const items = r.map(hubToItem)
       const fresh = items.filter((x) => !recentRef.current.includes(x.key))
@@ -1018,7 +1019,7 @@ export default function App2() {
               </div>
             )}
           </div>
-          <button className="btn btn-primary" onClick={startWave} disabled={waveLoading}>
+          <button className="btn btn-primary" onClick={() => startWave()} disabled={waveLoading}>
             {waveLoading ? '…' : 'Моя волна'}
           </button>
         </div>
@@ -1038,7 +1039,7 @@ export default function App2() {
                     <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={() => setPlaying((p) => !p)}>
                       <PlayGlyph />
                     </button>
-                    <button className="btn" onClick={startWave}>Обновить</button>
+                    <button className="btn" onClick={() => startWave()}>Обновить</button>
                     <button className="btn" onClick={() => setBig(true)}>Большой экран</button>
                   </div>
                 </div>
@@ -1141,7 +1142,7 @@ export default function App2() {
                   <div className="cover" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
                   <div className="track-main">
                     <div className="track-title">{it.title}</div>
-                    <div className="track-sub">{it.artist}</div>
+                    <div className="track-sub">{it.artist}{it.reason ? ' · ' + it.reason : ''}</div>
                   </div>
                   <SourceBadge item={it} />
                   <div className="track-dur">{fmt(it.duration)}</div>
@@ -1551,6 +1552,9 @@ export default function App2() {
           <div className="pick-back" onClick={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); setCtxMenu(null) }} />
           <div className="ctx-menu" style={{ left: Math.min(ctxMenu.x, Math.max(16, window.innerWidth - 240)), top: Math.min(ctxMenu.y, Math.max(16, window.innerHeight - 200)) }}>
             <button className="ctx-row" onClick={() => { const c = ctxMenu; if (c) openPick({ ...c.item }, c.x, c.y) }}>В плейлист…</button>
+            {String(ctxMenu.item.key || '').startsWith('cat:') && (
+              <button className="ctx-row" onClick={() => { const c = ctxMenu; if (!c) return; const id = String(c.item.key || '').slice(4); setCtxMenu(null); startWave(id) }}>Радио от трека</button>
+            )}
             {ctxMenu.fromPlaylist && plOpen && (
               <button className="ctx-row" onClick={async () => { const c = ctxMenu; if (!c || !plOpen) return; await removeFromPlaylist(plOpen.id, c.index || 0); setPlSongs(await playlistSongs(plOpen.id)); setCtxMenu(null); setNote('Удалено из плейлиста') }}>Удалить из плейлиста</button>
             )}

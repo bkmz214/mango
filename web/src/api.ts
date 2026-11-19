@@ -213,6 +213,7 @@ export async function addToPlaylist(playlistId: string, songId: string) {
 
 export type HubMedia = {
   source?: string
+  reason?: string
   preview?: string
   url?: string
   match?: number
@@ -507,8 +508,9 @@ export async function setStar(id: string, star: boolean) {
 
 export type Station = { id: string; name: string; kind: string; image: string; color?: string }
 
-export async function hubWave(limit = 20): Promise<HubMedia[]> {
-  try { return (JSON.parse(await hubCall('/wave?limit=' + limit)).results ?? []) } catch { return [] }
+export async function hubWave(limit = 20, seed?: string | number): Promise<HubMedia[]> {
+  const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '')
+  try { return (JSON.parse(await hubCall(q)).results ?? []) } catch { return [] }
 }
 
 export type LocalSimilar = { artist: string; title: string; file: string; score: number }
