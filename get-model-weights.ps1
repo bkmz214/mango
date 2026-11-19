@@ -1,10 +1,9 @@
-# Скачивание весов MuQ-MuLan (~2.5-4 ГБ).
-# ЗАПУСКАТЬ С ВКЛЮЧЁННЫМ VPN: с этого интернета большие файлы с HuggingFace
-# обрываются на TLS-хендшейке (см. docs/notes-2026-11-19.md, пункт 7).
+# Downloads MuQ-MuLan weights (~2.5-4 GB) into .hf of this project.
+# RUN WITH VPN ON: large HuggingFace files fail on TLS handshake from this network.
 #
 #   .\get-model-weights.ps1
 #
-# Если и под VPN медленно, попробуй зеркало:
+# If still slow, use the mirror:
 #   $env:HF_ENDPOINT='https://hf-mirror.com'; .\get-model-weights.ps1
 
 $ErrorActionPreference = 'Stop'
@@ -13,7 +12,7 @@ $root = $PSScriptRoot
 $env:HF_HOME = "$root\.hf"
 $py = "$root\embedder\.venv\Scripts\python.exe"
 
-if (-not (Test-Path $py)) { throw "нет venv: $py" }
+if (-not (Test-Path $py)) { throw "venv not found: $py" }
 
 $repos = @(
   'OpenMuQ/MuQ-MuLan-large',
@@ -22,15 +21,17 @@ $repos = @(
 )
 
 foreach ($repo in $repos) {
-  Write-Host "`n=== $repo" -ForegroundColor Cyan
+  Write-Host ""
+  Write-Host "=== $repo" -ForegroundColor Cyan
   & $py -c "from huggingface_hub import snapshot_download; snapshot_download('$repo')"
   if ($LASTEXITCODE -ne 0) {
-    Write-Host "НЕ СКАЧАЛОСЬ: $repo" -ForegroundColor Red
+    Write-Host "FAILED: $repo" -ForegroundColor Red
     exit 1
   }
   Write-Host "ok: $repo" -ForegroundColor Green
 }
 
 $sizeMb = & $py -c "import os,pathlib; p=pathlib.Path(os.environ['HF_HOME']); print(sum(f.stat().st_size for f in p.rglob('*') if f.is_file())//1048576)"
-Write-Host "`nВсего в кэше: $sizeMb МБ" -ForegroundColor Cyan
-Write-Host "Готово. Скажи ассистенту 'веса на месте'."
+Write-Host ""
+Write-Host "Cache size: $sizeMb MB"
+Write-Host "Done. Tell the assistant: weights are in place."
