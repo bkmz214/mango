@@ -1,7 +1,7 @@
 # taste-profile-fixes: Профиль вкуса: веса жанр/артист, смешивание с поведением, стабильные кластеры
 
 - **Tags**: профиль вкуса, волна, онбординг, векторы
-- **Status**: doing · 2026-11-19 19:53:49 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-19 20:09:53 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-19 18:52:09 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -38,3 +38,4 @@
 - 2026-11-19 19:06:39 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Плитки-жанры: 50 подборок + поиск по подписи/тегу (Onboarding.tsx, onboarding.css, hub limit 60); exe пересобран и скопирован; проверено в UI «фонк» → Фонк+Дрифт-фонк; коммит 3a57844
 - 2026-11-19 19:38:16 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Фоновый досчёт профиля + полоска прогресса (hub /onboarding/progress, globalThis.__onbJob, Onboarding.tsx); проверено в UI 5 артистов/evidence 148; коммит d0c8dfe
 - 2026-11-19 19:53:49 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Качество фонда: tools/catalog-artists.mjs (сидинг по артистам, фильтры, --clean), -142 мусора, +188 треков к 46 артистам, тесты 34/34; коммит fefd9e9
+- 2026-11-19 20:09:53 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Связка контуров: переключатель С новым/Только моё, /wave?scope=own, localStorage; проверено в UI; коммит 2bb1b1f
