@@ -209,6 +209,26 @@ async function catalogSearch(q, opts = {}) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1:' + PORT)
+  // --- отладочный лог запросов (HUB_DEBUG=1) ---
+  if (process.env.HUB_DEBUG) {
+    const t0 = Date.now()
+    res.on('finish', () => {
+      try {
+        fs.appendFileSync(path.join(process.cwd(), '.tmp', 'hub-req.log'),
+          `${new Date().toISOString()} ${req.method} ${req.url} origin=${req.headers.origin || '-'} -> ${res.statusCode} ${Date.now() - t0}ms` + String.fromCharCode(10))
+      } catch { /* лог не критичен */ }
+    })
+  }
+  // --- CORS preflight: webview Tauri шлёт OPTIONS перед JSON-POST ---
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Hub-Token, Range, Accept, Authorization',
+      'Access-Control-Max-Age': '86400',
+    })
+    return res.end()
+  }
   // --- обложка плейлиста: последний добавленный трек (или любимые) ---
   if (url.pathname === '/playlist-cover') {
     const plCoverCache = (globalThis.plCoverCache = globalThis.plCoverCache || new Map())

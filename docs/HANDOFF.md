@@ -124,3 +124,17 @@ cp target/release/mango-music.exe ../../MangoMusic.exe
    референс-пак от владельца.
 4. Не забыть: удаление каталожного трека из плейлиста в контекстном меню ещё не подключено
    (роут `track-delete` готов, фронт нет).
+
+## Обновление 2026-11-19 21:10 (починка сохранения онбординга)
+
+- **Найден баг:** в живом приложении онбординг-плитки рисовались и выбирались, но «Готово»
+  падало с «Не удалось сохранить выбор». Причина: `Onboarding.tsx` сохранял выбор обычным
+  `fetch` POST на хаб, а webview не пропускал cross-origin POST (в логе хаба запроса нет вообще;
+  GET плиток при этом работает — он simple request). Все остальные POST в приложении идут
+  через Rust-команду `hub_post` — онбординг был единственным исключением.
+- **Починено:** `hubCall` экспортирован из `api.ts`, `Onboarding.tsx` сохраняет через него.
+  Дополнительно в `hub-server.mjs` добавлен ответ на `OPTIONS` (CORS preflight, 204 +
+  Allow-Methods/Allow-Headers) и отладочный лог запросов при `HUB_DEBUG=1` (`.tmp/hub-req.log`).
+- Проверено серверно: `POST /onboarding/choice` с реальными id плиток → `{ok:true, saved:true,
+  evidence:160}`; `GET /onboarding/status` → `done:true`.
+- `MangoMusic.exe` пересобран (frontend + `cargo build --release`).

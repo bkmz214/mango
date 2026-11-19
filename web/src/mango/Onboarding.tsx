@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './onboarding.css';
+import { hubCall } from '../api';
 
 export type OnboardingChoice = { clusterIds: number[]; artists: string[] };
 
@@ -133,12 +134,10 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
       setError(null);
       setPending(null);
       try {
-        const res = await fetch(`${API}/onboarding/choice`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(choice),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        // Через Rust-прокси: webview не пропускает cross-origin POST на хаб.
+        const raw = await hubCall('/onboarding/choice', JSON.stringify(choice));
+        const parsed = JSON.parse(raw) as { ok?: boolean; error?: string };
+        if (!parsed || parsed.ok !== true) throw new Error(parsed?.error || 'save failed');
         onDone(choice);
       } catch {
         setError('Не удалось сохранить выбор. Проверьте, что плеер запущен.');

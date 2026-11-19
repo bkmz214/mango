@@ -285,7 +285,7 @@ export type HubMedia = {
   explicit?: number
 }
 
-async function hubCall(path: string, body?: string): Promise<string> {
+export async function hubCall(path: string, body?: string): Promise<string> {
   const tauri = (window as any).__TAURI__
   let lastErr = 'hub недоступен'
   for (let i = 0; i < 3; i++) {
