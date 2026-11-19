@@ -45,10 +45,25 @@
 .onb-sub { margin-top: 8px; font-size: 14.5px; color: var(--txt-2); max-width: 62ch; line-height: 1.45; }
 
 /* --- сетка плиток --- */
+.onb-search {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.onb-search-input {
+  max-width: 420px;
+}
+
 .onb-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
   gap: 10px;
+  /* Подборок больше экрана: прокручиваем сетку, чтобы счётчик и «Далее» остались на месте. */
+  max-height: calc(100vh - 420px);
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
 }
 
 .onb-skel {

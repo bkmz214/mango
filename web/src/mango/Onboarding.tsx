@@ -9,6 +9,7 @@ type ClusterSample = { id: number; artist: string; title: string };
 type Cluster = {
   id: number;
   label: string;
+  tag?: string;
   count: number;
   cover_url: string | null;
   samples: ClusterSample[];
@@ -52,6 +53,7 @@ function toClusters(payload: unknown): Cluster[] {
     out.push({
       id,
       label,
+      tag: typeof r.tag === 'string' && r.tag ? r.tag : undefined,
       count: Number.isFinite(Number(r.count)) ? Number(r.count) : 0,
       cover_url: typeof r.cover_url === 'string' && r.cover_url ? r.cover_url : null,
       samples: toSamples(r.samples),
@@ -67,6 +69,7 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
 
   const [step, setStep] = useState<1 | 2>(1);
   const [selected, setSelected] = useState<number[]>([]);
+  const [tileQuery, setTileQuery] = useState('');
   const [artists, setArtists] = useState<string[]>([]);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -202,6 +205,13 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
     [busy, onDone, selected],
   );
 
+  // Поиск по плиткам: русская подпись и служебный тег, без учёта регистра.
+  const visibleTiles = useMemo(() => {
+    const q = tileQuery.trim().toLowerCase();
+    if (!q) return clusters;
+    return clusters.filter((c) => c.label.toLowerCase().includes(q) || (c.tag || '').toLowerCase().includes(q));
+  }, [clusters, tileQuery]);
+
   const counter = useMemo(() => {
     const n = selected.length;
     if (n < MIN_CLUSTERS) return `Выбрано ${n}. Нужно минимум ${MIN_CLUSTERS}, максимум ${MAX_CLUSTERS}.`;
@@ -254,8 +264,28 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
 
         {step === 1 && status === 'ready' && (
           <>
+            <div className="onb-search">
+              <input
+                className="onb-input onb-search-input"
+                type="search"
+                value={tileQuery}
+                onChange={(e) => setTileQuery(e.target.value)}
+                placeholder="Поиск жанра — фонк, хаус, хардстайл…"
+                aria-label="Поиск по подборкам"
+              />
+              {tileQuery ? (
+                <button type="button" className="onb-link" onClick={() => setTileQuery('')}>
+                  Сбросить
+                </button>
+              ) : (
+                <span className="onb-hint">{clusters.length} подборок</span>
+              )}
+            </div>
+            {visibleTiles.length === 0 && (
+              <p className="onb-hint">Ничего не нашлось. Сбросьте поиск или впишите артиста на следующем шаге.</p>
+            )}
             <div className="onb-grid" role="group" aria-label="Подборки">
-              {clusters.map((c) => {
+              {visibleTiles.map((c) => {
                 const on = selected.includes(c.id);
                 const disabled = !on && selected.length >= MAX_CLUSTERS;
                 return (

@@ -1119,7 +1119,7 @@ if (url.pathname === '/onboarding/clusters') {
   const db = getCatalog()
   if (!db) return json(res, 503, { error: 'каталог недоступен' })
   try {
-    const tiles = buildStyleTiles(db, { minCount: 12, limit: 24 })
+    const tiles = buildStyleTiles(db, { minCount: 8, limit: 60 })
     const clusters = tiles.length >= 8 ? tiles : buildClusters(db, { k: 12, perCluster: 40 })
     return json(res, 200, { clusters, tiles: tiles.length, byTag: tiles.length >= 8 })
   } catch (e) {
