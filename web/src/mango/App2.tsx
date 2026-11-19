@@ -10,7 +10,7 @@ import type { Album, HubMedia, Playlist, Song } from './../api'
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
-  deleteLocalFile, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubAudioUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
+  deleteLocalFile, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubAudioUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
 
@@ -22,7 +22,7 @@ type Item = {
 type Dl = { id: string; title: string; artist: string; pct: number; status: string }
 type MixTrack = { artist: string; title: string; songId?: string; score: number; reason: string }
 type MixState = { ready: boolean; evidence: number; results: MixTrack[] }
-type PickItem = { key?: string; title: string; artist: string; songId?: string; mediaId?: string }
+type PickItem = { key?: string; title: string; artist: string; songId?: string; mediaId?: string; cover?: string; preview?: string }
 type CtxState = { x: number; y: number; item: PickItem; fromPlaylist?: boolean; index?: number }
 
 const EQ_BANDS = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000]
@@ -1080,7 +1080,10 @@ export default function App2() {
 
           {tab === 'wave' && (
             <>
-              <section className="hero">
+              <section
+                className="hero"
+                onContextMenu={(e) => current && openCtx(e, { key: current.key, title: current.title, artist: current.artist, songId: current.songId, cover: current.cover, preview: current.preview })}
+              >
                 <div className="hero-art"><span className="hero-art-fill" />{current?.cover && <img className="hero-img" src={current.cover} alt="" decoding="async" onError={(e) => { e.currentTarget.style.opacity = '0' }} />}</div>
                 <div className="hero-meta">
                   <div className="hero-kicker">персональный поток</div>
@@ -1113,7 +1116,7 @@ export default function App2() {
                         </div>
                       ))
                     : mixItems.map((it, i) => (
-                        <button key={it.key} className="card" data-tip={it.reason || 'из твоего вкуса'} aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')} onClick={() => playItem(mixItems, i)}>
+                        <button key={it.key} className="card" data-tip={it.reason || 'из твоего вкуса'} aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')} onClick={() => playItem(mixItems, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview })}>
                           <div className="card-art mix-art" style={it.cover ? { ...monoGrad(it.title), backgroundImage: 'url(' + coverUrl(it.cover) + ')', backgroundSize: 'cover', backgroundPosition: 'center' } : monoGrad(it.title)}>
                             <span className="mix-mono">{monoOf(it.title)}</span>
                             <SourceBadge card item={it} />
@@ -1338,7 +1341,7 @@ export default function App2() {
                     <button className="btn" onClick={() => { setPlOpen(null); setPlSongs([]) }}>← Все плейлисты</button>
                   </div>
                   {plItems.map((it, i) => (
-                    <div key={it.key} className="track" onClick={() => playItem(plItems, i)} onContextMenu={(e) => openCtx(e, { title: it.title, artist: it.artist, songId: it.songId }, true, i)}>
+                    <div key={it.key} className="track" onClick={() => playItem(plItems, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview }, true, i)}>
                       <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
                       <div className="cover" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
                       <div className="track-main">
@@ -1607,7 +1610,16 @@ export default function App2() {
               <button className="ctx-row" onClick={() => { const c = ctxMenu; if (!c) return; const id = String(c.item.key || '').slice(4); setCtxMenu(null); startWave(id) }}>Радио от трека</button>
             )}
             {ctxMenu.fromPlaylist && plOpen && (
-              <button className="ctx-row" onClick={async () => { const c = ctxMenu; if (!c || !plOpen) return; await removeFromPlaylist(plOpen.id, c.index || 0); setPlSongs(await playlistSongs(plOpen.id)); setCtxMenu(null); setNote('Удалено из плейлиста') }}>Удалить из плейлиста</button>
+              <button className="ctx-row" onClick={async () => {
+                const c = ctxMenu
+                if (!c || !plOpen) return
+                const isCat = String(c.item.key || '').startsWith('cat:')
+                setCtxMenu(null)
+                if (isCat) await removeCatalogFromPlaylist(plOpen.id, String(c.item.key).slice(4))
+                else await removeFromPlaylist(plOpen.id, c.index || 0)
+                setPlSongs(await playlistSongs(plOpen.id))
+                setNote(isCat ? 'Убрано из плейлиста' : 'Удалено из плейлиста')
+              }}>Удалить из плейлиста</button>
             )}
             {ctxMenu.item.songId && (
               <button className="ctx-row danger" onClick={async () => { const c = ctxMenu; if (!c?.item.songId) return; if (!window.confirm('Удалить файл с диска?')) return; const ok = await deleteLocalFile(c.item.songId); setCtxMenu(null); setNote(ok ? 'Файл удалён' : 'Не удалось удалить'); if (ok) getAllSongs().then(setLib).catch(() => {}) }}>Удалить с диска</button>
