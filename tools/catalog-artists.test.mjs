@@ -64,15 +64,19 @@ test('cleanJunk: dry-run не удаляет, --apply удаляет тольк�
 test('seedByArtists: берёт только свои треки, фильтрует мусор и уважает лимит', async (t) => {
   const db = tempDb(t)
   const results = [
-    { trackName: 'Hurt', artistName: 'Nine Inch Nails', collectionName: 'The Downward Spiral', previewUrl: 'http://p1', artworkUrl100: 'http://c/100x100bb.jpg', trackTimeMillis: 200000 },
-    { trackName: 'Hurt (Slowed)', artistName: 'Nine Inch Nails', collectionName: 'x', previewUrl: 'http://p2', artworkUrl100: 'http://c/100x100bb.jpg', trackTimeMillis: 200000 },
-    { trackName: 'Closer', artistName: 'Nine Inch Nails', collectionName: 'The Downward Spiral', previewUrl: 'http://p3', artworkUrl100: 'http://c/100x100bb.jpg', trackTimeMillis: 250000 },
-    { trackName: 'Чужой', artistName: 'Кто-то другой', collectionName: 'y', previewUrl: 'http://p4', artworkUrl100: 'http://c/100x100bb.jpg', trackTimeMillis: 200000 },
+    { trackName: 'Hurt', artistName: 'Nine Inch Nails', collectionName: 'The Downward Spiral', wrapperType: 'track', previewUrl: 'http://p1', artworkUrl100: 'http://c/100x100bb.jpg', trackTimeMillis: 200000 },
+    { trackName: 'Hurt (Slowed)', artistName: 'Nine Inch Nails', collectionName: 'x', wrapperType: 'track', previewUrl: 'http://p2', artworkUrl100: 'http://c/100x100bb.jpg', trackTimeMillis: 200000 },
+    { trackName: 'Closer', artistName: 'Nine Inch Nails', collectionName: 'The Downward Spiral', wrapperType: 'track', previewUrl: 'http://p3', artworkUrl100: 'http://c/100x100bb.jpg', trackTimeMillis: 250000 },
+    { trackName: 'Чужой', artistName: 'Кто-то другой', collectionName: 'y', wrapperType: 'track', previewUrl: 'http://p4', artworkUrl100: 'http://c/100x100bb.jpg', trackTimeMillis: 200000 },
   ]
-  const fakeFetch = async () => ({ results })
+  // Первый запрос — поиск артиста, второй — его треки по artistId.
+  const fakeFetch = async (url) => (String(url).includes('entity=musicArtist')
+    ? { results: [{ artistName: 'Nine Inch Nails', artistId: 1 }] }
+    : { results })
   const report = await seedByArtists(db, { artists: ['Nine Inch Nails'], perArtist: 1, fetchJson: fakeFetch, pauseMs: 0 })
   assert.equal(report.length, 1)
-  assert.equal(report[0].found, 2, 'два своих нормальных трека')
+  // Треки пришли по artistId, фильтр имён больше не нужен: считаем всё, что прошло isFundTrack.
+  assert.equal(report[0].found, 3, 'Hurt, Closer и трек из общей выдачи; slowed отброшен')
   assert.equal(report[0].added, 1, 'лимит на артиста соблюдён')
   assert.equal(countTracks(db), 1)
 })

@@ -92,6 +92,35 @@ async function fetchJson(url, { attempts = 3 } = {}) {
 }
 
 /**
+ * Найти исполнителя и вернуть его треки.
+ * Поиск по названию ищет ПЕСНИ («BONES» -> Imagine Dragons — Bones), поэтому сначала
+ * ищем самого артиста (entity=musicArtist), потом тянем его треки по artistId.
+ * @returns {Promise<{songs: object[], artistId: number|null}>}
+ */
+export async function findArtistSongs(name, { fetchJson: fetchJsonImpl = fetchJson } = {}) {
+  const wanted = String(name || '').trim()
+  if (!wanted) return { songs: [], artistId: null }
+  let artists = []
+  try {
+    const j = await fetchJsonImpl('https://itunes.apple.com/search?media=music&entity=musicArtist&limit=10&term=' + encodeURIComponent(wanted))
+    artists = j.results || []
+  } catch {
+    artists = []
+  }
+  const exact = artists.find((a) => String(a.artistName || '').toLowerCase().trim() === wanted.toLowerCase())
+  const fuzzy = artists.find((a) => sameArtist(a.artistName, wanted))
+  const hit = exact || fuzzy
+  if (!hit || !hit.artistId) return { songs: [], artistId: null }
+  try {
+    const l = await fetchJsonImpl('https://itunes.apple.com/lookup?id=' + encodeURIComponent(hit.artistId) + '&entity=song&limit=50')
+    const songs = (l.results || []).filter((x) => x.wrapperType === 'track' || x.kind === 'song')
+    return { songs, artistId: Number(hit.artistId) }
+  } catch (err) {
+    return { songs: [], artistId: Number(hit.artistId) || null, error: String(err.message || err) }
+  }
+}
+
+/**
  * Добавляет треки конкретных артистов.
  * @returns {Promise<{artist: string, added: number, found: number}[]>}
  */
@@ -102,16 +131,22 @@ export async function seedByArtists(db, { artists, perArtist = 8, fetchJson: fet
     if (!name) continue
     let songs = []
     try {
-      const url = 'https://itunes.apple.com/search?media=music&entity=song&limit=50&term=' + encodeURIComponent(name)
-      const j = await fetchJsonImpl(url)
-      songs = j.results || []
+      const found = await findArtistSongs(name, { fetchJson: fetchJsonImpl })
+      songs = found.songs
+      if (!found.artistId) {
+        log(`artist ${name}: в iTunes такого исполнителя нет`)
+        report.push({ artist: name, added: 0, found: 0 })
+        await new Promise((r) => setTimeout(r, pauseMs))
+        continue
+      }
     } catch (err) {
       log(`artist ${name}: ${err.message}`)
       report.push({ artist: name, added: 0, found: 0, error: String(err.message || err) })
       await new Promise((r) => setTimeout(r, pauseMs))
       continue
     }
-    const mine = songs.filter((t) => isFundTrack(t) && artistParts(t.artistName).some((p) => sameArtist(p, name)))
+    // Треки получены по artistId — это уже его собственные, имена коллабораций не фильтруем.
+    const mine = songs.filter((t) => isFundTrack(t))
     let added = 0
     for (const t of mine) {
       if (added >= perArtist) break
