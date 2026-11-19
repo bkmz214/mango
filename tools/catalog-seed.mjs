@@ -14,7 +14,7 @@ async function defaultFetchJson(url, { attempts = 3 } = {}) {
     try {
       const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
       if (res.status === 429 || res.status >= 500) {
-        await sleep(1000 * (i + 1));
+        await sleep(1200 * (i + 1));
         lastErr = new Error(`HTTP ${res.status}`);
         continue;
       }
@@ -22,26 +22,35 @@ async function defaultFetchJson(url, { attempts = 3 } = {}) {
       return await res.json();
     } catch (err) {
       lastErr = err;
-      await sleep(700 * (i + 1));
+      await sleep(800 * (i + 1));
     }
   }
   throw lastErr;
 }
 
-/** Трек из Deezer годится в каталог, если у него есть превью и он не обрубок. */
+/**
+ * Трек из iTunes годится, если объявлена длительность >= 30 с и есть превью.
+ * iTunes отдаёт 30-секундные m4a — они и нужны эмбеддеру.
+ */
 export function isUsable(track) {
-  return Boolean(track && track.preview && track.duration >= MIN_DURATION && track.readable !== false && track.title && track.artist?.name);
+  const ms = Number(track?.trackTimeMillis || 0);
+  return Boolean(track && track.previewUrl && ms >= MIN_DURATION * 1000 && track.trackName && track.artistName);
+}
+
+/** 100x100 обложку меняем на 600x600 — тот же CDN, другой размер. */
+export function coverUrl(track) {
+  const url = track?.artworkUrl100;
+  return url ? url.replace('/100x100bb', '/600x600bb') : null;
 }
 
 /**
- * Ищет треки по списку запросов и складывает годные в каталог.
+ * Ищет треки в iTunes по списку запросов и складывает годные в каталог.
  * @returns {Promise<{added: number, skipped: number, failed: number}>}
  */
-export async function searchSeeds(db, { queries, perQuery = 25, limit = 3000, fetchJson = defaultFetchJson, pauseMs = 200, log = () => {} }) {
+export async function searchSeeds(db, { queries, perQuery = 25, limit = 3000, fetchJson = defaultFetchJson, pauseMs = 250, log = () => {} }) {
   let added = 0;
   let skipped = 0;
   let failed = 0;
-  const seen = new Set();
 
   for (const rawQuery of queries) {
     const q = String(rawQuery || '').trim();
@@ -49,25 +58,25 @@ export async function searchSeeds(db, { queries, perQuery = 25, limit = 3000, fe
     if (added >= limit) break;
     let payload;
     try {
-      payload = await fetchJson(`https://api.deezer.com/search/track?q=${encodeURIComponent(q)}&limit=${perQuery}`);
+      payload = await fetchJson(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=${perQuery}&country=US`);
     } catch {
       failed += 1;
       continue;
     }
-    for (const track of payload?.data || []) {
+    for (const track of payload?.results || []) {
       if (added >= limit) break;
       if (!isUsable(track)) {
         skipped += 1;
         continue;
       }
       const { inserted } = upsertTrack(db, {
-        deezer_id: String(track.id),
-        artist: track.artist.name,
-        title: track.title,
-        album: track.album?.title || null,
-        cover_url: track.album?.cover_medium || track.album?.cover || null,
-        preview_url: track.preview,
-        popularity: track.rank || 0,
+        deezer_id: `it:${track.trackId}`,
+        artist: track.artistName,
+        title: track.trackName,
+        album: track.collectionName || null,
+        cover_url: coverUrl(track),
+        preview_url: track.previewUrl,
+        popularity: Math.round(Number(track.trackTimeMillis || 0)),
       });
       if (inserted) {
         added += 1;
@@ -75,7 +84,6 @@ export async function searchSeeds(db, { queries, perQuery = 25, limit = 3000, fe
       } else {
         skipped += 1;
       }
-      seen.add(track.id);
     }
     if (pauseMs) await sleep(pauseMs);
   }

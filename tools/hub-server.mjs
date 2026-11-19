@@ -7,6 +7,8 @@ import fs from 'node:fs'
 import { deezerSearch, deezerTrack, downloadTrack, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
+import { openCatalog, countWithVectors } from './catalog.mjs'
+import { buildProfile, rankCatalog, profileFromSeed, exclusionSet } from './wave-catalog.mjs'
 
 const PORT = 4540
 const AUDIO_CACHE = 'C:/Users/bkmz214/Desktop/deep/musichub/.tmp/audio'
@@ -857,12 +859,68 @@ async function localStations() {
   return stationsCache
 }
 
+// Каталог: треки, которых нет в библиотеке. Волна читает его, если векторов достаточно,
+// иначе падает на локальный rankMix (49 треков) — см. WAVE_CATALOG_MIN.
+const CATALOG_FILE = path.join(process.cwd(), 'data', 'catalog.db')
+const CATALOG_MIN = Math.max(1, Number(process.env.WAVE_CATALOG_MIN || 100))
+let catalogDb = null
+let catalogChecked = 0
+
+function getCatalog() {
+  if (catalogDb) return catalogDb
+  if (Date.now() - catalogChecked < 60000) return null
+  catalogChecked = Date.now()
+  try {
+    catalogDb = openCatalog(CATALOG_FILE)
+    return catalogDb
+  } catch {
+    catalogDb = null
+    return null
+  }
+}
+
+function catalogItem(row) {
+  const item = {
+    id: 'cat:' + row.id,
+    artist: row.artist || '',
+    title: row.title || '',
+    album: row.album || '',
+    source: 'catalog',
+    reason: row.reason || '',
+    score: row.score || 0,
+  }
+  if (row.cover_url) item.cover = row.cover_url
+  if (row.preview_url) item.preview = row.preview_url
+  return item
+}
+
+/** Ответ волны из каталога или null, если каталога мало. */
+function catalogWave(events, limit, seedParam) {
+  const db = getCatalog()
+  if (!db) return null
+  const withVectors = countWithVectors(db)
+  if (withVectors < CATALOG_MIN) return null
+  const seedId = Number(seedParam || 0)
+  const profile = seedId ? profileFromSeed(db, seedId) : buildProfile(db, events)
+  const rows = rankCatalog(db, { profile, limit, excludeIds: exclusionSet(events) })
+  if (!rows.length) return null
+  return {
+    results: rows.map(catalogItem),
+    ready: Boolean(profile && profile.vec),
+    evidence: profile ? profile.evidence : 0,
+    source: 'catalog',
+    seed: seedId || null,
+  }
+}
+
 // Wave по локальным векторам и истории: Яндекс в рекомендациях больше не участвует.
 // Роут стоит после Navidrome-хелперов: localItem берёт songId/обложку из карты библиотеки.
 if (url.pathname === '/wave') {
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
   try {
     const { events } = readListen()
+    const fromCatalog = catalogWave(events, limit, url.searchParams.get('seed'))
+    if (fromCatalog) return json(res, 200, fromCatalog)
     let feats = {}
     try { feats = JSON.parse(fs.readFileSync(FEATURES, 'utf8')) } catch { feats = {} }
     // rankMix сам собирает «стартовый» набор, если истории мало

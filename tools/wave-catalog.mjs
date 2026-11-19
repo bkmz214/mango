@@ -71,15 +71,19 @@ export function profileFromSeed(db, trackId) {
  * не больше perArtist треков на исполнителя.
  */
 export function rankCatalog(db, { profile, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт' }) {
-  const rows = listWithVectors(db).filter((r) => !excludeIds.has(r.id));
+  const profileVec = profile && profile.vec ? profile.vec : profile
+  const rows = listWithVectors(db).filter((r) => !excludeIds.has(r.id))
   if (!profile) {
+    // Без профиля порядка нет: отдаём детерминированную выборку, а не «популярность»,
+    // которой в каталоге на самом деле нет.
     return rows
-      .sort((a, b) => (b.popularity || 0) - (a.popularity || 0))
+      .map((r) => ({ r, h: (r.id * 2654435761) % 4294967296 }))
+      .sort((a, b) => a.h - b.h)
       .slice(0, limit)
-      .map((r) => ({ ...r, score: 0, reason: reasonWhenEmpty }));
+      .map(({ r }) => ({ ...r, score: 0, reason: reasonWhenEmpty }));
   }
 
-  const scored = rows.map((r) => ({ ...r, base: cosine(profile, r.vec) }));
+  const scored = rows.map((r) => ({ ...r, base: cosine(profileVec, r.vec) }));
   scored.sort((a, b) => b.base - a.base);
 
   const chosen = [];

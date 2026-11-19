@@ -1,8 +1,8 @@
-import { test } from 'node:test';
-import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
 import { cosine, buildProfile, profileFromSeed, rankCatalog } from './wave-catalog.mjs';
 
@@ -26,8 +26,8 @@ test('cosine is orthogonal-safe', () => {
 
 test('profile points towards liked track and away from skipped', () => {
   const db = freshDb('profile');
-  const liked = addTrack(db, 'A', 'liked', [1, 0, 0]);
-  const skipped = addTrack(db, 'B', 'skipped', [0, 1, 0]);
+  addTrack(db, 'A', 'liked', [1, 0, 0]);
+  addTrack(db, 'B', 'skipped', [0, 1, 0]);
   const now = Date.now();
   const { vec, evidence } = buildProfile(db, [
     { type: 'like', artist: 'A', title: 'liked', ts: now },
@@ -37,7 +37,6 @@ test('profile points towards liked track and away from skipped', () => {
   assert.ok(evidence > 0);
   assert.ok(cosine(vec, [1, 0, 0]) > cosine(vec, [0, 1, 0]));
   assert.ok(cosine(vec, [1, 0, 0]) > 0.5);
-  assert.equal(liked !== skipped, true);
 });
 
 test('profile ignores tracks that are not in catalog', () => {
@@ -57,16 +56,19 @@ test('rankCatalog puts the closest track first and caps per artist', () => {
   assert.equal(res.length, 2);
   assert.equal(res[0].id, near);
   assert.equal(new Set(res.map((r) => r.artist)).size, 2);
-  assert.ok(res[0].reason.startsWith('похоже') || res[0].reason === 'новое для тебя');
+  assert.ok(res[0].reason === 'похоже на твой вкус' || res[0].reason === 'новое для тебя');
 });
 
-test('rankCatalog without profile falls back to popularity', () => {
+test('rankCatalog without profile returns a deterministic sample', () => {
   const db = freshDb('rank-empty');
-  addTrack(db, 'A', 'low', [1, 0], 1);
-  const hot = addTrack(db, 'B', 'hot', [0, 1], 100);
-  const res = rankCatalog(db, { profile: null, limit: 1 });
-  assert.equal(res[0].id, hot);
-  assert.equal(res[0].reason, 'старт');
+  addTrack(db, 'A', 'one', [1, 0], 1);
+  addTrack(db, 'B', 'two', [0, 1], 100);
+  addTrack(db, 'C', 'three', [1, 1], 50);
+  const first = rankCatalog(db, { profile: null, limit: 2 });
+  const second = rankCatalog(db, { profile: null, limit: 2 });
+  assert.equal(first.length, 2);
+  assert.deepEqual(first.map((r) => r.id), second.map((r) => r.id), 'порядок должен быть стабильным');
+  assert.equal(first[0].reason, 'старт');
 });
 
 test('profileFromSeed uses the seed track vector', () => {
