@@ -977,6 +977,23 @@ if (url.pathname === '/onboarding/clusters') {
   }
 }
 
+if (url.pathname === '/artists') {
+  const db = getCatalog()
+  if (!db) return json(res, 503, { error: 'каталог недоступен' })
+  const q = (url.searchParams.get('q') || '').trim().toLowerCase()
+  const limit = Math.min(20, Math.max(1, Number(url.searchParams.get('limit')) || 8))
+  try {
+    const rows = db.prepare('select artist, count(*) as c from tracks group by artist').all()
+    const list = rows
+      .filter((r) => r.artist && (!q || String(r.artist).toLowerCase().includes(q)))
+      .sort((a, b) => b.c - a.c || String(a.artist).localeCompare(String(b.artist)))
+      .slice(0, limit)
+      .map((r) => ({ name: r.artist, count: r.c }))
+    return json(res, 200, { artists: list })
+  } catch (e) {
+    return json(res, 500, { error: String((e && e.message) || e).slice(0, 200) })
+  }
+}
 if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
   if (!originAllowed(req, url)) return json(res, 403, { error: 'forbidden' })
   let raw = ''

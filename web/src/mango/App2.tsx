@@ -1372,7 +1372,7 @@ export default function App2() {
                           <span className="pl-mono">{monoOf(p.name)}</span>
                         </div>
                         <div className="card-title">{p.name}</div>
-                        <div className="card-sub">{p.songCount ?? 0} треков</div>
+                        <div className="card-sub">{(p.songCount || 0) + ((p as any).catalogCount || 0)} треков</div>
                       </button>
                     ))}
                   </div>

@@ -185,7 +185,7 @@
 
 /* --- шаг с исполнителями --- */
 .onb-artists { display: flex; flex-direction: column; gap: 16px; max-width: 640px; }
-.onb-add { display: flex; gap: 10px; }
+.onb-add { display: flex; gap: 10px; position: relative; }
 .onb-input {
   flex: 1;
   min-width: 0;
@@ -257,3 +257,39 @@
   .onb-tile, .onb-btn, .onb-chip-x { transition: none; }
   .onb-tile:active, .onb-btn:active { transform: none; }
 }
+
+/* подсказки исполнителей из каталога */
+.onb-sugg {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 8;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  background: var(--card-hi, #1b1b1f);
+  border: 1px solid var(--line-2, #2a2a30);
+  border-radius: 12px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, .5);
+  max-height: 268px;
+  overflow: auto;
+}
+.onb-sugg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 10px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--txt, #f2f2f4);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.onb-sugg-row:hover, .onb-sugg-row.on { background: rgba(255, 255, 255, .06); }
+.onb-sugg-count { font-size: 12px; color: var(--txt-2, #9a9aa2); flex: none; }

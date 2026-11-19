@@ -73,6 +73,8 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<OnboardingChoice | null>(null);
   const [broken, setBroken] = useState<number[]>([]);
+  const [sugg, setSugg] = useState<{ name: string; count: number }[]>([]);
+  const [suggIdx, setSuggIdx] = useState(-1);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -118,7 +120,39 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
     if (!name) return;
     setArtists((prev) => (prev.some((a) => a.toLowerCase() === name.toLowerCase()) ? prev : [...prev, name]));
     setDraft('');
+    setSugg([]);
+    setSuggIdx(-1);
   }, [draft]);
+
+  /** Выбрать подсказку из каталога. */
+  const pickSuggestion = useCallback((name: string) => {
+    const clean = String(name || '').trim();
+    if (!clean) return;
+    setArtists((prev) => (prev.some((a) => a.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]));
+    setDraft('');
+    setSugg([]);
+    setSuggIdx(-1);
+    inputRef.current?.focus();
+  }, []);
+
+  // Подсказки исполнителей из каталога: 1296 артистов, ищем по подстроке.
+  useEffect(() => {
+    if (step !== 2) return;
+    const q = draft.trim();
+    if (!q) { setSugg([]); setSuggIdx(-1); return; }
+    const ctrl = new AbortController();
+    const t = setTimeout(() => {
+      fetch(`${API}/artists?limit=8&q=${encodeURIComponent(q)}`, { signal: ctrl.signal })
+        .then((r) => (r.ok ? r.json() : { artists: [] }))
+        .then((d: { artists?: { name: string; count: number }[] }) => {
+          const list = Array.isArray(d?.artists) ? d.artists : [];
+          setSugg(list.filter((a) => a && a.name));
+          setSuggIdx(-1);
+        })
+        .catch(() => {});
+    }, 160);
+    return () => { clearTimeout(t); ctrl.abort(); };
+  }, [draft, step]);
 
   const removeArtist = useCallback((name: string) => {
     setArtists((prev) => prev.filter((a) => a !== name));
@@ -271,9 +305,21 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
                   aria-label="Имя исполнителя"
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown' && sugg.length) {
+                      e.preventDefault();
+                      setSuggIdx((i) => (i + 1) % sugg.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp' && sugg.length) {
+                      e.preventDefault();
+                      setSuggIdx((i) => (i <= 0 ? sugg.length - 1 : i - 1));
+                      return;
+                    }
+                    if (e.key === 'Escape') { setSugg([]); setSuggIdx(-1); return; }
                     if (e.key === 'Enter' || e.key === ',') {
                       e.preventDefault();
-                      addArtist();
+                      if (suggIdx >= 0 && sugg[suggIdx]) pickSuggestion(sugg[suggIdx].name);
+                      else addArtist();
                     }
                     if (e.key === 'Backspace' && !draft && artists.length) {
                       removeArtist(artists[artists.length - 1]);
@@ -283,6 +329,24 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
                 <button type="button" className="onb-btn" onClick={addArtist} disabled={!draft.trim()}>
                   Добавить
                 </button>
+                {sugg.length > 0 && draft.trim() !== '' && (
+                  <ul className="onb-sugg" role="listbox" aria-label="Подсказки исполнителей">
+                    {sugg.map((sg, i) => (
+                      <li key={sg.name}>
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={i === suggIdx}
+                          className={'onb-sugg-row' + (i === suggIdx ? ' on' : '')}
+                          onMouseDown={(e) => { e.preventDefault(); pickSuggestion(sg.name); }}
+                        >
+                          <span className="onb-sugg-name">{sg.name}</span>
+                          <span className="onb-sugg-count">{sg.count}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
 
               {artists.length ? (
