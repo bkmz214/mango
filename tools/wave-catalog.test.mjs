@@ -90,3 +90,18 @@ test('blendProfiles: prior доминирует без истории, пове�
   assert.ok(cosine(strong.vec, Float32Array.from([0, 1])) > 0.999, 'много истории — поведение');
   assert.ok(blendProfiles(null, live(3)).evidence === 3, 'без prior остаётся live');
 });
+
+test('rankCatalog: метки идут по месту в выдаче, а не по порогу косинуса', () => {
+  const db = freshDb('reason-labels');
+  const profile = { vec: Float32Array.from([1, 0, 0]) };
+  for (let i = 0; i < 9; i += 1) {
+    const a = [1 - i * 0.1, i * 0.08, 0];
+    addTrack(db, 'Artist' + i, 'Track' + i, a);
+  }
+  const res = rankCatalog(db, { profile, limit: 9, perArtist: 1 });
+  assert.equal(res[0].reason, 'похоже на твой вкус');
+  assert.equal(res[res.length - 1].reason, 'новое для тебя');
+  assert.ok(res.some((r) => r.reason === 'рядом с твоим вкусом'), 'средняя треть помечена «рядом»');
+  // оценки по-прежнему убывают
+  for (let i = 1; i < res.length; i += 1) assert.ok(res[i].score <= res[i - 1].score + 1e-9);
+});

@@ -133,10 +133,17 @@ export function rankCatalog(db, { profile, limit = 20, perArtist = 2, excludeIds
       album: picked.album,
       preview_url: picked.preview_url,
       score: Math.round(bestScore * 1000) / 1000,
-      reason: picked.base > 0.6 ? 'похоже на твой вкус' : 'новое для тебя',
       vec: picked.vec,
     });
   }
+
+  // Метка — по месту в выдаче, а не по абсолютному косинусу: у MuQ значения сжаты,
+  // и порог 0.6 срабатывал у двух третей каталога.
+  const total = chosen.length;
+  chosen.forEach((c, i) => {
+    const share = total > 1 ? i / (total - 1) : 0;
+    c.reason = share <= 1 / 3 ? 'похоже на твой вкус' : share <= 2 / 3 ? 'рядом с твоим вкусом' : 'новое для тебя';
+  });
 
   return chosen.map(({ vec, ...rest }) => rest);
 }
