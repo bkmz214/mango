@@ -133,7 +133,16 @@ function moveTo(buckets, assign, idx) {
 }
 
 /** Основной исполнитель: «A feat. B» -> «A». */
+/** Все участники коллаборации в нижнем регистре: «X, Y feat. Z» → [x, y, z]. */
+function artistNameParts(artist) {
+  return String(artist || '')
+    .split(/\s*(?:,|;|\/|&|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*/i)
+    .map((part) => part.toLowerCase().trim())
+    .filter(Boolean);
+}
+
 export function primaryArtist(artist) {
+
   return String(artist || '')
     .split(/\s*(?:,|;|\/|&|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*/i)[0]
     .trim() || String(artist || '').trim();
@@ -490,7 +499,7 @@ export function readChoice(path) {
  * clusterIds должны прийти из buildClusters с тем же k (по умолчанию 12).
  * @returns {{ vec: Float32Array|null, evidence: number, clusters: number, artists: number }}
  */
-export function buildOnboardingProfile(db, choice, { k = 12, seed = 42 } = {}) {
+export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistExtras = null } = {}) {
   const { clusterIds, artists } = normalizeChoice(choice);
   const explicitTags = Array.isArray(choice && choice.tags) ? choice.tags : [];
   const tileByld = new Map(buildStyleTiles(db, { minCount: 1, limit: 999 }).map((t) => [t.id, t.tag]));
@@ -530,19 +539,26 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42 } = {}) {
     }
   }
 
-  // Артисты: сравнение без учёта регистра, по полному имени и по основному.
+  // Артисты: отдельный голос на каждого — из каталога и из библиотеки (artistExtras).
   const artistVecs = [];
   let artistTrackCount = 0;
+  let artistsMatched = 0;
   if (artists.length) {
-    const wanted = new Set(artists.map((a) => a.toLowerCase()));
-    const hits = rows.filter((r) => {
-      const full = String(r.artist || '').toLowerCase().trim();
-      const primary = primaryArtist(r.artist).toLowerCase();
-      return wanted.has(full) || wanted.has(primary);
-    });
-    if (hits.length) {
-      artistVecs.push(normalize(meanVector(hits.map((r) => r.vec), dim)));
-      artistTrackCount = hits.length;
+    for (const name of artists) {
+      const want = String(name || '').toLowerCase().trim();
+      if (!want) continue;
+      const vecs = [];
+      for (const r of rows) {
+        if (artistNameParts(r.artist).includes(want)) vecs.push(r.vec);
+      }
+      const extra = artistExtras && artistExtras.get ? artistExtras.get(want) : null;
+      if (extra && Array.isArray(extra.vecs) && extra.vecs.length) {
+        for (const v of extra.vecs) vecs.push(v);
+      }
+      if (!vecs.length) continue;
+      artistsMatched += 1;
+      artistTrackCount += vecs.length;
+      artistVecs.push(normalize(meanVector(vecs, dim)));
     }
   }
 
@@ -556,7 +572,7 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42 } = {}) {
   };
   // Веса: по одному голосу на кластер и на группу артистов (артисты чуть весомее).
   if (clusterVecs.length) add(normalize(meanVector(clusterVecs, dim)), clusterVecs.length);
-  if (artistVecs.length) add(artistVecs[0], artistVecs.length * 1.5);
+  for (const v of artistVecs) add(v, 1.5);
 
   const vec = normalize(acc);
 
@@ -564,7 +580,7 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42 } = {}) {
     vec: vec.some((v) => v !== 0) ? vec : null,
     evidence: clusterTrackCount + artistTrackCount + styleCount,
     clusters: usedClusters,
-    artists: artistVecs.length ? artists.length : 0,
+    artists: artistsMatched,
     styles: styleCount ? tags.length : 0,
   };
 }
