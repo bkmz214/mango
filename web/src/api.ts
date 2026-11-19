@@ -69,12 +69,17 @@ export type Song = {
   duration?: number
   coverArt?: string
   playCount?: number
+  cover?: string
+  preview?: string
+  source?: string
 }
 
 export type Playlist = {
   id: string
   name: string
   songCount?: number
+  catalogCount?: number
+  source?: string
 }
 
 export async function ping(retries = 6): Promise<boolean> {
@@ -174,12 +179,65 @@ export async function searchSongsDeep(q: string): Promise<Song[]> {
 
 export async function playlists(): Promise<Playlist[]> {
   const r = await nd('getPlaylists')
-  return r?.playlists?.playlist ?? []
+  const local: Playlist[] = r?.playlists?.playlist ?? []
+  try {
+    const raw = JSON.parse(await hubCall('/catalog-playlists'))
+    const cat: Playlist[] = (raw.playlists || []).map((p: any) => ({ id: String(p.id), name: p.name, catalogCount: p.catalogCount || 0 }))
+    for (const c of cat) {
+      const hit = local.find((p) => p.id === c.id)
+      if (hit) hit.catalogCount = c.catalogCount
+      else local.push({ ...c, source: 'catalog' })
+    }
+  } catch {
+    /* хаб недоступен — работаем на одних Navidrome-плейлистах */
+  }
+  return local
 }
 
 export async function playlistSongs(id: string): Promise<Song[]> {
-  const r = await nd('getPlaylist', { id })
-  return r?.playlist?.entry ?? []
+  let list: Song[] = []
+  try {
+    const r = await nd('getPlaylist', { id })
+    list = r?.playlist?.entry ?? []
+  } catch {
+    /* чисто каталожный плейлист в Navidrome не найден */
+  }
+  try {
+    const raw = JSON.parse(await hubCall('/catalog-playlists/' + encodeURIComponent(id)))
+    const tracks = (raw.playlist && raw.playlist.tracks) || []
+    for (const t of tracks) {
+      list.push({
+        id: 'cat:' + t.id,
+        title: t.title || '',
+        artist: t.artist || '',
+        album: t.album || '',
+        duration: t.duration || 0,
+        cover: t.cover || '',
+        preview: t.preview || '',
+        source: 'catalog',
+      } as Song)
+    }
+  } catch {
+    /* нет каталожной части */
+  }
+  return list
+}
+
+/** Каталожный трек в плейлист — без скачивания. */
+export async function addCatalogToPlaylist(playlistId: string, track: { id: string; artist?: string; title?: string; album?: string; cover?: string; preview?: string; duration?: number }, playlistName = '') {
+  await hubCall('/catalog-playlists/' + encodeURIComponent(playlistId) + '/tracks', JSON.stringify({ track, name: playlistName }))
+}
+
+export async function removeCatalogFromPlaylist(playlistId: string, trackId: string) {
+  await hubCall('/catalog-playlists/track-delete', JSON.stringify({ playlistId, trackId }))
+}
+
+export async function registerCatalogPlaylist(playlistId: string, name: string) {
+  try { await hubCall('/catalog-playlists/register', JSON.stringify({ id: playlistId, name })) } catch { /* не критично */ }
+}
+
+export async function deleteCatalogPlaylist(playlistId: string) {
+  try { await hubCall('/catalog-playlists/delete', JSON.stringify({ id: playlistId })) } catch { /* не критично */ }
 }
 
 export async function createPlaylist(name: string, songIds: string[] = []) {

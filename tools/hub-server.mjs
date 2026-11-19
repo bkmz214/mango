@@ -10,6 +10,7 @@ import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId
 import { openCatalog, countWithVectors } from './catalog.mjs'
 import { buildProfile, rankCatalog, profileFromSeed, exclusionSet } from './wave-catalog.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
+import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
 const PORT = 4540
 const AUDIO_CACHE = 'C:/Users/bkmz214/Desktop/deep/musichub/.tmp/audio'
@@ -49,6 +50,14 @@ const ytWarming = new Set()
 const ytDownloading = new Map()
 let seq = 0
 let indexing = null
+
+function readJsonBody(req, max = 32768) {
+  return new Promise((resolve, reject) => {
+    let raw = ''
+    req.on('data', (c) => { raw += c; if (raw.length > max) { req.destroy(); reject(new Error('тело слишком большое')) } })
+    req.on('end', () => { try { resolve(JSON.parse(raw || '{}')) } catch (e) { reject(e) } })
+  })
+}
 
 function json(res, code, obj) {
   const body = JSON.stringify(obj)
@@ -244,6 +253,69 @@ async function ndRestJson(base, auth, q) {
 
   if (((req.method !== 'GET' && req.method !== 'HEAD') || MUTATING_GET.has(url.pathname)) && !originAllowed(req, url)) {
     return json(res, 403, { error: 'origin запрещён' })
+  }
+
+  // --- каталожные плейлисты: треки добавляются без скачивания ---
+  if (url.pathname === '/catalog-playlists') {
+    return json(res, 200, { playlists: listCatalogPlaylists().map(catalogPlaylistSummary) })
+  }
+
+  if (url.pathname === '/catalog-playlists/register' && req.method === 'POST') {
+    try {
+      const b = await readJsonBody(req)
+      if (!b.id) return json(res, 400, { error: 'нужен id плейлиста Navidrome' })
+      const pl = registerCatalogPlaylist(String(b.id), b.name || '')
+      return json(res, 200, { ok: true, playlist: catalogPlaylistSummary(pl) })
+    } catch (e) {
+      return json(res, 400, { error: String((e && e.message) || e).slice(0, 120) })
+    }
+  }
+
+  if (url.pathname === '/catalog-playlists/track-delete' && req.method === 'POST') {
+    let raw = ''
+    req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
+    req.on('end', () => {
+      try {
+        const b = JSON.parse(raw || '{}')
+        const pl = removeCatalogTrack(b.playlistId, b.trackId)
+        return json(res, 200, { ok: Boolean(pl), count: pl ? (pl.tracks || []).length : 0 })
+      } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+    })
+    return
+  }
+
+  if (url.pathname === '/catalog-playlists/delete' && req.method === 'POST') {
+    let raw = ''
+    req.on('data', (c) => { raw += c; if (raw.length > 8192) req.destroy() })
+    req.on('end', () => {
+      try {
+        const b = JSON.parse(raw || '{}')
+        return json(res, 200, { ok: deleteCatalogPlaylist(b.id) })
+      } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+    })
+    return
+  }
+
+  if (url.pathname.startsWith('/catalog-playlists/')) {
+    const rest = url.pathname.slice('/catalog-playlists/'.length)
+    const [rawId, tail] = rest.split('/')
+    const plId = decodeURIComponent(rawId || '')
+    if (!plId) return json(res, 400, { error: 'нет id' })
+    const addingTrack = tail === 'tracks' && req.method === 'POST'
+    if (addingTrack) {
+      let raw = ''
+      req.on('data', (c) => { raw += c; if (raw.length > 32768) req.destroy() })
+      req.on('end', () => {
+        try {
+          const body = JSON.parse(raw || '{}')
+          const pl = addCatalogTrack(plId, body.track || body, undefined, body.name || '')
+          return pl ? json(res, 200, { ok: true, count: (pl.tracks || []).length }) : json(res, 404, { error: 'нет такого плейлиста' })
+        } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+      })
+      return
+    }
+    const pl = getCatalogPlaylist(plId)
+    return pl ? json(res, 200, { playlist: pl }) : json(res, 404, { error: 'нет такого плейлиста' })
   }
 
   if (url.pathname === '/health') return json(res, 200, { ok: true })

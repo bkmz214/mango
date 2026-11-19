@@ -8,7 +8,7 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import type { Album, HubMedia, Playlist, Song } from './../api'
 import {
-  addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics,
+  addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubAudioUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
 } from './../api'
@@ -79,6 +79,10 @@ function hubToItem(h: HubMedia): Item {
   return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason }
 }
 function songToItem(s: Song): Item {
+  // Каталожный трек: нет songId, зато есть прямой cover/preview.
+  if (String(s.id || '').startsWith('cat:')) {
+    return { key: String(s.id), title: s.title || '', artist: s.artist || '', cover: s.cover || '', duration: s.duration, preview: s.preview, source: 'catalog' }
+  }
   return { key: 's:' + s.id, title: s.title || '', artist: s.artist || '', cover: s.coverArt ? coverUrl(s.coverArt) : '', duration: s.duration, songId: s.id }
 }
 
@@ -815,13 +819,44 @@ export default function App2() {
     try { await createPlaylist(name); setPls(await playlists()) } catch (e) { setNote(String(e)) }
   }
   async function addTo(p: Playlist, song: Song) {
-    try { await addToPlaylist(p.id, song.id); setNote(song.title + ' → ' + p.name) } catch (e) { setNote(String(e)) }
+    try {
+      if (String(song.id || '').startsWith('cat:')) {
+        // Каталожный трек: сохраняем ссылку, ничего не качаем.
+        await addCatalogToPlaylist(p.id, {
+          id: String(song.id).slice(4),
+          artist: song.artist,
+          title: song.title,
+          album: song.album,
+          cover: song.cover,
+          preview: song.preview,
+          duration: song.duration,
+        }, p.name)
+      } else {
+        await addToPlaylist(p.id, song.id)
+      }
+      setNote(song.title + ' → ' + p.name)
+    } catch (e) { setNote(String(e)) }
   }
 
   /** Добавить в плейлист: локальный сразу, каталожный — сначала скачать. */
   async function addToChosen(p: Playlist, item: PickItem) {
     setPlPick(null)
     if (item.songId) { await addTo(p, { id: item.songId, title: item.title } as Song); return }
+    // Каталожный трек не качаем — кладём ссылку в плейлист.
+    if (String(item.key || '').startsWith('cat:')) {
+      try {
+        await addCatalogToPlaylist(p.id, {
+          id: String(item.key).slice(4),
+          artist: item.artist,
+          title: item.title,
+          cover: (item as any).cover,
+          preview: (item as any).preview,
+        }, p.name)
+        setNote(item.title + ' → ' + p.name)
+        try { setPlSongs(await playlistSongs(p.id)) } catch { /* ignore */ }
+      } catch (e) { setNote(String(e)) }
+      return
+    }
     if (!item.mediaId) { setNote('Нет источника для скачивания'); return }
     setNote('Качаю «' + item.title + '» для плейлиста…')
     try {
