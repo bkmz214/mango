@@ -6,7 +6,7 @@ async function defaultEmbed(previewUrl, serviceUrl, model) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url: previewUrl }),
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(180000),
   });
   if (!res.ok) throw new Error(`embed ${res.status}`);
   const body = await res.json();
@@ -38,7 +38,8 @@ export async function embedMissing(db, { batch = 50, concurrency = 2, serviceUrl
           done += 1;
         } catch (err) {
           failed += 1;
-          db.prepare('UPDATE tracks SET preview_url = NULL WHERE id = ?').run(row.id);
+          // Mrtvoe prevo (422) gasim navsegda, a vremennyj taymaut ostavlyaem na retry.
+          if (/\b422\b/.test(String(err.message))) db.prepare('UPDATE tracks SET preview_url = NULL WHERE id = ?').run(row.id);
           log(`skip ${row.artist} — ${row.title}: ${err.message}`);
         }
         if ((done + failed) % 25 === 0) log(`обработано ${done + failed}`);

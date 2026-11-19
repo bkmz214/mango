@@ -9,7 +9,7 @@ import type { LucideIcon } from 'lucide-react'
 import type { Album, HubMedia, Playlist, Song } from './../api'
 import {
   addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics,
-  hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
+  hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubAudioUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
@@ -253,7 +253,7 @@ export default function App2() {
   const [plPick, setPlPick] = useState<PickItem | null>(null)
   const [plPickAt, setPlPickAt] = useState({ x: 0, y: 0 })
   const [ctxMenu, setCtxMenu] = useState<CtxState | null>(null)
-  const [onbDone, setOnbDone] = useState<boolean>(() => { try { return Boolean(localStorage.getItem('onb-choice')) } catch { return true } })
+  const [onbDone, setOnbDone] = useState<boolean>(true)
   const [stars, setStars] = useState<Record<string, boolean>>({})
   const [likedList, setLikedList] = useState<Song[]>([])
   const [weekly, setWeekly] = useState<{ artist: string; title: string; score: number }[]>([])
@@ -605,6 +605,11 @@ export default function App2() {
       setIdx(0); setPlaying(true); setTab('wave')
     } finally { setWaveLoading(false) }
   }
+
+  // Онбординг спрашиваем у хаба: выбор переживает перезапуск, а не живёт в localStorage.
+  useEffect(() => {
+    hubOnbStatus().then((s) => { if (!s.done) setOnbDone(false) }).catch(() => {})
+  }, [])
 
   useEffect(() => {
     if (tab !== 'wave' || !queue.length) return

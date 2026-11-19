@@ -75,6 +75,8 @@ export async function searchSeeds(db, { queries, perQuery = 25, limit = 3000, fe
         title: track.trackName,
         album: track.collectionName || null,
         cover_url: coverUrl(track),
+        genre: track.primaryGenreName || null,
+        tag: q,
         preview_url: track.previewUrl,
         popularity: Math.round(Number(track.trackTimeMillis || 0)),
       });

@@ -147,6 +147,9 @@
 .onb-counter { font-size: 13px; color: var(--txt-2); }
 .onb-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
+.onb-link { background: none; border: 0; padding: 0; color: var(--txt-2); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; align-self: center; }
+.onb-link:hover { color: var(--txt); }
+.onb-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .onb-btn {
   height: 42px;
   padding: 0 20px;

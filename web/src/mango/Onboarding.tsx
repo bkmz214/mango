@@ -243,6 +243,9 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
                 {counter}
               </p>
               <div className="onb-row">
+                <button type="button" className="onb-link" onClick={() => setStep(2)}>
+                  Ничего не подходит — введу артистов сам
+                </button>
                 <button
                   type="button"
                   className="onb-btn onb-btn-primary"

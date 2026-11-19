@@ -1,10 +1,10 @@
-# Сиды для каталога: строка = один поисковый запрос в Deezer.
-# Можно вписывать артистов, жанры, настроения. Комментарии начинаются с #.
+# Сиды каталога: строка = один поисковый запрос в iTunes.
+# Цель — разнообразие по жанрам, а не глубина одного направления.
 
-# --- твой вкус из PLAN.md (электроника/хард)
+# --- твой вкус (хард-электроника)
 hardtekk
 hardstyle
-uptempo
+uptempo hardcore
 rawstyle
 phonk
 drift phonk
@@ -14,45 +14,103 @@ slowed reverb
 sped up
 nightcore
 
-# --- электроника шире
+# --- клубная электроника
 techno
 melodic techno
+minimal techno
 trance
 psytrance
+house
+deep house
+tech house
+progressive house
+dubstep
 drum and bass
 jungle
+breakbeat
 breakcore
-idm
+big beat
+electro
+edm
+future bass
+hyperpop
+
+# --- спокойная электроника
 ambient
 downtempo
+trip hop
+chillout
+lo-fi beats
+chillhop
+idm
+glitch
+synthwave
+vaporwave
 
-# --- рэп / хип-хоп
-russian rap
-cloud rap
+# --- рэп и хип-хоп
+hip hop
+underground hip hop
+boom bap
 trap
 drill
-underground hip hop
+cloud rap
+russian rap
 abstract hip hop
-boom bap
+instrumental hip hop
 
-# --- поп / инди
-indie pop
-dream pop
-synthwave
-hyperpop
-r&b
-neo soul
-
-# --- рок / метал
-shoegaze
-post punk
-metalcore
-nu metal
+# --- рок и метал
+indie rock
 alt rock
+post punk
+shoegaze
+dream pop
+grunge
+punk rock
+hardcore punk
+nu metal
+metalcore
+death metal
+black metal
+doom metal
+progressive rock
 
-# --- спокойное
-lo-fi beats
-chillout
-piano ambient
+# --- поп
+pop
+80s pop
+90s pop
+russian pop
+k-pop
+j-pop
+synthpop
+eurodance
+
+# --- соул, фанк, джаз, блюз
+soul
+neo soul
+funk
+disco
 jazz
+smooth jazz
+bebop
+blues
+gospel
+
+# --- классика и оркестр
 classical
+piano solo
+orchestral
+soundtrack
+film score
+opera
+chamber music
+
+# --- мир
+reggae
+reggaeton
+latin
+afrobeat
+salsa
+tango
+country
+folk
+russian folk

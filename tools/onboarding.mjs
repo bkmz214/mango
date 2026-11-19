@@ -139,7 +139,68 @@ export function primaryArtist(artist) {
     .trim() || String(artist || '').trim();
 }
 
+/** Жанр iTunes на русском: подписи кластеров должны говорить, а не пугать английским. */
+const GENRE_RU = {
+  Hardstyle: 'Хардстайл',
+  Hardcore: 'Хардкор',
+  'Electronic': 'Электроника',
+  Dance: 'Танцевальное',
+  'Dance/Electronic': 'Танцевальное',
+  House: 'Хаус',
+  Techno: 'Техно',
+  Trance: 'Транс',
+  'Drum & Bass': 'Драм-н-бейс',
+  Dubstep: 'Дабстеп',
+  Pop: 'Поп',
+  'K-Pop': 'K-Pop',
+  'J-Pop': 'J-Pop',
+  'Hip-Hop/Rap': 'Хип-хоп',
+  'Rap': 'Хип-хоп',
+  'R&B/Soul': 'R&B / соул',
+  Soul: 'Соул',
+  Funk: 'Фанк',
+  Jazz: 'Джаз',
+  Blues: 'Блюз',
+  Classical: 'Классика',
+  'Soundtrack': 'Саундтрек',
+  Alternative: 'Альтернатива',
+  'Indie Rock': 'Инди',
+  Rock: 'Рок',
+  Metal: 'Метал',
+  Punk: 'Панк',
+  Reggae: 'Регги',
+  Latin: 'Латина',
+  'Reggaeton': 'Реггетон',
+  Country: 'Кантри',
+  Folk: 'Фолк',
+  'New Age': 'Эмбиент',
+  Ambient: 'Эмбиент',
+  'Lo-Fi': 'Lo-Fi',
+  Instrumental: 'Инструментал',
+};
+
 function clusterLabel(members, n) {
+  // Жанр > артист: «Хардстайл» объясняет подборку, «Avicii» — нет.
+  const genres = new Map();
+  let withGenre = 0;
+  for (const m of members) {
+    const g = String(m.genre || '').trim();
+    if (!g) continue;
+    withGenre += 1;
+    genres.set(g, (genres.get(g) || 0) + 1);
+  }
+  let bestGenre = null;
+  let bestG = 0;
+  for (const [g, c] of genres) {
+    if (c > bestG || (c === bestG && bestGenre && g < bestGenre)) {
+      bestGenre = g;
+      bestG = c;
+    }
+  }
+  if (bestGenre && withGenre >= 5 && bestG / withGenre >= 0.35) {
+    return GENRE_RU[bestGenre] || bestGenre;
+  }
+
   const counts = new Map();
   for (const m of members) {
     const name = primaryArtist(m.artist);
@@ -154,7 +215,7 @@ function clusterLabel(members, n) {
       bestCount = c;
     }
   }
-  return best || `Кластер ${n}`;
+  return best || `Подборка ${n}`;
 }
 
 function topCover(members) {
@@ -186,6 +247,161 @@ function groupsFrom(rows, k, seed) {
  * Кластеры каталога. id стабилен между перезапусками: минимальный id участника.
  * @returns {Array<{ id: number, label: string, count: number, cover_url: string|null, samples: Array<{id:number,artist:string,title:string}> }>}
  */
+/** Поджанры из тега сидинга: «фонк», «хардстайл», «джаз» — то, что человек узнаёт. */
+const TAG_RU = {
+  hardtekk: 'Хардтек',
+  hardstyle: 'Хардстайл',
+  'uptempo hardcore': 'Аптемп',
+  rawstyle: 'Роустайл',
+  phonk: 'Фонк',
+  'drift phonk': 'Дрифт-фонк',
+  hardbass: 'Хардбейс',
+  'russian hardbass': 'Русский хардбейс',
+  'slowed reverb': 'Slowed',
+  'sped up': 'Sped up',
+  nightcore: 'Найткор',
+  techno: 'Техно',
+  'melodic techno': 'Мелодик-техно',
+  'minimal techno': 'Минимал-техно',
+  trance: 'Транс',
+  psytrance: 'Псайтранс',
+  house: 'Хаус',
+  'deep house': 'Дип-хаус',
+  'tech house': 'Тех-хаус',
+  'progressive house': 'Прогрессив-хаус',
+  dubstep: 'Дабстеп',
+  'drum and bass': 'Драм-н-бейс',
+  jungle: 'Джангл',
+  breakbeat: 'Брейкбит',
+  breakcore: 'Брейккор',
+  'big beat': 'Биг-бит',
+  electro: 'Электро',
+  edm: 'EDM',
+  'future bass': 'Фьючер-бейс',
+  hyperpop: 'Хайперпоп',
+  ambient: 'Эмбиент',
+  downtempo: 'Даунтемпо',
+  'trip hop': 'Трип-хоп',
+  chillout: 'Чиллаут',
+  'lo-fi beats': 'Lo-fi',
+  chillhop: 'Чиллхоп',
+  idm: 'IDM',
+  glitch: 'Глитч',
+  synthwave: 'Синтвейв',
+  vaporwave: 'Вейпорвейв',
+  'hip hop': 'Хип-хоп',
+  'underground hip hop': 'Андеграунд-хип-хоп',
+  'boom bap': 'Бум-бэп',
+  trap: 'Трэп',
+  drill: 'Дрилл',
+  'cloud rap': 'Клауд-рэп',
+  'russian rap': 'Русский рэп',
+  'abstract hip hop': 'Эбстракт-хип-хоп',
+  'instrumental hip hop': 'Инструментальный хип-хоп',
+  'indie rock': 'Инди-рок',
+  'alt rock': 'Альт-рок',
+  'post punk': 'Пост-панк',
+  shoegaze: 'Шугейз',
+  'dream pop': 'Дрим-поп',
+  grunge: 'Гранж',
+  'punk rock': 'Панк-рок',
+  'hardcore punk': 'Хардкор-панк',
+  'nu metal': 'Ню-метал',
+  metalcore: 'Металкор',
+  'death metal': 'Дэт-метал',
+  'black metal': 'Блэк-метал',
+  'doom metal': 'Дум-метал',
+  'progressive rock': 'Прог-рок',
+  pop: 'Поп',
+  '80s pop': 'Поп 80-х',
+  '90s pop': 'Поп 90-х',
+  'russian pop': 'Русская попса',
+  'k-pop': 'K-Pop',
+  'j-pop': 'J-Pop',
+  synthpop: 'Синти-поп',
+  eurodance: 'Евродэнс',
+  soul: 'Соул',
+  'neo soul': 'Нео-соул',
+  funk: 'Фанк',
+  disco: 'Диско',
+  jazz: 'Джаз',
+  'smooth jazz': 'Смус-джаз',
+  bebop: 'Бибоп',
+  blues: 'Блюз',
+  gospel: 'Госпел',
+  classical: 'Классика',
+  'piano solo': 'Фортепиано',
+  orchestral: 'Оркестр',
+  soundtrack: 'Саундтреки',
+  'film score': 'Киномузыка',
+  opera: 'Опера',
+  'chamber music': 'Камерная музыка',
+  reggae: 'Регги',
+  reggaeton: 'Реггетон',
+  latin: 'Латина',
+  afrobeat: 'Афробит',
+  salsa: 'Сальса',
+  tango: 'Танго',
+  country: 'Кантри',
+  folk: 'Фолк',
+  'russian folk': 'Русский фолк',
+};
+
+function tagHash(tag) {
+  let h = 2166136261;
+  const str = String(tag || '');
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 1) % 2000000000;
+}
+
+function tagLabel(tag) {
+  const key = String(tag || '').trim().toLowerCase();
+  if (TAG_RU[key]) return TAG_RU[key];
+  return key ? key.charAt(0).toUpperCase() + key.slice(1) : '';
+}
+
+/**
+ * Плитки стилей: группируем по тегу сидинга, а не по k-means.
+ * Так плитка называется «Фонк», а не «Avicii».
+ */
+export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
+  const rows = listWithVectors(db);
+  const groups = new Map();
+  for (const r of rows) {
+    const tag = String(r.tag || '').trim().toLowerCase();
+    if (!tag) continue;
+    if (!groups.has(tag)) groups.set(tag, []);
+    groups.get(tag).push(r);
+  }
+  const tiles = [];
+  for (const [tag, members] of groups) {
+    if (members.length < minCount) continue;
+    const cover = topCover(members);
+    tiles.push({
+      id: tagHash(tag),
+      tag,
+      label: tagLabel(tag),
+      kind: 'style',
+      count: members.length,
+      cover_url: cover,
+      samples: members.slice(0, 6).map((m) => ({ id: m.id, artist: m.artist, title: m.title })),
+    });
+  }
+  return tiles.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)).slice(0, limit);
+}
+
+/** Средний вектор треков выбранных стилей. */
+export function styleProfile(db, tags, dim) {
+  const wanted = new Set((tags || []).map((t) => String(t).trim().toLowerCase()).filter(Boolean));
+  if (!wanted.size) return null;
+  const hits = listWithVectors(db).filter((r) => wanted.has(String(r.tag || '').trim().toLowerCase()));
+  if (!hits.length) return null;
+  return { vec: normalize(meanVector(hits.map((r) => r.vec), dim || hits[0].vec.length)), tracks: hits.length };
+}
+
 export function buildClusters(db, { k = 12, perCluster = 40, seed = 42 } = {}) {
   const rows = listWithVectors(db);
   if (!rows.length) return [];
@@ -220,6 +436,31 @@ function normalizeChoice(input) {
   };
 }
 
+/** Вектор вкуса лежит рядом с выбором: id кластеров меняются при росте каталога, вектор — нет. */
+export function saveProfile(path, profile) {
+  const payload = {
+    v: 1,
+    evidence: Math.round((profile && profile.evidence) || 0),
+    clusters: (profile && profile.clusters) || 0,
+    artists: (profile && profile.artists) || 0,
+    vec: profile && profile.vec ? Array.from(profile.vec, (x) => Math.round(x * 1e6) / 1e6) : null,
+    ts: Math.floor(Date.now() / 1000),
+  };
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(payload), 'utf8');
+  return payload;
+}
+
+export function readProfile(path) {
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8'));
+    if (!raw || !Array.isArray(raw.vec) || !raw.vec.length) return null;
+    return { vec: Float32Array.from(raw.vec), evidence: raw.evidence || 0, clusters: raw.clusters || 0, artists: raw.artists || 0, ts: raw.ts || 0 };
+  } catch {
+    return null;
+  }
+}
+
 export function saveChoice(path, choice) {
   const { clusterIds, artists } = normalizeChoice(choice);
   const payload = { v: 1, clusterIds, artists, ts: Math.floor(Date.now() / 1000) };
@@ -247,8 +488,13 @@ export function readChoice(path) {
  */
 export function buildOnboardingProfile(db, choice, { k = 12, seed = 42 } = {}) {
   const { clusterIds, artists } = normalizeChoice(choice);
-  const empty = { vec: null, evidence: 0, clusters: 0, artists: 0 };
-  if (!clusterIds.length && !artists.length) return empty;
+  const explicitTags = Array.isArray(choice && choice.tags) ? choice.tags : [];
+  const tileByld = new Map(buildStyleTiles(db, { minCount: 1, limit: 999 }).map((t) => [t.id, t.tag]));
+  const tagsFromTiles = clusterIds.map((id) => tileByld.get(id)).filter(Boolean);
+  const tags = [...explicitTags, ...tagsFromTiles];
+  const kmClusterIds = clusterIds.filter((id) => !tileByld.has(id));
+  const empty = { vec: null, evidence: 0, clusters: 0, artists: 0, styles: 0 };
+  if (!clusterIds.length && !artists.length && !tags.length) return empty;
 
   const rows = listWithVectors(db);
   if (!rows.length) return empty;
@@ -258,14 +504,25 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42 } = {}) {
   const clusterVecs = [];
   let usedClusters = 0;
   let clusterTrackCount = 0;
-  if (clusterIds.length) {
-    const wanted = new Set(clusterIds);
+  if (kmClusterIds.length) {
+    const wanted = new Set(kmClusterIds);
     for (const members of groupsFrom(rows, k, seed)) {
       const id = Math.min(...members.map((m) => m.id));
       if (!wanted.has(id)) continue;
       usedClusters += 1;
       clusterTrackCount += members.length;
       clusterVecs.push(normalize(meanVector(members.map((m) => m.vec), dim)));
+    }
+  }
+
+
+  // Стили (поджанры сидинга) — самый понятный сигнал для холодного старта.
+  let styleCount = 0;
+  if (tags.length) {
+    const st = styleProfile(db, tags, dim);
+    if (st) {
+      clusterVecs.push(st.vec);
+      styleCount = st.tracks;
     }
   }
 
@@ -301,9 +558,10 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42 } = {}) {
 
   return {
     vec: vec.some((v) => v !== 0) ? vec : null,
-    evidence: clusterTrackCount + artistTrackCount,
+    evidence: clusterTrackCount + artistTrackCount + styleCount,
     clusters: usedClusters,
     artists: artistVecs.length ? artists.length : 0,
+    styles: styleCount ? tags.length : 0,
   };
 }
 

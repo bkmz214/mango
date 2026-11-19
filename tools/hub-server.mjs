@@ -9,7 +9,7 @@ import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
 import { openCatalog, countWithVectors } from './catalog.mjs'
 import { buildProfile, rankCatalog, profileFromSeed, exclusionSet } from './wave-catalog.mjs'
-import { buildClusters, buildOnboardingProfile, saveChoice, readChoice } from './onboarding.mjs'
+import { buildClusters, buildStyleTiles, buildOnboardingProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 
 const PORT = 4540
 const AUDIO_CACHE = 'C:/Users/bkmz214/Desktop/deep/musichub/.tmp/audio'
@@ -868,11 +868,18 @@ let catalogDb = null
 let catalogChecked = 0
 
 // Онбординг: кластеры каталога и выбор пользователя (холодный старт).
+if (url.pathname === '/onboarding/status') {
+  const prof = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
+  return json(res, 200, { done: Boolean(prof), evidence: prof ? prof.evidence : 0, ts: prof ? prof.ts : 0 })
+}
+
 if (url.pathname === '/onboarding/clusters') {
   const db = getCatalog()
   if (!db) return json(res, 503, { error: 'каталог недоступен' })
   try {
-    return json(res, 200, buildClusters(db, { k: 12, perCluster: 40 }))
+    const tiles = buildStyleTiles(db, { minCount: 12, limit: 24 })
+    const clusters = tiles.length >= 8 ? tiles : buildClusters(db, { k: 12, perCluster: 40 })
+    return json(res, 200, { clusters, tiles: tiles.length, byTag: tiles.length >= 8 })
   } catch (e) {
     return json(res, 500, { error: String((e && e.message) || e).slice(0, 200) })
   }
@@ -887,7 +894,8 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
       const choice = saveChoice(path.join(process.cwd(), 'data', 'onboarding.json'), JSON.parse(raw || '{}'))
       const db = getCatalog()
       const p = db ? buildOnboardingProfile(db, choice) : { clusters: 0, artists: 0, evidence: 0 }
-      return json(res, 200, { ok: true, clusters: p.clusters, artists: p.artists, evidence: p.evidence })
+      if (p && p.vec) saveProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'), p)
+      return json(res, 200, { ok: true, clusters: p.clusters, artists: p.artists, evidence: p.evidence, saved: Boolean(p && p.vec) })
     } catch (e) {
       return json(res, 400, { error: String((e && e.message) || e).slice(0, 200) })
     }
@@ -933,7 +941,11 @@ function catalogWave(events, limit, seedParam) {
   if (withVectors < CATALOG_MIN) return null
   const seedId = Number(seedParam || 0)
   let profile = seedId ? profileFromSeed(db, seedId) : buildProfile(db, events)
-  // Нет истории? Берём профиль онбординга: волна не должна быть случайной с первого запуска.
+  // Нет истории? Берём сохранённый вектор онбординга (переживает рост каталога).
+  if (!seedId && !(profile && profile.vec)) {
+    const savedProfile = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
+    if (savedProfile && savedProfile.vec) profile = savedProfile
+  }
   if (!seedId && !(profile && profile.vec)) {
     try {
       const choice = readChoice(path.join(process.cwd(), 'data', 'onboarding.json'))
