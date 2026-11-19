@@ -1,0 +1,1642 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AudioLines, AudioWaveform, ChevronDown, ChevronLeft, ChevronRight, CloudRain, Disc2, Disc3, Download,
+  Film, Flame, Flower2, FolderInput, Guitar, Heart, Leaf, Library, ListMusic, Maximize2, Mic2, Moon,
+  Music, PartyPopper, Pause, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Settings, Shuffle,
+  SkipBack, SkipForward, Snowflake, Sparkles, Sunrise, ThumbsDown, Volume2, Waves, X, Zap,
+} from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
+import type { Album, HubMedia, Playlist, Song } from './../api'
+import {
+  addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics,
+  hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
+  deleteLocalFile, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubAudioUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
+} from './../api'
+
+type Tab = 'wave' | 'search' | 'library' | 'playlists' | 'import'
+type Item = {
+  key: string; title: string; artist: string; cover?: string; duration?: number
+  ymId?: string; songId?: string; preview?: string; source?: string
+}
+type Dl = { id: string; title: string; artist: string; pct: number; status: string }
+type MixTrack = { artist: string; title: string; songId?: string; score: number; reason: string }
+type MixState = { ready: boolean; evidence: number; results: MixTrack[] }
+type PickItem = { title: string; artist: string; songId?: string; mediaId?: string }
+type CtxState = { x: number; y: number; item: PickItem; fromPlaylist?: boolean; index?: number }
+
+const EQ_BANDS = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000]
+const EQ_PRESETS: Record<string, number[]> = {
+  'Ровно': [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  'Басы': [8, 7, 5, 3, 1, 0, -1, -2, -3, -4],
+  'Вокал': [-2, -1, 0, 2, 4, 5, 4, 2, 1, 0],
+  'Электро': [6, 4, 2, 0, -1, 1, 3, 4, 4, 3],
+  'Тихо': [-4, -3, -1, 0, 0, 1, 0, -1, -2, -3],
+}
+
+/** Акценты темы: 5 пресетов, выбор хранится в localStorage `mango.accent`. */
+const ACCENTS: { id: string; name: string; color: string }[] = [
+  { id: 'mango', name: 'Манго', color: '#ffb020' },
+  { id: 'orange', name: 'Оранж', color: '#ff7a3d' },
+  { id: 'mint', name: 'Мята', color: '#34d399' },
+  { id: 'lavender', name: 'Лаванда', color: '#a78bfa' },
+  { id: 'coral', name: 'Коралл', color: '#ff6b6b' },
+]
+const DEFAULT_ACCENT = '#ff7a3d'
+
+/** Ключ дизлайка: artist|title в нижнем регистре — как на хабе. */
+function dislikeKeyOf(artist?: string, title?: string) {
+  return (String(artist || '') + '|' + String(title || '')).toLowerCase().trim()
+}
+
+/** Источник трека: локальная библиотека, Яндекс, YouTube, Deezer, iTunes. */
+function sourceOf(it: Item): { id: string; label: string } {
+  const s = String(it.source || '').toLowerCase()
+  const key = String(it.key || '')
+  if (it.songId || key.startsWith('s:')) return { id: 'local', label: 'в библиотеке' }
+  if (it.ymId || s.includes('yandex') || s === 'ym' || key.startsWith('ym:')) return { id: 'yandex', label: 'яндекс' }
+  if (s.includes('youtube') || s === 'yt' || key.startsWith('yt:')) return { id: 'youtube', label: 'youtube' }
+  if (s.includes('deezer') || s === 'dz' || key.startsWith('dz:')) return { id: 'deezer', label: 'deezer' }
+  if (s.includes('itunes') || s.includes('apple') || key.startsWith('it:')) return { id: 'itunes', label: 'itunes' }
+  if (s.includes('soundcloud')) return { id: 'other', label: 'soundcloud' }
+  return { id: 'other', label: '' }
+}
+
+/** Маленький бейдж источника: в строке трека или поверх карточки. */
+function SourceBadge({ item, card }: { item: Item; card?: boolean }) {
+  const s = sourceOf(item)
+  if (!s.label) return null
+  return <span className={'src-badge src-' + s.id + (card ? ' card-badge' : '')} title={'Источник: ' + s.label}>{s.label}</span>
+}
+
+const fmt = (s?: number) => (!s ? '-:--' : Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'))
+/** «01 - Artist - Title.mp3» -> «01artisttitle»: сравнение имени файла с названием трека. */
+const normName = (s: string) => String(s || '').toLowerCase().replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[^a-zа-яё0-9]+/gi, '')
+
+function hubToItem(h: HubMedia): Item {
+  const ymId = String(h.id || '').startsWith('ym:') ? String(h.id).slice(3) : undefined
+  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source }
+}
+function songToItem(s: Song): Item {
+  return { key: 's:' + s.id, title: s.title || '', artist: s.artist || '', cover: s.coverArt ? coverUrl(s.coverArt) : '', duration: s.duration, songId: s.id }
+}
+
+const NAV: { id: Tab; label: string; icon: LucideIcon }[] = [
+  { id: 'wave', label: 'Моя волна', icon: AudioWaveform },
+  { id: 'search', label: 'Поиск', icon: Search },
+  { id: 'library', label: 'Библиотека', icon: Library },
+  { id: 'playlists', label: 'Плейлисты', icon: ListMusic },
+  { id: 'import', label: 'Импорт', icon: FolderInput },
+]
+
+/** Единый сет иконок: lucide 24x24, stroke 1.75, round caps. */
+const STROKE = 1.75
+
+const ST_GRADS: [string, string][] = [
+  ['#ff7a3d', '#5c2130'], ['#ff4d8d', '#3a1f4d'], ['#ffb020', '#5a3410'],
+  ['#7c5cff', '#241d4d'], ['#22c1a0', '#123a37'], ['#ff6b6b', '#3d1a24'],
+  ['#4dabff', '#14263d'], ['#c86bff', '#2a1a3d'], ['#ffd166', '#4a3410'],
+  ['#5ce1a6', '#123326'],
+]
+const hashOf = (s: string) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 997; return h }
+
+/** Монограмма: до 2 букв (кириллица/латиница), цифры и символы пропускаем; без букв — первая цифра. */
+function monoOf(raw?: string) {
+  const s = String(raw || '').trim()
+  const letters = s.match(/[A-Za-zА-Яа-яЁё]/g)
+  if (letters && letters.length) return letters.slice(0, 2).join('').toUpperCase()
+  const digit = s.match(/\d/)
+  return digit ? digit[0] : '?'
+}
+/** Фон плитки из ST_GRADS по hashOf(название); в CSS приглушается (opacity .55). */
+function monoGrad(raw?: string): React.CSSProperties {
+  const g = ST_GRADS[hashOf(String(raw || '')) % ST_GRADS.length]
+  return { ['--mono-a' as any]: g[0], ['--mono-b' as any]: g[1] } as React.CSSProperties
+}
+const ST_ICONS: [RegExp, LucideIcon][] = [
+  [/агресс|зл|хардкор|метал|панк/i, Flame],
+  [/весен|цвет|радост|добр/i, Flower2],
+  [/груст|печаль|мрачн|тоск/i, CloudRain],
+  [/зим|снег|новый год/i, Snowflake],
+  [/красив|эпичн|миров|величеств/i, Sparkles],
+  [/крут|энерг|бол|мощ|гимн/i, Zap],
+  [/лето|солн|пляж/i, Sunrise],
+  [/мечтат|мистич|ночь|луна|колыбельн|сон/i, Moon],
+  [/осен|фолк|кельт|лист/i, Leaf],
+  [/спокой|медитац|волн|отдых|релакс/i, Waves],
+  [/сентимент|романт|любов|сердц|свидан/i, Heart],
+  [/рок|гитар|метал/i, Guitar],
+  [/рэп|хип|микрофон/i, Mic2],
+  [/электро|техно|хаус|транс|edm|диско|фонк|бейс|брейк|дабстеп/i, Disc3],
+  [/реггетон|лат|афро|бачата|сальса/i, PartyPopper],
+  [/джаз|соул|фанк|бибоп|блюз/i, Disc2],
+  [/классик|опер|вокал|пиан|симфон/i, Piano],
+  [/фильм|сериал|мульт|игр|кино|саундтрек/i, Film],
+  [/инди|альтернатив|пост|шугейз/i, Radio],
+  [/поп|эстрад|шансон|танц/i, Music],
+]
+function stationIcon(name: string): LucideIcon {
+  for (const [re, icon] of ST_ICONS) if (re.test(name)) return icon
+  return Music
+}
+
+/** «A, B, C, D» -> «A, B +2», чтобы строка артистов не разъезжалась. */
+function shortArtists(raw?: string) {
+  const list = String(raw || '').split(',').map((x) => x.trim()).filter(Boolean)
+  if (list.length <= 2) return list.join(', ')
+  return list.slice(0, 2).join(', ') + ' +' + (list.length - 2)
+}
+/** «A, B» -> ['a','b']: «похоже по звуку» матчится по любому из артистов. */
+const artistTags = (s?: string) => String(s || '').toLowerCase().split(/[,/&]/).map(normWords).filter(Boolean)
+
+function StationCard({ name, color, variant, onClick }: { name: string; color?: string; variant?: 'a' | 'b' | 'c'; onClick: () => void }) {
+  const [a] = ST_GRADS[hashOf(name) % ST_GRADS.length]
+  const tint = color || a
+  const StationGlyph = stationIcon(name)
+  return (
+    <button
+      className={'st-card v' + (variant || 'b')}
+      
+      onClick={onClick}
+      style={{ ['--tint' as any]: tint }}
+    >
+      <span className="st-mark"><StationGlyph size={24} strokeWidth={STROKE} /></span>
+      <span className="st-ghost"><StationGlyph size={96} strokeWidth={1.25} /></span>
+      <span className="st-name">{name}</span>
+      <span className="st-play"><Play size={12} fill="currentColor" strokeWidth={0} /></span>
+    </button>
+  )
+}
+
+/** Рейл: заголовок-переключатель, стрелки, прокрутка колесом. */
+function Rail({ title, count, open, onToggle, children, compact, hint }: { title: string; count: number; open: boolean; onToggle: () => void; children: any; compact?: boolean; hint?: string }) {
+  const ref = useRef<HTMLDivElement>(null)
+  // края рейла: стрелка гаснет, когда прокручивать некуда
+  const [edge, setEdge] = useState({ left: true, right: true })
+  const sync = () => {
+    const el = ref.current
+    if (!el) return
+    const left = el.scrollLeft <= 0
+    const right = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1
+    setEdge((p) => (p.left === left && p.right === right ? p : { left, right }))
+  }
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    sync()
+    el.addEventListener('scroll', sync, { passive: true })
+    const ro = new ResizeObserver(sync)
+    ro.observe(el)
+    return () => { el.removeEventListener('scroll', sync); ro.disconnect() }
+  }, [open])
+  // React onWheel пассивный: preventDefault в атрибуте не сработает, вешаем нативно
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); el.scrollLeft += e.deltaY }
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [open])
+  useEffect(() => { sync() })
+  const scroll = (dir: number) => {
+    const el = ref.current
+    if (!el) return
+    el.scrollBy({ left: dir * Math.max(320, el.clientWidth * 0.8), behavior: 'smooth' })
+  }
+  return (
+    <>
+      <div className="rail-head">
+        <button className={'rail-title rail-toggle' + (open ? ' open' : '')} onClick={onToggle} data-tip={open ? 'Свернуть' : 'Развернуть'}>
+          <ChevronRight className="rail-chev" size={14} strokeWidth={2} />
+          {title}
+        </button>
+        <div className="rail-tools">
+          <button className="rail-arrow" data-tip="Назад" aria-label="Прокрутить рейл назад" disabled={edge.left} onClick={() => scroll(-1)}><ChevronLeft size={14} strokeWidth={2} /></button>
+          <button className="rail-arrow" data-tip="Вперёд" aria-label="Прокрутить рейл вперёд" disabled={edge.right} onClick={() => scroll(1)}><ChevronRight size={14} strokeWidth={2} /></button>
+          <span className="rail-more">{count} треков</span>
+        </div>
+      </div>
+      {hint ? <div className="rail-hint">{hint}</div> : null}
+      <div className={'rail-wrap' + (open ? '' : ' closed')}>
+        <div
+          className={'rail' + (compact ? '' : ' st')}
+          ref={ref}
+        >
+          {children}
+        </div>
+      </div>
+    </>
+  )
+}
+
+export default function App2() {
+  const [tab, setTab] = useState<Tab>('wave')
+  const [online, setOnline] = useState<boolean | null>(null)
+  const [hubOk, setHubOk] = useState<boolean | null>(null)
+  const [note, setNote] = useState('')
+
+  const [query, setQuery] = useState('')
+  const [sugg, setSugg] = useState<HubMedia[]>([])
+  const [suggOpen, setSuggOpen] = useState(true)
+  const [sHist, setSHist] = useState<string[]>([])
+  const [searchFocus, setSearchFocus] = useState(false)
+  const [results, setResults] = useState<HubMedia[]>([])
+
+  const [lib, setLib] = useState<Song[]>([])
+  const [albums, setAlbums] = useState<Album[]>([])
+  const [pls, setPls] = useState<Playlist[]>([])
+  const [plOpen, setPlOpen] = useState<Playlist | null>(null)
+  const [plSongs, setPlSongs] = useState<Song[]>([])
+  const [plPick, setPlPick] = useState<PickItem | null>(null)
+  const [plPickAt, setPlPickAt] = useState({ x: 0, y: 0 })
+  const [ctxMenu, setCtxMenu] = useState<CtxState | null>(null)
+  const [stars, setStars] = useState<Record<string, boolean>>({})
+  const [likedList, setLikedList] = useState<Song[]>([])
+  const [weekly, setWeekly] = useState<{ artist: string; title: string; score: number }[]>([])
+  const [mix, setMix] = useState<MixState | null>(null)
+  const [taste, setTaste] = useState<{ plays: number; artists: { name: string; count: number }[] } | null>(null)
+  const [likedOpen, setLikedOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [crossfade, setCrossfade] = useState<number>(() => { try { return Math.max(0, Math.min(8, Number(localStorage.getItem('mango.crossfade') || 0) || 0)) } catch { return 0 } })
+  const [quality, setQuality] = useState<'high' | 'eco'>(() => (localStorage.getItem('mango.quality') === 'eco' ? 'eco' : 'high'))
+  const [theme, setTheme] = useState<'graphite' | 'black'>(() => (localStorage.getItem('mango.theme') === 'black' ? 'black' : 'graphite'))
+
+  const [queue, setQueue] = useState<Item[]>([])
+  const [idx, setIdx] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [pos, setPos] = useState(0)
+  const [dur, setDur] = useState(0)
+  const [volume, setVolume] = useState(0.85)
+  const [big, setBig] = useState(false)
+  const [videoId, setVideoId] = useState('')
+  const [videoThumb, setVideoThumb] = useState('')
+  const [lyrics, setLyrics] = useState<{ t: number; text: string }[]>([])
+  const [sim, setSim] = useState<{ artist: string; title: string; score: number }[]>([])
+
+  // история прослушиваний: подтягиваем при старте
+  useEffect(() => { hubHistory(14).then(setHist).catch(() => {}); hubSearches().then(setSHist).catch(() => {}); hubWeekly(18).then(setWeekly).catch(() => {}); hubTaste().then(setTaste).catch(() => {}); hubMix(20).then(setMix).catch(() => {}) }, [])
+
+  // прогреваем звук следующих треков, чтобы play не ждал yt-dlp
+  useEffect(() => {
+    if (!queue.length) return
+    for (let i = idx; i < Math.min(idx + 4, queue.length); i++) {
+      const it = queue[i]
+      if (it?.songId || !it?.title) continue
+      fetch('http://127.0.0.1:4540/yt-warm?artist=' + encodeURIComponent(it.artist || '') + '&title=' + encodeURIComponent(it.title)).catch(() => {})
+    }
+  }, [queue, idx])
+
+  // прогреваем обложки следующих треков, чтобы в плеере не было пустых квадратов
+  useEffect(() => {
+    if (!queue.length) return
+    for (let i = idx; i < Math.min(idx + 5, queue.length); i++) {
+      const cover = queue[i]?.cover
+      if (cover) { const im = new Image(); im.src = cover }
+    }
+  }, [queue, idx])
+  const [closed, setClosed] = useState<Record<string, boolean>>({})
+  const toggleRail = (id: string) => setClosed((m) => ({ ...m, [id]: !m[id] }))
+  const [hist, setHist] = useState<{ artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string }[]>([])
+  const [lyrPlain, setLyrPlain] = useState('')
+  const [lyrActive, setLyrActive] = useState(-1)
+  const lyrRef = useRef<HTMLDivElement | null>(null)
+
+  const [likes, setLikes] = useState<Record<string, boolean>>({})
+  const [eqOpen, setEqOpen] = useState(false)
+  const [eqOn, setEqOn] = useState(false)
+  const [eq, setEq] = useState<number[]>(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem('mango.eq') || '[]')
+      return Array.isArray(v) && v.length === 10 && v.every((x) => Number.isFinite(Number(x))) ? v.map(Number) : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    } catch { return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+  })
+  const [pre, setPre] = useState<number>(() => { try { return Number(localStorage.getItem('mango.pre') || 1) || 1 } catch { return 1 } })
+  const [dislikes, setDislikes] = useState<Record<string, boolean>>({})
+  const [accent, setAccent] = useState<string>(() => { try { return localStorage.getItem('mango.accent') || DEFAULT_ACCENT } catch { return DEFAULT_ACCENT } })
+  const [shuffleOn, setShuffleOn] = useState(false)
+  const [repeat, setRepeat] = useState<'off' | 'all' | 'one'>('off')
+  const [recent, setRecent] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('mango.recent') || '[]') } catch { return [] } })
+  const [dl, setDl] = useState<Dl[]>([])
+  const [dlOpen, setDlOpen] = useState(false)
+
+  const [stations, setStations] = useState<{ id: string; name: string; kind: string; image: string; color?: string }[]>([])
+  const [waveLoading, setWaveLoading] = useState(false)
+  const [ymAuthed, setYmAuthed] = useState(false)
+  const [ymCode, setYmCode] = useState('')
+  const [ymUrl, setYmUrl] = useState('')
+  const [ymLink, setYmLink] = useState('')
+
+  const audio = useRef<HTMLAudioElement | null>(null)
+  const fileRef = useRef<HTMLInputElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  /** Плейлист, в который попадут файлы, выбранные через «Загрузить с ПК». */
+  const pendingPl = useRef<string | null>(null)
+
+  // WebView2 восстанавливает scrollTop при старте — сбрасываем, иначе hero уезжает под шапку.
+  useEffect(() => { const el = contentRef.current; if (el) el.scrollTop = 0 }, [tab, plOpen?.id, likedOpen])
+  const ctxRef = useRef<AudioContext | null>(null)
+  const filtersRef = useRef<BiquadFilterNode[]>([])
+  const gainRef = useRef<GainNode | null>(null)
+  const recentRef = useRef<string[]>([])
+  recentRef.current = recent
+  const queryRef = useRef('')
+  queryRef.current = query
+  const srcKeyRef = useRef('')
+  const failCountRef = useRef(0)
+  const startRef = useRef<{ key: string; at: number }>({ key: '', at: 0 })
+  const retryRef = useRef<{ key: string; n: number }>({ key: '', n: 0 })
+  const [reloadTick, setReloadTick] = useState(0)
+  const stallRef = useRef<number | undefined>(undefined)
+  const searchReqRef = useRef(0)
+  const current = queue[idx]
+
+  // пишем трек в историю прослушиваний
+  useEffect(() => {
+    if (!current?.title) return
+    hubHistoryAdd({ artist: current.artist, title: current.title, cover: current.cover, songId: current.songId, ymId: current.ymId, source: current.source })
+      .then(() => hubHistory(14).then(setHist).catch(() => {}))
+      .catch(() => {})
+  }, [current?.key])
+
+  // «похоже по звуку» — локальные векторы из hub (/local/similar)
+  useEffect(() => {
+    const c = current
+    if (!c?.songId || !c.title) { setSim([]); return }
+    let alive = true
+    hubLocalSimilar(c.artist || '', c.title, 10).then((list) => { if (alive) setSim(list) }).catch(() => {})
+    return () => { alive = false }
+  }, [current?.songId, current?.title, current?.artist])
+  const queueRef = useRef(queue)
+  queueRef.current = queue
+
+  useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(''), 6000); return () => clearTimeout(t) }, [note])
+  useEffect(() => { try { localStorage.setItem('mango.eq', JSON.stringify(eq)) } catch { /* ignore */ } }, [eq])
+  useEffect(() => { try { localStorage.setItem('mango.pre', String(pre)) } catch { /* ignore */ } }, [pre])
+  useEffect(() => { try { localStorage.setItem('mango.recent', JSON.stringify(recent.slice(-80))) } catch { /* ignore */ } }, [recent])
+  useEffect(() => { if (current?.key) setRecent((r) => [...r.filter((x) => x !== current.key), current.key]) }, [current?.key])
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || !current) return
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: current.title, artist: current.artist, artwork: current.cover ? [{ src: current.cover, sizes: '512x512', type: 'image/jpeg' }] : [] })
+    } catch { /* ignore */ }
+  }, [current?.key])
+
+  // --- bootstrap ---
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      const ok = await ping()
+      if (!alive) return
+      setOnline(ok)
+      if (ok) {
+        try {
+          const res = await Promise.allSettled([albumList('random', 18), playlists(), getAllSongs().catch(() => [] as Song[]), getStarred().catch(() => [] as Song[])])
+          if (!alive) return
+          const [a, p, songs, st] = res
+          if (a.status === 'fulfilled') setAlbums(a.value)
+          if (p.status === 'fulfilled') setPls(p.value)
+          if (songs.status === 'fulfilled') setLib(songs.value)
+          const starList = st.status === 'fulfilled' ? st.value : []
+          const map: Record<string, boolean> = {}
+          for (const s of starList) map[s.id] = true
+          setStars(map)
+          setLikedList(starList)
+          if (res.every((x) => x.status === 'rejected')) setNote('Navidrome не отдал библиотеку')
+        } catch (e) { setNote(String(e)) }
+      }
+    })()
+    return () => { alive = false }
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    const tick = async () => { const ok = await hubHealth(); if (alive) setHubOk(ok) }
+    tick(); const id = setInterval(tick, 12000)
+    return () => { alive = false; clearInterval(id) }
+  }, [])
+
+  useEffect(() => {
+    (async () => {
+      const st = await ymStatus()
+      setYmAuthed(!!st.authed)
+      if (st.code) setYmCode(st.code)
+      if (st.url) setYmUrl(st.url)
+      setStations(await hubStations())
+    })()
+  }, [])
+
+  // --- suggestions ---
+  useEffect(() => {
+    const q = query.trim()
+    if (q.length < 2) { setSugg([]); return }
+    if (!suggOpen) return
+    const t = setTimeout(async () => {
+      const r = await hubSuggest(q)
+      if (q !== queryRef.current) return
+      setSugg(r.slice(0, 10))
+    }, 160)
+    return () => clearTimeout(t)
+  }, [query, suggOpen])
+
+  // --- audio graph / eq ---
+  function ensureGraph() {
+    if (!audio.current || ctxRef.current) return
+    try {
+      const ctx = new AudioContext()
+      const src = ctx.createMediaElementSource(audio.current)
+      const filters = EQ_BANDS.map((f, i) => {
+        const node = ctx.createBiquadFilter()
+        node.type = i === 0 ? 'lowshelf' : i === EQ_BANDS.length - 1 ? 'highshelf' : 'peaking'
+        node.frequency.value = f
+        node.Q.value = 1
+        return node
+      })
+      const gain = ctx.createGain()
+      gain.gain.value = pre
+      const comp = ctx.createDynamicsCompressor()
+      comp.threshold.value = -3
+      comp.ratio.value = 12
+      comp.attack.value = 0.003
+      comp.release.value = 0.25
+      src.connect(filters[0])
+      for (let i = 0; i < filters.length - 1; i++) filters[i].connect(filters[i + 1])
+      filters[filters.length - 1].connect(gain)
+      gain.connect(comp)
+      comp.connect(ctx.destination)
+      gainRef.current = gain
+      ctxRef.current = ctx
+      filtersRef.current = filters
+    } catch { /* без эквалайзера */ }
+  }
+  useEffect(() => {
+    if (eqOn) ensureGraph()
+    filtersRef.current.forEach((f, i) => { f.gain.value = eqOn ? eq[i] : 0 })
+    if (gainRef.current) gainRef.current.gain.value = pre
+  }, [eq, eqOn, pre])
+
+  // настройки в localStorage + тема на корне
+  useEffect(() => { try { localStorage.setItem('mango.crossfade', String(crossfade)) } catch { /* ignore */ } }, [crossfade])
+  useEffect(() => { try { localStorage.setItem('mango.quality', quality) } catch { /* ignore */ } }, [quality])
+  useEffect(() => { try { localStorage.setItem('mango.theme', theme); document.documentElement.dataset.theme = theme } catch { /* ignore */ } }, [theme])
+  // акцент: пишем в localStorage и красим корень — переживает перезапуск
+  useEffect(() => {
+    try { localStorage.setItem('mango.accent', accent) } catch { /* ignore */ }
+    const root = document.documentElement
+    root.style.setProperty('--accent', accent)
+    root.style.setProperty('--mango', accent)
+    root.style.setProperty('--grad', 'linear-gradient(100deg, color-mix(in srgb, ' + accent + ' 72%, #fff) 0%, ' + accent + ' 100%)')
+    root.style.setProperty('--grad-soft', 'linear-gradient(150deg, color-mix(in srgb, ' + accent + ' 14%, transparent), color-mix(in srgb, ' + accent + ' 6%, transparent))')
+  }, [accent])
+  // дизлайки с хаба: кнопка помнит состояние между перезапусками
+  useEffect(() => {
+    hubDislikes().then((list) => {
+      const m: Record<string, boolean> = {}
+      for (const x of list) m[dislikeKeyOf(x.artist, x.title)] = true
+      setDislikes(m)
+    }).catch(() => {})
+  }, [])
+
+  // --- playback core ---
+  useEffect(() => {
+    if (!current) return
+    let cancel = false
+    setPos(0)
+    setDur(0)
+    srcKeyRef.current = ''
+    if (retryRef.current.key !== current.key) retryRef.current = { key: current.key, n: 0 }
+    ;(async () => {
+      try {
+        let url = ''
+        if (current.songId) {
+          url = streamUrl(current.songId)
+        } else if (current.ymId) {
+          // у Яндекса сначала прямой поток, yt-audio — только фолбэк
+          try { url = await hubStreamUrl(current.ymId) } catch { url = '' }
+          if (cancel) return
+        }
+        if (!url && current.artist && current.title) url = hubAudioUrl(current.artist, current.title, quality)
+        if (!url && current.preview) url = current.preview
+        if (cancel || !url || !audio.current) return
+        srcKeyRef.current = current.key
+        // внешние потоки идём через хаб: без CORS Web Audio (эквалайзер) глушит звук
+        audio.current.src = /^https?:\/\/127\.0\.0\.1:4540/.test(url) ? url : 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(url)
+        audio.current.volume = volume
+        if (playing) {
+          ensureGraph()
+          ctxRef.current?.resume()
+          const a = audio.current
+          if (crossfade > 0) {
+            a.volume = 0
+            const target = volume
+            const t0 = performance.now()
+            const ramp = () => {
+              const k = Math.min(1, (performance.now() - t0) / (crossfade * 1000))
+              a.volume = Math.max(0, Math.min(1, target * k))
+              if (k < 1) requestAnimationFrame(ramp)
+            }
+            requestAnimationFrame(ramp)
+          }
+          a.play().catch((e) => { if (e?.name !== 'AbortError') setPlaying(false) })
+        }
+      } catch (e) { setNote('Не удалось включить: ' + String(e).slice(0, 90)) }
+    })()
+    return () => { cancel = true }
+  }, [current?.key, reloadTick])
+
+  useEffect(() => { if (!audio.current) return; audio.current.volume = volume }, [volume])
+  useEffect(() => {
+    if (!audio.current) return
+    if (playing) {
+      if (srcKeyRef.current !== current?.key) return
+      ctxRef.current?.resume()
+      audio.current.play().catch((e) => { if (e?.name !== 'AbortError') setPlaying(false) })
+    }
+    else audio.current.pause()
+  }, [playing, current?.key])
+
+  // --- lyrics ---
+  useEffect(() => {
+    if (!big || !current) return
+    let alive = true
+    setLyrics([]); setLyrPlain(''); setLyrActive(-1)
+    ;(async () => {
+      const l = await getLyrics(current.artist, current.title, current.duration)
+      if (!alive) return
+      if (l?.synced) {
+        const parsed: { t: number; text: string }[] = []
+        for (const raw of l.synced.split(String.fromCharCode(10))) {
+          const mm = raw.match(/\[(\d+):(\d+(?:\.\d+)?)\]/)
+          if (!mm) continue
+          const text = raw.replace(/\[[^\]]*\]/g, '').trim()
+          if (text) parsed.push({ t: Number(mm[1]) * 60 + Number(mm[2]), text })
+        }
+        parsed.sort((a, b) => a.t - b.t)
+        if (parsed.length) { setLyrics(parsed); return }
+      }
+      setLyrPlain(l?.plain || 'Текст не найден')
+    })()
+    return () => { alive = false }
+  }, [big, current?.key])
+
+  useEffect(() => {
+    if (!lyrics.length) return
+    let active = -1
+    for (let i = 0; i < lyrics.length; i++) if (lyrics[i].t <= pos + 0.3) active = i
+    if (active !== lyrActive) {
+      setLyrActive(active)
+      const el = lyrRef.current?.querySelector('[data-on="1"]') as HTMLElement | null
+      el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+  }, [pos, lyrics.length])
+
+  // --- wave ---
+  async function startWave() {
+    setWaveLoading(true)
+    try {
+      const r = await hubWave(24)
+      if (!r.length) { setNote('Волна пуста — в библиотеке нет треков с векторами'); return }
+      const items = r.map(hubToItem)
+      const fresh = items.filter((x) => !recentRef.current.includes(x.key))
+      setQueue(fresh.length >= 8 ? fresh : items)
+      setIdx(0); setPlaying(true); setTab('wave')
+    } finally { setWaveLoading(false) }
+  }
+
+  useEffect(() => {
+    if (tab !== 'wave' || !queue.length) return
+    if (idx < queue.length - 4) return
+    hubWave(12).then((r) => {
+      const add = r.map(hubToItem).filter((x) => !queueRef.current.some((y) => y.key === x.key))
+      if (add.length) setQueue((q) => [...q, ...add])
+    })
+  }, [idx, tab, queue.length])
+
+  /** Событие в /listen: одна попытка, ошибки глотаем — старый хаб не должен мешать. */
+  function listen(it: Item | undefined, type: 'start' | 'finish' | 'skip' | 'like' | 'dislike', at?: number, total?: number) {
+    if (!it) return
+    hubListen({ type, key: it.key, songId: it.songId, ymId: it.ymId, artist: it.artist, title: it.title, pos: at, dur: total })
+  }
+  /** start — один раз на включение: первый timeupdate>0 или onPlaying. */
+  function markStart(at: number) {
+    if (!current || srcKeyRef.current !== current.key) return
+    const now = Date.now()
+    if (startRef.current.key === current.key) return
+    startRef.current = { key: current.key, at: now }
+    listen(current, 'start', at, dur || current.duration)
+  }
+  /** skip — ушли раньше 30 с, трек не доиграл. */
+  function skipEarly(it: Item | undefined) {
+    const a = audio.current
+    if (!it || !a || startRef.current.key !== it.key) return
+    if (a.ended) return
+    const t = a.currentTime || 0
+    if (t >= 30) return
+    listen(it, 'skip', t, a.duration || it.duration)
+  }
+
+  function playItem(list: Item[], i: number) {
+    if (current && list[i]?.key !== current.key) skipEarly(current)
+    setQueue(list); setIdx(i); setPlaying(true)
+  }
+  function next(fromUser = false) {
+    if (!queue.length) return
+    if (current?.ymId && playing) hubFeedback(current.ymId, 'trackFinished')
+    if (repeat === 'one') { if (audio.current) { audio.current.currentTime = 0; audio.current.play().catch(() => {}) } return }
+    if (fromUser === true) skipEarly(current)
+    if (!shuffleOn && repeat === 'off' && idx === queue.length - 1) { setPlaying(false); return }
+    setIdx((i) => {
+      if (!shuffleOn) return (i + 1) % queue.length
+      if (queue.length < 2) return i
+      let j = i
+      while (j === i) j = Math.floor(Math.random() * queue.length)
+      return j
+    })
+    setPlaying(true)
+  }
+  function prev(fromUser = false) {
+    if (!queue.length) return
+    if (audio.current && audio.current.currentTime > 4) { audio.current.currentTime = 0; return }
+    if (fromUser === true) skipEarly(current)
+    setIdx((i) => (i - 1 + queue.length) % queue.length); setPlaying(true)
+  }
+
+  /** Перемешать: перетасовываем хвост очереди после текущего трека. */
+  function toggleShuffle() {
+    const on = !shuffleOn
+    setShuffleOn(on)
+    if (!on) { setNote('Перемешивание выключено'); return }
+    const tail = queue.slice(idx + 1)
+    for (let i = tail.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      const t = tail[i]; tail[i] = tail[j]; tail[j] = t
+    }
+    setQueue([...queue.slice(0, idx + 1), ...tail])
+    setNote('Перемешано: ' + tail.length + ' треков')
+  }
+
+  /** «Перемешать всё»: тасуем библиотеку и запускаем очередь с нуля. */
+  function shuffleAll() {
+    if (!libItems.length) return
+    const arr = [...libItems]
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      const t = arr[i]; arr[i] = arr[j]; arr[j] = t
+    }
+    setShuffleOn(true)
+    setQueue(arr); setIdx(0); setPlaying(true); setTab('library')
+    setNote('Перемешано всё: ' + arr.length + ' треков')
+  }
+  function seek(e: React.MouseEvent<HTMLDivElement>) {
+    const r = e.currentTarget.getBoundingClientRect()
+    const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
+    if (audio.current && dur) audio.current.currentTime = ratio * dur
+  }
+  /** Клавиатура сик-бара: ←/→ ±5 с, Home/End. */
+  function seekKey(e: React.KeyboardEvent<HTMLDivElement>) {
+    const total = dur || current?.duration || 0
+    const el = audio.current
+    if (!el || !total) return
+    let t = el.currentTime
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') t += 5
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') t -= 5
+    else if (e.key === 'Home') t = 0
+    else if (e.key === 'End') t = total
+    else return
+    e.preventDefault()
+    el.currentTime = Math.max(0, Math.min(total, t))
+    setPos(el.currentTime)
+  }
+  /** Поток умер или завис: сбрасываем play, объясняем причину и идём дальше. */
+  function failAudio(msg: string) {
+    if (stallRef.current) clearTimeout(stallRef.current)
+    const key = current?.key || ''
+    // поток каталога/волны может ещё готовиться на хабе (503 busy): до 3 переподключений
+    if (key && !current?.songId) {
+      if (retryRef.current.key !== key) retryRef.current = { key, n: 0 }
+      if (retryRef.current.n < 3) {
+        retryRef.current.n++
+        setNote(msg + ' — переподключаюсь')
+        setPlaying(true)
+        window.setTimeout(() => setReloadTick((t) => t + 1), 4000)
+        return
+      }
+    }
+    setPlaying(false)
+    setNote(msg)
+    // не уходим в вечный скип, если вся очередь мертва
+    if (++failCountRef.current > Math.max(1, queue.length)) { setNote('Потоки недоступны — стоп'); return }
+    next()
+  }
+
+  async function toggleLike() {
+    if (!current) return
+    const on = !likes[current.key]
+    setLikes((m) => ({ ...m, [current.key]: on }))
+    if (on) listen(current, 'like', pos, dur || current.duration)
+    if (current.ymId && on) await hubFeedback(current.ymId, 'like')
+    setNote(on ? 'Волна запомнит: «' + current.title + '»' : 'Лайк убран')
+  }
+  async function dislike() {
+    if (!current) return
+    const key = dislikeKeyOf(current.artist, current.title)
+    const on = !dislikes[key]
+    setDislikes((m) => ({ ...m, [key]: on }))
+    if (on) {
+      listen(current, 'dislike', pos, dur || current.duration)
+      if (current.ymId) await hubFeedback(current.ymId, 'dislike')
+      if (current.artist || current.title) await hubDislike({ artist: current.artist, title: current.title })
+      setLikes((m) => ({ ...m, [current.key]: false }))
+      setNote('Дизлайк: «' + current.title + '» не попадётся в миксе, пока не уберёшь дизлайк')
+      return
+    }
+    if (current.artist || current.title) await hubUndislike({ artist: current.artist, title: current.title })
+    setNote('Вернём в рекомендации: «' + current.title + '»')
+  }
+
+  // --- search ---
+  async function runSearch() {
+    const q = query.trim()
+    if (!q) return
+    const rid = ++searchReqRef.current
+    setSuggOpen(false); setSugg([]); setTab('search'); setNote('ищу…')
+    try {
+      const fast = await hubSearch(q)
+      if (rid !== searchReqRef.current) return
+      setResults(fast)
+      setNote('каталог: ' + fast.length + ' — подтягиваю youtube…')
+      const slow = await hubSearchYT(q)
+      if (rid !== searchReqRef.current) return
+      setResults([...fast, ...slow.filter((x) => !fast.some((y) => y.id === x.id))])
+      setNote('каталог ' + fast.length + ' · youtube ' + slow.length)
+      hubSearchAdd(q).then(() => hubSearches().then(setSHist).catch(() => {})).catch(() => {})
+    } catch (e) { if (rid === searchReqRef.current) setNote(String(e)) }
+  }
+
+  async function download(h: HubMedia) {
+    const id = String(h.id)
+    setDl((d) => [...d.filter((x) => x.id !== id), { id, title: h.title || '', artist: h.artist || '', pct: 0, status: 'running' }])
+    setDlOpen(true)
+    try {
+      const jobId = await hubDownload(h)
+      const timer = setInterval(async () => {
+        const j = (await hubJobs()).find((x) => x.id === jobId)
+        if (!j) return
+        setDl((d) => d.map((x) => (x.id === id ? { ...x, pct: j.progress ?? (j.status === 'done' ? 100 : x.pct), status: j.status } : x)))
+        if (j.status === 'done' || j.status === 'error') {
+          clearInterval(timer)
+          if (j.status === 'done') { getAllSongs().then(setLib).catch(() => {}); setNote('Скачано: ' + h.artist + ' — ' + h.title) }
+          else setNote(j.log)
+        }
+      }, 1200)
+    } catch (e) {
+      setDl((d) => d.map((x) => (x.id === id ? { ...x, status: 'error' } : x)))
+      setNote(String(e))
+    }
+  }
+  const dlActive = dl.filter((x) => x.status === 'running').length
+
+  // --- playlists ---
+  async function openPlaylist(p: Playlist) {
+    setPlOpen(p); setTab('playlists')
+    try { setPlSongs(await playlistSongs(p.id)) } catch (e) { setNote(String(e)) }
+  }
+  async function newPlaylist() {
+    const name = window.prompt('Название плейлиста')
+    if (!name) return
+    try { await createPlaylist(name); setPls(await playlists()) } catch (e) { setNote(String(e)) }
+  }
+  async function addTo(p: Playlist, song: Song) {
+    try { await addToPlaylist(p.id, song.id); setNote(song.title + ' → ' + p.name) } catch (e) { setNote(String(e)) }
+  }
+
+  /** Добавить в плейлист: локальный сразу, каталожный — сначала скачать. */
+  async function addToChosen(p: Playlist, item: PickItem) {
+    setPlPick(null)
+    if (item.songId) { await addTo(p, { id: item.songId, title: item.title } as Song); return }
+    if (!item.mediaId) { setNote('Нет источника для скачивания'); return }
+    setNote('Качаю «' + item.title + '» для плейлиста…')
+    try {
+      const jobId = await hubDownload({ id: item.mediaId, title: item.title, artist: item.artist } as any)
+      let done = false
+      for (let i = 0; i < 200; i++) {
+        await new Promise((res) => setTimeout(res, 1500))
+        const j = (await hubJobs()).find((x) => x.id === jobId)
+        if (!j) break
+        if (j.status === 'error') { setNote('Не скачалось: ' + (j.log || '')); return }
+        if (j.status === 'done') { done = true; break }
+      }
+      if (!done) { setNote('Скачивание не завершилось'); return }
+      const all = await getAllSongs().catch(() => [] as Song[])
+      setLib(all)
+      const want = item.title.toLowerCase().trim()
+      const song = all.find((s) => (s.title || '').toLowerCase().trim() === want)
+        || all.find((s) => (s.title || '').toLowerCase().includes(want))
+        || all.find((s) => want.includes((s.title || '').toLowerCase().trim()) && (s.title || '').length > 3)
+      if (!song) { setNote('Скачано, но в библиотеке не нашлось'); return }
+      await addTo(p, song)
+    } catch (e) { setNote(String(e)) }
+  }
+
+  function openPick(item: PickItem, x: number, y: number) {
+    setCtxMenu(null)
+    setPlPickAt({ x, y })
+    setPlPick(item)
+  }
+
+  function openCtx(e: React.MouseEvent, item: PickItem, fromPlaylist?: boolean, index?: number) {
+    e.preventDefault()
+    e.stopPropagation()
+    setPlPick(null)
+    setCtxMenu({ x: e.clientX, y: e.clientY, item, fromPlaylist, index })
+  }
+  async function toggleStar(s: Song) {
+    const v = !stars[s.id]
+    setStars((m) => ({ ...m, [s.id]: v }))
+    try { await setStar(s.id, v) } catch { setStars((m) => ({ ...m, [s.id]: !v })) }
+  }
+
+  // --- import ---
+  async function runYmImport() {
+    const link = ymLink.trim(); if (!link) return
+    const r = await ymImport(link, 0)
+    if (r.error) { setNote(r.error); return }
+    setNote('Импорт: ' + (r.title || '') + ', треков ' + (r.count ?? 0))
+    const t = setInterval(async () => {
+      const j: any = (await hubJobs()).find((x) => x.id === r.jobId)
+      if (!j) return
+      if (j.status === 'done' || j.status === 'error') { clearInterval(t); getAllSongs().then(setLib).catch(() => {}); setNote(j.log || 'готово') }
+      else setNote('импорт ' + (j.progress ?? 0) + '%')
+    }, 2500)
+  }
+  async function importFiles(files: FileList) {
+    const AUDIO = /\.(mp3|flac|m4a|aac|ogg|opus|wav)$/i
+    const ok = Array.from(files).filter((f) => /^audio\//.test(f.type) || AUDIO.test(f.name))
+    if (!ok.length) { setNote('Это не аудио'); return }
+    setNote('загружаю ' + ok.length + ' файлов…')
+    for (const f of ok) {
+      const dataUrl = await new Promise<string>((res) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.readAsDataURL(f) })
+      try { await saveAudioFile(f.name, dataUrl) } catch { /* skip */ }
+    }
+    await new Promise((r) => setTimeout(r, 2500))
+
+    const target = pendingPl.current
+    pendingPl.current = null
+    const want = ok.map((f) => normName(f.name)).filter(Boolean)
+
+    // Библиотека наполняется асинхронно: до ~8 с ждём, пока новые треки появятся в getAllSongs.
+    let all: Song[] = []
+    let found: Song[] = []
+    for (let i = 0; i < 5; i++) {
+      all = await getAllSongs().catch(() => [] as Song[])
+      found = all.filter((s) => want.includes(normName(s.title || '')))
+      if (found.length || !target) break
+      if (i < 4) await new Promise((r) => setTimeout(r, 1500))
+    }
+    if (all.length) setLib(all)
+    if (!target) { setNote('готово'); return }
+    if (!found.length) { setNote('Файлы загружены в библиотеку, но совпадений по имени не нашлось — треки можно добавить в плейлист вручную'); return }
+    let added = 0
+    for (const s of found) {
+      try { await addToPlaylist(target, s.id); added++ } catch { /* skip */ }
+    }
+    try { setPlSongs(await playlistSongs(target)) } catch { /* skip */ }
+    try { setPls(await playlists()) } catch { /* skip */ }
+    setNote(added ? 'В плейлист добавлено: ' + added + ' из ' + ok.length : 'Не удалось добавить файлы в плейлист')
+  }
+
+  // --- stations ---
+  const moods = useMemo(() => stations.filter((s) => s.kind === 'mood').slice(0, 14), [stations])
+  const genres = useMemo(() => stations.filter((s) => s.kind === 'genre').slice(0, 14), [stations])
+  const acts = useMemo(() => stations.filter((s) => s.kind === 'activity').slice(0, 14), [stations])
+  async function playStation(st: { id: string; name: string }) {
+    setTab('wave'); setNote('станция «' + st.name + '»…')
+    const r = await hubStation(st.id, 24)
+    if (!r.length) { setNote('Станция пуста'); return }
+    const items = r.map(hubToItem)
+    const fresh = items.filter((x) => !recentRef.current.includes(x.key))
+    setQueue(fresh.length >= 8 ? fresh : items)
+    setIdx(0); setPlaying(true)
+  }
+
+  // --- shortcuts ---
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return
+      if (el && el.closest && el.closest('button')) return
+      if (e.code === 'Space') { e.preventDefault(); setPlaying((v) => !v) }
+      if (e.code === 'Escape') { setBig(false); setEqOpen(false); setDlOpen(false) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const libItems = useMemo(() => lib.map(songToItem), [lib])
+  const mixItems = useMemo<(Item & { reason?: string })[]>(
+    () => (mix?.results ?? []).map((m) => ({
+      key: 'mx:' + (m.songId || (m.artist || '') + '|' + (m.title || '')),
+      title: m.title || '',
+      artist: m.artist || '',
+      songId: m.songId,
+      reason: m.reason,
+    })),
+    [mix],
+  )
+  const plItems = useMemo(() => plSongs.map(songToItem), [plSongs])
+  const liked = !!current && !!likes[current.key]
+  const disliked = !!current && !!dislikes[dislikeKeyOf(current.artist, current.title)]
+
+  const PlayGlyph = ({ size = 20 }: { size?: number }) => (
+    <span key={playing ? 'pause' : 'play'} className="pop" style={{ display: 'grid', placeItems: 'center' }}>
+      {playing ? <Pause size={size} fill="currentColor" strokeWidth={STROKE} /> : <Play size={size} fill="currentColor" strokeWidth={STROKE} />}
+    </span>
+  )
+
+  return (
+    <div className="shell">
+      <aside className="side">
+        <div className="brand">
+          <div className="brand-orb">🥭</div>
+          <div>
+            <div className="brand-name">MANGO</div>
+            <div className="brand-sub">music</div>
+          </div>
+        </div>
+        <nav className="nav">
+          {NAV.map((n) => (
+            <button key={n.id} className={'nav-btn' + (tab === n.id ? ' on' : '')} onClick={() => { setTab(n.id); setSugg([]) }}>
+              <n.icon size={18} strokeWidth={STROKE} /> <span>{n.label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="side-foot">
+          <button className="settings-btn" onClick={() => setSettingsOpen(true)}><Settings size={16} strokeWidth={STROKE} /> Настройки</button>
+          <div className="dot-row"><span className={'dot ' + (online ? 'ok' : online === false ? 'bad' : '')} /><span>Navidrome</span></div>
+          <div className="dot-row"><span className={'dot ' + (hubOk ? 'ok' : hubOk === false ? 'bad' : '')} /><span>Hub</span></div>
+          <div className="dot-row"><span className={'dot ' + (ymAuthed ? 'ok' : '')} /><span>Яндекс</span></div>
+        </div>
+      </aside>
+
+      <main className="main">
+        <div className="top">
+          <div className="searchbox">
+            <Search size={18} strokeWidth={STROKE} />
+            <input
+              value={query}
+              placeholder="Трек, исполнитель, настроение…"
+              onChange={(e) => { setQuery(e.target.value); setSuggOpen(true) }}
+              onFocus={() => setSearchFocus(true)}
+              onBlur={() => { setSearchFocus(false); setTimeout(() => setSugg([]), 180) }}
+              onMouseLeave={() => setSugg([])}
+              onKeyDown={(e) => { if (e.key === 'Enter') { setSuggOpen(false); setSugg([]); runSearch() } if (e.key === 'Escape') { setSuggOpen(false); setSugg([]) } }}
+            />
+            {searchFocus && !query.trim() && sHist.length > 0 && (
+              <div className="sugg">
+                {sHist.slice(0, 8).map((q) => (
+                  <button key={'h' + q} className="sugg-row" onMouseDown={(e) => e.preventDefault()} onClick={() => { setQuery(q); setSearchFocus(false); setTimeout(() => runSearch(), 30) }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="sugg-title">{q}</div>
+                      <div className="sugg-sub">недавний запрос</div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+            {suggOpen && sugg.length > 0 && (
+              <div className="sugg">
+                {sugg.map((s) => (
+                  <button key={s.id} className="sugg-row" onClick={() => { setSugg([]); setResults([s]); setTab('search') }}>
+                    <div className="cover" style={s.cover ? { backgroundImage: 'url(' + s.cover + ')' } : undefined} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="sugg-title">{s.title}</div>
+                      <div className="sugg-sub">{s.artist}</div>
+                    </div>
+                    <span className="track-dur">{fmt(s.duration)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <button className="btn btn-primary" onClick={startWave} disabled={waveLoading}>
+            {waveLoading ? '…' : 'Моя волна'}
+          </button>
+        </div>
+
+        <div className="content tab-in" ref={contentRef} key={tab}>
+          {note && <div className="badge-pill" style={{ display: 'inline-block', marginBottom: 14 }}>{note}</div>}
+
+          {tab === 'wave' && (
+            <>
+              <section className="hero">
+                <div className="hero-art"><span className="hero-art-fill" />{current?.cover && <img className="hero-img" src={current.cover} alt="" decoding="async" onError={(e) => { e.currentTarget.style.opacity = '0' }} />}</div>
+                <div className="hero-meta">
+                  <div className="hero-kicker">персональный поток</div>
+                  <h1 className="hero-title">{current ? current.title : 'Моя волна'}</h1>
+                  <p className="hero-sub">{current ? shortArtists(current.artist) : 'Волна по твоему вкусу — из твоей библиотеки и истории'}</p>
+                  <div className="hero-actions" style={{ marginTop: 18 }}>
+                    <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={() => setPlaying((p) => !p)}>
+                      <PlayGlyph />
+                    </button>
+                    <button className="btn" onClick={startWave}>Обновить</button>
+                    <button className="btn" onClick={() => setBig(true)}>Большой экран</button>
+                  </div>
+                </div>
+              </section>
+
+              {(mix === null || mixItems.length > 0) && (
+                <Rail
+                  title={mix && !mix.ready ? 'Микс дня (разогрев)' : 'Микс дня'}
+                  count={mixItems.length}
+                  open={!closed.mix}
+                  onToggle={() => toggleRail('mix')}
+                  compact
+                >
+                  {mix === null
+                    ? [0, 1, 2, 3, 4, 5].map((i) => (
+                        <div key={'mxs:' + i} className="card" aria-hidden>
+                          <div className="card-art" style={{ background: 'linear-gradient(100deg,#17171b,#1f1f24,#17171b)' }} />
+                          <div className="card-title">…</div>
+                          <div className="card-sub">собираю</div>
+                        </div>
+                      ))
+                    : mixItems.map((it, i) => (
+                        <button key={it.key} className="card" data-tip={it.reason || 'из твоего вкуса'} aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')} onClick={() => playItem(mixItems, i)}>
+                          <div className="card-art mix-art" style={it.cover ? { ...monoGrad(it.title), backgroundImage: 'url(' + coverUrl(it.cover) + ')', backgroundSize: 'cover', backgroundPosition: 'center' } : monoGrad(it.title)}>
+                            <span className="mix-mono">{monoOf(it.title)}</span>
+                            <SourceBadge card item={it} />
+                            <span className="card-play" aria-hidden="true" />
+                          </div>
+                          <div className="card-title">{it.title}</div>
+                          <div className="card-sub">{it.artist}</div>
+                        </button>
+                      ))}
+                </Rail>
+              )}
+
+              {hist.length > 0 && (
+                <Rail title="Недавно слушали" count={hist.length} open={!closed.history} onToggle={() => toggleRail('history')} compact>
+                  {hist.map((h) => (
+                    <button
+                      key={'h:' + h.artist + '|' + h.title}
+                      className="card"
+                      aria-label={h.title + (h.artist ? ' — ' + h.artist : '')}
+                      onClick={() => {
+                        const items = hist.map((x) => ({ key: 'h:' + x.artist + '|' + x.title, title: x.title, artist: x.artist, cover: x.cover, songId: x.songId, ymId: x.ymId, source: x.source }))
+                        playItem(items, hist.findIndex((x) => x.artist === h.artist && x.title === h.title))
+                      }}
+                    >
+                      <div className="card-art" style={h.cover ? { backgroundImage: 'url(' + h.cover + ')' } : undefined}>
+                        <SourceBadge card item={{ key: 'h:' + h.artist + '|' + h.title, title: h.title, artist: h.artist, songId: h.songId, ymId: h.ymId, source: h.source }} />
+                        <span className="card-play" aria-hidden="true" />
+                      </div>
+                      <div className="card-title">{h.title}</div>
+                      <div className="card-sub">{h.artist}</div>
+                    </button>
+                  ))}
+                </Rail>
+              )}
+
+              {weekly.length > 0 && (
+                <Rail title="Микс недели" count={weekly.length} open={!closed.weekly} onToggle={() => toggleRail('weekly')} compact>
+                  {weekly.map((w) => {
+                    const li = libItems.findIndex((it) => it.title.toLowerCase().trim() === w.title.toLowerCase().trim())
+                    return (
+                      <button
+                        key={'w:' + w.artist + '|' + w.title}
+                        className="card"
+                        aria-label={w.title + (w.artist ? ' — ' + w.artist : '')}
+                        onClick={() => { if (li >= 0) playItem(libItems, li) }}
+                        style={{ cursor: li >= 0 ? 'pointer' : 'default', opacity: li >= 0 ? 1 : 0.55 }}
+                      >
+                        <div className="card-art" style={li >= 0 && libItems[li].cover ? { backgroundImage: 'url(' + libItems[li].cover + ')' } : undefined}>
+                          <span className="card-play" aria-hidden="true" />
+                        </div>
+                        <div className="card-title">{w.title}</div>
+                        <div className="card-sub">{w.artist}</div>
+                      </button>
+                    )
+                  })}
+                </Rail>
+              )}
+
+              <Rail title="Настроения" count={moods.length} open={!closed.moods} onToggle={() => toggleRail('moods')} hint={stations.some((s) => String(s.id).startsWith('local:')) ? 'собрано из твоей музыки' : undefined}>
+                {moods.map((s) => <StationCard key={s.id} name={s.name} color={s.color} onClick={() => playStation(s)} />)}
+              </Rail>
+
+              <Rail title="Жанры" count={genres.length} open={!closed.genres} onToggle={() => toggleRail('genres')}>
+                {genres.map((s) => <StationCard key={s.id} name={s.name} color={s.color} onClick={() => playStation(s)} />)}
+              </Rail>
+
+              {acts.length > 0 && (
+                <Rail title="Занятия" count={acts.length} open={!closed.acts} onToggle={() => toggleRail('acts')}>
+                  {acts.map((s) => <StationCard key={s.id} name={s.name} color={s.color} onClick={() => playStation(s)} />)}
+                </Rail>
+              )}
+
+              <div className="rail-head"><div className="rail-title">Дальше в волне</div><div className="rail-more">{Math.max(0, queue.length - idx - 1)} треков</div></div>
+              {queue.slice(idx + 1, idx + 9).map((it, i) => (
+                <div key={it.key} className="track" onClick={() => playItem(queue, idx + 1 + i)}>
+                  <div className="track-num">{i + 1}</div>
+                  <div className="cover" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
+                  <div className="track-main">
+                    <div className="track-title">{it.title}</div>
+                    <div className="track-sub">{it.artist}</div>
+                  </div>
+                  <SourceBadge item={it} />
+                  <div className="track-dur">{fmt(it.duration)}</div>
+                </div>
+              ))}
+            </>
+          )}
+
+          {tab === 'search' && (
+            <>
+              <div className="src-line">Источники: Deezer · iTunes · Яндекс · локальная библиотека</div>
+              <div className="rail-head"><div className="rail-title">Результаты</div><div className="rail-more">{results.length}</div></div>
+              {results.map((h) => (
+                <div key={h.id} className="track" onContextMenu={(e) => openCtx(e, { title: h.title || '', artist: h.artist || '', mediaId: String(h.id) })}>
+                  <div className="cover" style={h.cover ? { backgroundImage: 'url(' + h.cover + ')' } : undefined} onClick={() => { const it = hubToItem(h); playItem([it], 0) }} />
+                  <div className="track-main" onClick={() => { const it = hubToItem(h); playItem([it], 0) }}>
+                    <div className="track-title">{h.title}</div>
+                    <div className="track-sub">{h.artist}{h.album ? ' · ' + h.album : ''}</div>
+                  </div>
+                  <SourceBadge item={hubToItem(h)} />
+                  <div className="track-dur">{fmt(h.duration)}</div>
+                  <button className="ghost-btn icon-btn" data-tip="В плейлист (скачает и добавит)" aria-label="Добавить в плейлист" onClick={(e) => { e.stopPropagation(); openPick({ title: h.title || '', artist: h.artist || '', mediaId: String(h.id) }, e.clientX, e.clientY) }}><Plus size={16} strokeWidth={STROKE} /></button>
+                  <button className="btn" data-tip="Скачать в библиотеку" disabled={dl.some((x) => x.id === String(h.id) && x.status === 'running')} onClick={() => download(h)}>
+                    {dl.some((x) => x.id === String(h.id) && x.status === 'running') ? 'качаю…' : 'Скачать'}
+                  </button>
+                </div>
+              ))}
+              {!results.length && <div className="empty">Введи название и нажми Enter</div>}
+            </>
+          )}
+
+          {tab === 'library' && (
+            <>
+              <div className="lib-actions">
+                <div className="rail-title">Библиотека</div>
+                <div className="rail-tools">
+                  <button className="btn" disabled={!libItems.length} onClick={() => libItems.length && playItem(libItems, 0)}>Слушать всё</button>
+                  <button className="btn btn-primary" disabled={!libItems.length} onClick={shuffleAll}>Перемешать всё</button>
+                </div>
+              </div>
+              <div className="rail-head"><div className="rail-title">Альбомы</div><div className="rail-more">{albums.length}</div></div>
+              <div className="rail">
+                {albums.map((a) => (
+                  <button key={a.id} className="card" aria-label={a.name + (a.artist ? ' — ' + a.artist : '')} onClick={async () => { const t = await albumTracks(a.id); playItem(t.map(songToItem), 0) }}>
+                    <div className="card-art" style={a.coverArt ? { backgroundImage: 'url(' + coverUrl(a.coverArt) + ')' } : undefined}>
+                      <span className="card-play" aria-hidden="true" />
+                    </div>
+                    <div className="card-title">{a.name}</div>
+                    <div className="card-sub">{a.artist || a.songCount + ' треков'}</div>
+                  </button>
+                ))}
+              </div>
+              <div className="rail-head"><div className="rail-title">Все треки</div><div className="rail-more">{lib.length}</div></div>
+
+              {sim.length > 0 && (
+                <>
+                  <div className="rail-head"><div className="rail-title">Похоже по звуку</div><div className="rail-more">{sim.length}</div></div>
+                  {sim.map((s) => {
+                    const tags = artistTags(s.artist)
+                    const si = libItems.findIndex((it) => normWords(it.title) === normWords(s.title) && artistTags(it.artist).some((x) => tags.includes(x)))
+                    const ri = si >= 0 ? si : libItems.findIndex((it) => normWords(it.title) === normWords(s.title))
+                    return (
+                      <div key={'sim:' + s.artist + '|' + s.title} className="track" onClick={() => { if (ri >= 0) playItem(libItems, ri) }} style={{ cursor: ri >= 0 ? 'pointer' : 'default', opacity: ri >= 0 ? 1 : 0.6 }}>
+                        <div className="track-num">{Math.round(s.score * 100)}%</div>
+                        <div className="cover" style={ri >= 0 && libItems[ri].cover ? { backgroundImage: 'url(' + libItems[ri].cover + ')' } : undefined} />
+                        <div className="track-main">
+                          <div className="track-title">{s.title}</div>
+                          <div className="track-sub">{s.artist} · по звучанию</div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </>
+              )}
+              {libItems.map((it, i) => (
+                <div key={it.key} className="track" onClick={() => playItem(libItems, i)} onContextMenu={(e) => openCtx(e, { title: it.title, artist: it.artist, songId: it.songId })}>
+                  <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
+                  <div className="cover" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
+                  <div className="track-main">
+                    <div className="track-title">{it.title}</div>
+                    <div className="track-sub">{it.artist}</div>
+                  </div>
+                  <SourceBadge item={it} />
+                  <button
+                    className={'ghost-btn icon-btn heart' + (stars[it.songId || ''] ? ' on' : '')}
+                    data-tip={stars[it.songId || ''] ? 'Убрать из избранного' : 'В избранное'}
+                    aria-label={stars[it.songId || ''] ? 'Убрать из избранного' : 'В избранное'}
+                    aria-pressed={!!stars[it.songId || '']}
+                    onClick={(e) => { e.stopPropagation(); const s = lib[i]; if (s) toggleStar(s) }}
+                  >
+                    <Heart size={16} strokeWidth={STROKE} />
+                  </button>
+                  <button
+                    className="ghost-btn icon-btn"
+                    data-tip="Добавить в плейлист"
+                    aria-label="Добавить в плейлист"
+                    onClick={(e) => { e.stopPropagation(); openPick({ title: it.title, artist: it.artist, songId: it.songId }, e.clientX, e.clientY) }}
+                  ><Plus size={16} strokeWidth={STROKE} /></button>
+                  <div className="track-dur">{fmt(it.duration)}</div>
+                </div>
+              ))}
+            </>
+          )}
+
+          {tab === 'playlists' && (
+            <>
+              {likedOpen ? (
+                <>
+                  <div className="rail-head"><div className="rail-title">Мне нравится</div><div className="rail-more">{likedList.length} треков</div></div>
+                  <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+                    <button className="btn btn-primary" onClick={() => likedList.length && playItem(likedList.map(songToItem), 0)}>Слушать</button>
+                    <button className="btn" onClick={() => setLikedOpen(false)}>← Все плейлисты</button>
+                  </div>
+                  {likedList.map((s, i) => (
+                    <div key={s.id} className="track" onClick={() => playItem(likedList.map(songToItem), i)}>
+                      <div className="track-num">{i + 1}</div>
+                      <div className="cover" style={s.coverArt ? { backgroundImage: 'url(' + coverUrl(s.coverArt) + ')' } : undefined} />
+                      <div className="track-main">
+                        <div className="track-title">{s.title}</div>
+                        <div className="track-sub">{s.artist}</div>
+                      </div>
+                      <SourceBadge item={songToItem(s)} />
+                      <div className="track-dur">{fmt(s.duration)}</div>
+                    </div>
+                  ))}
+                  {!likedList.length && <div className="empty">Пока пусто — жми ♥ у трека в библиотеке</div>}
+                </>
+              ) : plOpen ? (
+                <>
+                  <div className="rail-head">
+                    <div className="pl-head">
+                      <div className="pl-head-art pl-art" style={{ ['--pl-cover' as any]: "url('http://127.0.0.1:4540/playlist-cover?id=" + encodeURIComponent(plOpen.id) + "')" }}>
+                        <span className="pl-mono">{monoOf(plOpen.name)}</span>
+                      </div>
+                      <div className="rail-title">{plOpen.name}</div>
+                    </div>
+                    <div className="rail-more">{plSongs.length} треков</div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+                    <button className="btn btn-primary" onClick={() => plItems.length && playItem(plItems, 0)}>Слушать</button>
+                    <button className="btn" data-tip="Добавить файлы с компьютера в этот плейлист" onClick={() => { pendingPl.current = plOpen.id; fileRef.current?.click() }}>Загрузить с ПК</button>
+                    <button className="btn" onClick={() => { setPlOpen(null); setPlSongs([]) }}>← Все плейлисты</button>
+                  </div>
+                  {plItems.map((it, i) => (
+                    <div key={it.key} className="track" onClick={() => playItem(plItems, i)} onContextMenu={(e) => openCtx(e, { title: it.title, artist: it.artist, songId: it.songId }, true, i)}>
+                      <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
+                      <div className="cover" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
+                      <div className="track-main">
+                        <div className="track-title">{it.title}</div>
+                        <div className="track-sub">{it.artist}</div>
+                      </div>
+                      <SourceBadge item={it} />
+                      <div className="track-dur">{fmt(it.duration)}</div>
+                    </div>
+                  ))}
+                  {!plItems.length && <div className="empty">Пока пусто — добавляй треки из библиотеки</div>}
+                </>
+              ) : (
+                <>
+                  <div className="rail-head"><div className="rail-title">Плейлисты</div><button className="btn" onClick={newPlaylist}>Создать</button></div>
+                  <div className="rail">
+                    <button className="card" aria-label="Мне нравится" onClick={() => { setLikedOpen(true); setPlOpen(null) }}>
+                      <div className="card-art pl-art" style={{ ['--pl-cover' as any]: "url('http://127.0.0.1:4540/playlist-cover?liked=1')" }}>
+                        <span className="pl-mono">♥</span>
+                        <span className="card-play" aria-hidden="true" />
+                      </div>
+                      <div className="card-title">Мне нравится</div>
+                      <div className="card-sub">{likedList.length} треков</div>
+                    </button>
+                    {pls.map((p) => (
+                      <button key={p.id} className="card" aria-label={p.name} onClick={() => openPlaylist(p)}>
+                        <div className="card-art pl-art" style={{ ['--pl-cover' as any]: "url('http://127.0.0.1:4540/playlist-cover?id=" + encodeURIComponent(p.id) + "')", ...monoGrad(p.name) }}>
+                          <span className="pl-mono">{monoOf(p.name)}</span>
+                        </div>
+                        <div className="card-title">{p.name}</div>
+                        <div className="card-sub">{p.songCount ?? 0} треков</div>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </>
+          )}
+
+          {tab === 'import' && (
+            <>
+              <div className="rail-head"><div className="rail-title">Яндекс.Музыка</div><div className="rail-more">{ymAuthed ? 'подключён' : 'нужен вход'}</div></div>
+              <div className="rail-head"><div className="rail-title">Импорт</div><div className="rail-more">{ymAuthed ? 'подключён' : 'нужен вход'}</div></div>
+              {!ymAuthed ? (
+                <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <button className="btn btn-primary" onClick={async () => { const r = await ymLogin(); if (r.already) setYmAuthed(true); else { setYmCode(r.code || ''); setYmUrl(r.url || '') } }}>Получить код</button>
+                  {ymCode && <span style={{ fontSize: 20, letterSpacing: 3, color: 'var(--mango)' }}>{ymCode}</span>}
+                  {ymUrl && <a href={ymUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--txt-2)' }}>{ymUrl}</a>}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                  <input className="btn" style={{ height: 44, width: 520, padding: '0 14px', border: '1px solid var(--line-2)' }} value={ymLink} onChange={(e) => setYmLink(e.target.value)} placeholder="https://music.yandex.ru/users/.../playlists/1001" />
+                  <button className="btn btn-primary" onClick={runYmImport}>Импортировать</button>
+                </div>
+              )}
+              <div className="rail-head"><div className="rail-title">Свои файлы</div><div className="rail-more">mp3, flac, m4a, wav</div></div>
+              <button className="btn" onClick={() => fileRef.current?.click()}>Выбрать файлы</button>
+            </>
+          )}
+        </div>
+      </main>
+
+      <footer className="player">
+        <div className="now">
+          <div className="now-cover" style={current?.cover ? { backgroundImage: 'url(' + current.cover + ')' } : undefined} />
+          <div className="now-info">
+            <div className="now-title">{current?.title || 'ничего не играет'}</div>
+            <div className="now-sub">{shortArtists(current?.artist) || '—'}</div>
+          </div>
+          <button className={'ghost-btn icon-btn heart' + (liked ? ' on' : '')} data-tip={liked ? 'Убрать лайк' : 'Нравится'} aria-label={liked ? 'Убрать лайк' : 'Нравится'} aria-pressed={liked} onClick={toggleLike}>
+            <Heart size={18} strokeWidth={STROKE} />
+          </button>
+          <button className={'ghost-btn icon-btn dislike' + (disliked ? ' on' : '')} data-tip={disliked ? 'Убрать дизлайк' : 'Не нравится'} aria-label={disliked ? 'Убрать дизлайк' : 'Не нравится'} aria-pressed={disliked} onClick={dislike}>
+            <ThumbsDown size={16} strokeWidth={STROKE} />
+          </button>
+        </div>
+
+        <div className="center">
+          <div className="controls">
+            <button className={'round icon-btn' + (shuffleOn ? ' on' : '')} data-tip="Перемешать" aria-label="Перемешать" aria-pressed={shuffleOn} onClick={toggleShuffle}>
+              <Shuffle size={18} strokeWidth={STROKE} />
+            </button>
+            <button className="round icon-btn" data-tip="Предыдущий" aria-label="Предыдущий трек" onClick={() => prev(true)}><SkipBack size={20} strokeWidth={STROKE} /></button>
+            <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={() => setPlaying((p) => !p)}><PlayGlyph /></button>
+            <button className="round icon-btn" data-tip="Следующий" aria-label="Следующий трек" onClick={() => next(true)}><SkipForward size={20} strokeWidth={STROKE} /></button>
+            <button className={'round icon-btn' + (repeat !== 'off' ? ' on' : '')} data-tip={repeat === 'one' ? 'Повтор трека' : repeat === 'all' ? 'Повтор очереди' : 'Повтор выкл'} aria-label={repeat === 'one' ? 'Повтор трека' : repeat === 'all' ? 'Повтор очереди' : 'Повтор выключен'} aria-pressed={repeat !== 'off'} onClick={() => setRepeat((v) => (v === 'off' ? 'all' : v === 'all' ? 'one' : 'off'))}>
+              {repeat === 'one' ? <Repeat1 size={18} strokeWidth={STROKE} /> : <Repeat size={18} strokeWidth={STROKE} />}
+            </button>
+          </div>
+          <div className="progress">
+            <span className="time">{fmt(pos)}</span>
+            <div
+              className="bar"
+              role="slider"
+              tabIndex={0}
+              aria-label="Позиция воспроизведения"
+              aria-valuemin={0}
+              aria-valuemax={Math.max(1, Math.round(dur || current?.duration || 0))}
+              aria-valuenow={Math.min(Math.round(pos), Math.max(1, Math.round(dur || current?.duration || 0)))}
+              aria-valuetext={fmt(pos) + ' из ' + fmt(dur || current?.duration)}
+              onClick={seek}
+              onKeyDown={seekKey}
+            ><i style={{ width: dur ? (pos / dur) * 100 + '%' : '0%' }} /></div>
+            <span className="time">{fmt(dur || current?.duration)}</span>
+          </div>
+        </div>
+
+        <div className="right">
+          <button className="round icon-btn" data-tip="Эквалайзер" aria-label="Эквалайзер" aria-expanded={eqOpen} onClick={() => { setEqOpen((v) => !v); setDlOpen(false) }}>
+            <AudioLines size={18} strokeWidth={STROKE} />
+          </button>
+          <button className="round icon-btn" data-tip="Загрузки" aria-label="Загрузки" aria-expanded={dlOpen} onClick={() => { setDlOpen((v) => !v); setEqOpen(false) }} style={{ position: 'relative' }}>
+            <Download size={18} strokeWidth={STROKE} />
+            {dlActive > 0 && <span className="dl-count" style={{ position: 'absolute', top: -2, right: -4 }}>{dlActive}</span>}
+          </button>
+          <button className="expand-btn" data-tip="Большой экран" data-tip-left aria-label="Открыть большой экран" onClick={() => setBig(true)}>
+            <Maximize2 size={18} strokeWidth={STROKE} />
+          </button>
+          <div className="vol">
+            <Volume2 size={16} strokeWidth={STROKE} />
+            <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
+          </div>
+          <span className="time">{queue.length ? idx + 1 + '/' + queue.length : '—'}</span>
+        </div>
+
+        <audio
+          ref={audio}
+          crossOrigin="anonymous"
+          preload="auto"
+          onTimeUpdate={(e) => { const t = e.currentTarget.currentTime; setPos(t); if (t > 0) markStart(t) }}
+          onLoadedMetadata={(e) => setDur(e.currentTarget.duration)}
+          onPlaying={() => { failCountRef.current = 0; markStart(audio.current?.currentTime || 0) }}
+          onEnded={(e) => { listen(current, 'finish', e.currentTarget.currentTime, e.currentTarget.duration); next() }}
+          onStalled={() => {
+            if (!audio.current || !playing) return
+            if (stallRef.current) clearTimeout(stallRef.current)
+            stallRef.current = window.setTimeout(() => {
+              const a = audio.current
+              if (!a || !playing || a.readyState >= 2) return
+              failAudio('Поток завис — дальше')
+            }, 12000)
+          }}
+          onError={() => {
+            const a = audio.current
+            if (!a) return
+            if (current?.preview && a.src !== current.preview) {
+              a.src = current.preview
+              a.play().catch((e) => { if (e?.name !== 'AbortError') setPlaying(false) })
+              setNote('Поток не открылся — играю превью')
+              return
+            }
+            failAudio('Не удалось открыть поток')
+          }}
+        />
+      </footer>
+
+      {eqOpen && (
+        <div className="eq-panel">
+          <div className="eq-head">
+            <span>Эквалайзер</span>
+            <div className={'switch' + (eqOn ? ' on' : '')} onClick={() => setEqOn((v) => !v)}><i /></div>
+          </div>
+          <div className="eq-body">
+            <div className="eq-axis"><span>+12</span><span>0</span><span>−12</span></div>
+            <div className="eq-bands">
+              <div className="eq-band pre">
+                <b>{Math.round(pre * 100)}%</b>
+                <input type="range" min={0.2} max={2} step={0.05} value={pre} onChange={(e) => setPre(Number(e.target.value))} />
+                <span>уровень</span>
+              </div>
+              {EQ_BANDS.map((f, i) => (
+                <div key={f} className="eq-band">
+                  <b>{eq[i] > 0 ? '+' + eq[i] : eq[i]}</b>
+                  <input type="range" min={-12} max={12} step={1} value={eq[i]} onChange={(e) => { const v = [...eq]; v[i] = Number(e.target.value); setEq(v) }} />
+                  <span>{f >= 1000 ? f / 1000 + 'k' : f}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="eq-presets">
+            {Object.keys(EQ_PRESETS).map((p) => (
+              <button key={p} className={'chip' + (JSON.stringify(eq) === JSON.stringify(EQ_PRESETS[p]) ? ' on' : '')} onClick={() => setEq(EQ_PRESETS[p])}>{p}</button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {settingsOpen && (
+        <>
+          <div className="pick-back" onClick={() => setSettingsOpen(false)} />
+          <div className="settings-panel">
+            <div className="set-head"><span>Настройки</span><button className="set-x" onClick={() => setSettingsOpen(false)}><X size={16} strokeWidth={STROKE} /></button></div>
+            <div className="set-row">
+              <span>Качество звука</span>
+              <div className="seg">
+                <button className={'seg-btn' + (quality === 'high' ? ' on' : '')} onClick={() => setQuality('high')}>Высокое</button>
+                <button className={'seg-btn' + (quality === 'eco' ? ' on' : '')} onClick={() => setQuality('eco')}>Эконом</button>
+              </div>
+            </div>
+            <div className="set-row">
+              <span>Кроссфейд</span>
+              <input type="range" min={0} max={8} step={1} value={crossfade} onChange={(e) => setCrossfade(Number(e.target.value))} />
+              <b>{crossfade} с</b>
+            </div>
+            <div className="set-row">
+              <span>Тема</span>
+              <div className="seg">
+                <button className={'seg-btn' + (theme === 'graphite' ? ' on' : '')} onClick={() => setTheme('graphite')}>Графит</button>
+                <button className={'seg-btn' + (theme === 'black' ? ' on' : '')} onClick={() => setTheme('black')}>Чёрная</button>
+              </div>
+            </div>
+            <div className="set-row">
+              <span>Акцент</span>
+              <div className="accents">
+                {ACCENTS.map((a) => (
+                  <button
+                    key={a.id}
+                    className={'accent-dot' + (accent === a.color ? ' on' : '')}
+                    style={{ background: a.color }}
+                    title={a.name}
+                    aria-label={'Акцент: ' + a.name}
+                    aria-pressed={accent === a.color}
+                    onClick={() => setAccent(a.color)}
+                  />
+                ))}
+              </div>
+            </div>
+            <div className="set-row">
+              <span>Эквалайзер</span>
+              <button className="btn" onClick={() => { setSettingsOpen(false); setEqOpen(true) }}>Открыть</button>
+            </div>
+            <div className="set-taste">
+              <div className="set-taste-head">Вкус по истории</div>
+              {taste && taste.artists.length
+                ? taste.artists.slice(0, 3).map((a) => (
+                    <div key={a.name} className="set-taste-row"><span>{a.name}</span><b>{a.count}</b></div>
+                  ))
+                : <div className="set-taste-row"><span>Мало данных — послушай пару треков</span></div>}
+              <div className="set-taste-sub">{taste ? 'всего прослушано: ' + taste.plays : ''}</div>
+            </div>
+            <div className="set-note">Дизлайкнутые треки больше не попадают в волну и станции.</div>
+          </div>
+        </>
+      )}
+
+      {plPick && (
+        <>
+          <div className="pick-back" onClick={() => setPlPick(null)} />
+          <div className="pick-menu" style={{ left: Math.min(plPickAt.x, Math.max(16, window.innerWidth - 250)), top: Math.min(plPickAt.y, Math.max(16, window.innerHeight - 130 - pls.length * 38)) }}>
+            <div className="pick-head">В плейлист</div>
+            {pls.map((p2) => (
+              <button key={p2.id} className="pick-row" onClick={() => addToChosen(p2, plPick)}>{p2.name}</button>
+            ))}
+            {!pls.length && <div className="pick-empty">Плейлистов пока нет</div>}
+            <button className="pick-row pick-new" onClick={() => { setPlPick(null); newPlaylist() }}>+ Новый плейлист</button>
+          </div>
+        </>
+      )}
+
+      {ctxMenu && (
+        <>
+          <div className="pick-back" onClick={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); setCtxMenu(null) }} />
+          <div className="ctx-menu" style={{ left: Math.min(ctxMenu.x, Math.max(16, window.innerWidth - 240)), top: Math.min(ctxMenu.y, Math.max(16, window.innerHeight - 200)) }}>
+            <button className="ctx-row" onClick={() => { const c = ctxMenu; if (c) openPick({ ...c.item }, c.x, c.y) }}>В плейлист…</button>
+            {ctxMenu.fromPlaylist && plOpen && (
+              <button className="ctx-row" onClick={async () => { const c = ctxMenu; if (!c || !plOpen) return; await removeFromPlaylist(plOpen.id, c.index || 0); setPlSongs(await playlistSongs(plOpen.id)); setCtxMenu(null); setNote('Удалено из плейлиста') }}>Удалить из плейлиста</button>
+            )}
+            {ctxMenu.item.songId && (
+              <button className="ctx-row danger" onClick={async () => { const c = ctxMenu; if (!c?.item.songId) return; if (!window.confirm('Удалить файл с диска?')) return; const ok = await deleteLocalFile(c.item.songId); setCtxMenu(null); setNote(ok ? 'Файл удалён' : 'Не удалось удалить'); if (ok) getAllSongs().then(setLib).catch(() => {}) }}>Удалить с диска</button>
+            )}
+          </div>
+        </>
+      )}
+
+      {dlOpen && (
+        <div className="dl-panel">
+          <div className="eq-head"><span>Загрузки</span><span className="rail-more">{dl.length}</span></div>
+          {dl.length === 0 && <div className="dl-sub">Пока ничего не качается</div>}
+          {dl.slice(-6).reverse().map((d) => (
+            <div key={d.id} className="dl-row">
+              <div className="dl-main">
+                <div className="dl-title">{d.title}</div>
+                <div className="dl-sub">{d.artist} · {d.status === 'done' ? 'готово' : d.status === 'error' ? 'ошибка' : d.pct + '%'}</div>
+                <div className="dl-bar"><i style={{ width: (d.status === 'done' ? 100 : d.pct) + '%' }} /></div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {big && (
+        <div className="big">
+          <div className="big-bg" style={current?.cover ? { backgroundImage: 'url(' + current.cover + ')' } : { background: 'var(--grad)' }} />
+          <div className="big-veil" />
+          <div className="big-top">
+            <button className="close-btn" data-tip="Свернуть" aria-label="Закрыть большой экран" onClick={() => setBig(false)}><ChevronDown size={20} strokeWidth={STROKE} /></button>
+            <div style={{ display: 'flex', gap: 10 }}>
+              {!!current?.ymId && !videoId && (
+                <button className="big-btn hi" onClick={async () => {
+                  const r = await hubSearchYT(current.artist + ' ' + current.title)
+                  const v = r.find((x) => String(x.id).startsWith('yt:'))
+                  if (!v) { setNote('Клип не найден'); return }
+                  const vid = String(v.id).slice(3)
+                  setVideoId(vid)
+                  setVideoThumb('https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg')
+                }}>
+                  <Play size={16} fill="currentColor" strokeWidth={0} /> Клип
+                </button>
+              )}
+              {videoId && <button className="big-btn" onClick={() => setVideoId('')}>Обложка</button>}
+            </div>
+          </div>
+          <div className="big-body">
+            <div className="big-left">
+              {videoId ? (
+                <div className="video-wrap" style={videoThumb ? { backgroundImage: 'url(' + videoThumb + ')', backgroundSize: 'cover' } : undefined}>
+                  <div className="video-overlay">
+                    <button className="big-btn hi" onClick={() => hubOpen('https://www.youtube.com/watch?v=' + videoId)}>
+                      <Play size={16} fill="currentColor" strokeWidth={0} /> Смотреть клип
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="big-art" style={current?.cover ? { backgroundImage: 'url(' + current.cover + ')' } : undefined} />
+              )}
+              <div className="big-title">{current?.title || 'ничего не играет'}</div>
+              <div className="big-artist">{current?.artist || '—'}</div>
+              <div className="controls">
+                <button className="round icon-btn" data-tip="Предыдущий" aria-label="Предыдущий трек" onClick={() => prev(true)}><SkipBack size={20} strokeWidth={STROKE} /></button>
+                <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={() => setPlaying((p) => !p)}><PlayGlyph size={24} /></button>
+                <button className="round icon-btn" data-tip="Следующий" aria-label="Следующий трек" onClick={() => next(true)}><SkipForward size={20} strokeWidth={STROKE} /></button>
+              </div>
+            </div>
+            <div className="big-lyrics" ref={lyrRef}>
+              {lyrics.length
+                ? lyrics.map((l, i) => <div key={i} data-on={i === lyrActive ? '1' : '0'} className={'lyr' + (i === lyrActive ? ' on' : '')}>{l.text}</div>)
+                : <div className="lyr">{lyrPlain || 'ищу текст…'}</div>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <input
+        ref={fileRef}
+        type="file"
+        accept="audio/*,.mp3,.flac,.m4a,.aac,.ogg,.opus,.wav"
+        multiple
+        hidden
+        onChange={(e) => { if (e.target.files?.length) importFiles(e.target.files); e.target.value = '' }}
+      />
+    </div>
+  )
+}

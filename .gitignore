@@ -1,0 +1,55 @@
+# deps
+node_modules/
+web/node_modules/
+
+# build output
+web/dist/
+web/src-tauri/target/
+embedder/.venv/
+
+# runtime data (музыка, БД, кэши) — не версионируется
+data/
+data-test/
+.tmp/
+.ndtest/
+.v*.png
+.web-test/
+.nd/
+nd1/
+nd2/
+nd3/
+nd4/
+nd7/
+nd8/
+nd9/
+ndtest/
+r1/
+r2/
+r3/
+r4/
+r5/
+nd3x/
+removed-from-pc/
+staging/
+tmpdir/
+library/
+navidrome/
+
+# binaries (9.6 МБ exe — храним копию вне git)
+*.exe
+*.bak
+*.log
+mango-crash.log
+nohup.out
+
+# secrets
+tools/.ym-token.json
+.env
+*.pem
+*.key
+
+# misc cache
+__pycache__/
+*.pyc
+pip-*
+.cache/

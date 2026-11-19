@@ -1,0 +1,15 @@
+/* wave mode chips + seed input */
+.hero-modes { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+.mode-chip {
+  padding: 7px 13px; border-radius: 999px; font-size: 12.5px; font-weight: 550;
+  border: 1px solid #3b322d; color: #cfc2bb; background: rgba(255,255,255,.03);
+  transition: background .15s, color .15s, border-color .15s;
+}
+.mode-chip:hover { background: rgba(255,255,255,.07); color: #f2ece9; }
+.mode-chip.on { background: var(--accent); border-color: var(--accent); color: #1a0d07; font-weight: 650; }
+.seed-input {
+  margin-top: 12px; width: 100%; max-width: 420px;
+  padding: 10px 13px; border-radius: 10px; font: inherit; font-size: 13.5px;
+  background: rgba(0,0,0,.35); border: 1px solid #423934; color: var(--txt); outline: none;
+}
+.seed-input:focus { border-color: var(--accent); }

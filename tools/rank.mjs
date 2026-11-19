@@ -1,0 +1,329 @@
+// tools/rank.mjs — вкусовой профиль и MMR-ранжирование для микса.
+// Только чистые функции: никакого I/O, всё приходит аргументами.
+// Подключается в tools/hub-server.mjs (/listen, /taste/profile, /mix).
+
+export const LISTEN_TYPES = new Set(['start', 'finish', 'skip', 'like', 'dislike'])
+
+// веса событий
+export const WEIGHTS = { finish: 1, like: 2, start: 0.15, skip: -0.5, dislike: -2 }
+// затухание по времени: exp(-ageDays / TAU_DAYS)
+export const TAU_DAYS = 21
+// порог «вкус готов»
+export const READY_EVIDENCE = 5
+// что считаем «слушал недавно» (не предлагаем)
+export const RECENT_DAYS = 14
+// MMR: lambda похожести, (1-lambda) — разнообразие
+export const MMR_LAMBDA = 0.72
+// не больше N треков одного исполнителя
+export const MAX_PER_ARTIST = 2
+// skip засчитывается только до 30 с
+export const SKIP_POS_SEC = 30
+// порог cos для «похоже на твой вкус».
+// Калибровка по этой библиотеке: медиана попарных cos = 0.887,
+// медиана cos кандидата к профилю = 0.931, верхняя половина ≈ 0.96.
+export const SIMILAR_HI = 0.96
+
+// --- идентификаторы треков (Navidrome songId / Яндекс ymId) ---
+// Настоящий Navidrome-ид: 16+ символов base62 (на практике 22).
+export const SONG_ID_RE = /^[A-Za-z0-9_-]{16,}$/
+// ymId приходит числом или как "150682736:41767526".
+export const YM_ID_RE = /^\d{1,20}(?::\d{1,20})?$/
+
+export function normalizeSongId(v) {
+  const s = String(v == null ? '' : v).trim()
+  return SONG_ID_RE.test(s) ? s : ''
+}
+
+export function normalizeYmId(v) {
+  const s = String(v == null ? '' : v).trim()
+  return YM_ID_RE.test(s) ? s : ''
+}
+
+// songs: [{id, artist, title}] из Navidrome -> Map(норм. artist|title => songId)
+export function buildSongIdMap(songs = []) {
+  const map = new Map()
+  for (const s of songs) {
+    const id = normalizeSongId(s && s.id)
+    if (!id) continue
+    const k = trackKey(s.artist, s.title)
+    if (k === '|') continue
+    if (!map.has(k)) map.set(k, { songId: id, cover: (s && s.coverArt) || '' })
+  }
+  return map
+}
+
+// songId из локальной библиотеки приоритетнее значения из истории
+export function resolveSongIds(results = [], map) {
+  if (!map || !map.size) return results
+  return results.map((r) => {
+    const v = map.get(trackKey(r.artist, r.title))
+    if (!v) return r
+    if (typeof v === 'string') return { ...r, songId: v }
+    const out = { ...r, songId: v.songId || '' }
+    if (v.cover) out.cover = v.cover
+    return out
+  })
+}
+export const REASON_TASTE = 'похоже на твой вкус'
+export const REASON_NEW = 'новое для тебя'
+export const REASON_START = 'старт'
+
+const DAY = 86400000
+const round3 = (x) => Math.round(x * 1000) / 1000
+const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x)
+const firstArtist = (s) => String(s || '').split(',')[0].trim()
+
+// --- нормализация ---
+export function normStr(s) {
+  return String(s == null ? '' : s)
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^a-zа-я0-9]+/g, ' ')
+    .trim()
+}
+
+export function trackKey(artist, title) {
+  return normStr(artist) + '|' + normStr(title)
+}
+
+// --- вес события ---
+export function eventWeight(ev) {
+  const type = String((ev && ev.type) || '')
+  const w = WEIGHTS[type]
+  if (w == null) return 0
+  if (type === 'skip') {
+    const pos = Number(ev.pos)
+    // без pos считаем скип ранним: сигнал есть, данных нет
+    if (Number.isFinite(pos) && pos >= SKIP_POS_SEC) return 0
+  }
+  return w
+}
+
+export function ageDays(ts, now = Date.now()) {
+  const t = Number(ts)
+  if (!Number.isFinite(t)) return 0
+  return Math.max(0, (now - t) / DAY)
+}
+
+export function timeDecay(ts, now = Date.now()) {
+  return Math.exp(-ageDays(ts, now) / TAU_DAYS)
+}
+
+// --- векторы ---
+export function dot(a, b) {
+  let d = 0
+  const n = Math.min(a.length, b.length)
+  for (let i = 0; i < n; i++) d += a[i] * b[i]
+  return d
+}
+
+export function l2norm(v) {
+  let n = 0
+  for (let i = 0; i < v.length; i++) n += v[i] * v[i]
+  n = Math.sqrt(n)
+  if (!(n > 1e-9)) return null
+  const out = new Array(v.length)
+  for (let i = 0; i < v.length; i++) out[i] = v[i] / n
+  return out
+}
+
+export function cosine(a, b) {
+  if (!a || !b || !a.length || !b.length) return 0
+  const n = Math.min(a.length, b.length)
+  let d = 0, na = 0, nb = 0
+  for (let i = 0; i < n; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
+  if (!(na > 0) || !(nb > 0)) return 0
+  return d / Math.sqrt(na * nb)
+}
+
+// --- индекс features: нормализованный artist|title -> трек ---
+export function buildFeatureIndex(features) {
+  const map = new Map()
+  for (const [rawKey, row] of Object.entries(features || {})) {
+    if (!row || !Array.isArray(row.v) || !row.v.length) continue
+    const item = {
+      key: String(rawKey),
+      artist: row.artist || '',
+      title: row.title || '',
+      file: row.file || '',
+      v: row.v,
+    }
+    const nk = trackKey(item.artist, item.title)
+    if (!map.has(nk)) map.set(nk, item)
+    const raw = String(rawKey).toLowerCase()
+    if (!map.has(raw)) map.set(raw, item)
+  }
+  return map
+}
+
+// --- профиль вкуса ---
+export function buildProfile(events, index, now = Date.now()) {
+  let sum = null
+  let evidence = 0
+  let matched = 0
+  for (const ev of events || []) {
+    evidence++
+    const w = eventWeight(ev)
+    if (!w) continue
+    const row = index.get(trackKey(ev.artist, ev.title)) || index.get(String((ev && ev.key) || '').toLowerCase())
+    if (!row) continue
+    matched++
+    if (!sum) sum = new Array(row.v.length).fill(0)
+    const k = w * timeDecay(ev.ts, now)
+    for (let i = 0; i < sum.length; i++) sum[i] += k * (row.v[i] || 0)
+  }
+  return { v: sum ? l2norm(sum) : null, evidence, matched }
+}
+
+// --- статистика по исполнителям (для /taste/profile) ---
+export function artistStats(events, now = Date.now()) {
+  const m = new Map()
+  for (const ev of events || []) {
+    const name = firstArtist(ev && ev.artist)
+    if (!name) continue
+    const k = normStr(name)
+    const cur = m.get(k) || { name, weight: 0, plays: 0 }
+    const w = eventWeight(ev)
+    if (w) cur.weight += w * timeDecay(ev.ts, now)
+    if (ev.type === 'finish' || ev.type === 'start') cur.plays++
+    m.set(k, cur)
+  }
+  return m
+}
+
+export function tasteProfile(events = [], now = Date.now()) {
+  const stats = [...artistStats(events, now).values()]
+    .sort((a, b) => b.weight - a.weight || b.plays - a.plays || (a.name < b.name ? -1 : 1))
+    .slice(0, 8)
+    .map((x) => ({ name: x.name, weight: round3(x.weight), plays: x.plays }))
+  let last = 0
+  for (const ev of events) { const t = Number(ev && ev.ts); if (Number.isFinite(t) && t > last) last = t }
+  return {
+    evidence: events.length,
+    ready: events.length >= READY_EVIDENCE,
+    topArtists: stats,
+    updatedAt: new Date(last || now).toISOString(),
+  }
+}
+
+// --- что слушали недавно ---
+export function listenedRecently(events = [], now = Date.now(), days = RECENT_DAYS) {
+  const set = new Set()
+  const cut = now - days * DAY
+  for (const ev of events) {
+    if (ev.type !== 'start' && ev.type !== 'finish') continue
+    const ts = Number(ev.ts)
+    if (Number.isFinite(ts) && ts < cut) continue
+    set.add(trackKey(ev.artist, ev.title))
+  }
+  return set
+}
+
+// --- кого дизлайкнули ---
+export function dislikedArtists(events = [], dislikes = []) {
+  const set = new Set()
+  const push = (a) => { const n = normStr(firstArtist(a)); if (n) set.add(n) }
+  for (const d of dislikes || []) push(d && d.artist)
+  for (const ev of events) if (ev.type === 'dislike') push(ev.artist)
+  return set
+}
+
+// --- songId/ymId, встречавшиеся в истории (только валидные) ---
+export function knownIds(events = []) {
+  const m = new Map()
+  for (const ev of events) {
+    const songId = normalizeSongId(ev && ev.songId)
+    const ymId = normalizeYmId(ev && ev.ymId)
+    if (!songId && !ymId) continue
+    const k = trackKey(ev.artist, ev.title)
+    const cur = m.get(k) || {}
+    m.set(k, { songId: cur.songId || songId, ymId: cur.ymId || ymId })
+  }
+  return m
+}
+
+// --- основной ранкер ---
+export function rankMix({ events = [], features = {}, dislikes = [], now = Date.now(), limit = 20 } = {}) {
+  const lim = Math.max(1, Math.min(100, Number(limit) || 20))
+  const index = buildFeatureIndex(features)
+  const profile = buildProfile(events, index, now)
+  const ready = profile.evidence >= READY_EVIDENCE
+  const recent = listenedRecently(events, now)
+  const badArtists = dislikedArtists(events, dislikes)
+  const stats = artistStats(events, now)
+  const ids = knownIds(events)
+
+  const build = (dropRecent) => {
+    const pool = []
+    const seen = new Set()
+    for (const row of index.values()) {
+      const k = trackKey(row.artist, row.title)
+      if (seen.has(k)) continue
+      seen.add(k)
+      if (!dropRecent && recent.has(k)) continue
+      const a = normStr(firstArtist(row.artist))
+      if (a && badArtists.has(a)) continue
+      const st = stats.get(a)
+      pool.push({ ...row, key: k, artistNorm: a, plays: st ? st.plays : 0 })
+    }
+    return pool
+  }
+
+  let pool = build(false)
+  let relaxedRecent = false
+  if (!pool.length) { pool = build(true); relaxedRecent = true }
+
+  const base = pool.map((row) => ({ row, sim: profile.v ? cosine(profile.v, row.v) : 0 }))
+  let left = base.slice()
+  const used = new Map() // artistNorm -> count
+  const selected = []
+
+  let cap = MAX_PER_ARTIST
+  while (selected.length < lim && left.length) {
+    let best = null
+    let bestScore = -Infinity
+    let blocked = false
+    for (const cand of left) {
+      const cnt = cand.row.artistNorm ? (used.get(cand.row.artistNorm) || 0) : 0
+      if (cand.row.artistNorm && cnt >= cap) { blocked = true; continue }
+      let maxCos = 0
+      for (const s of selected) {
+        const c = cosine(cand.row.v, s.v)
+        if (c > maxCos) maxCos = c
+      }
+      const div = 1 - clamp01(maxCos)
+      const novelty = cand.row.plays === 0 ? 1 : 0
+      // готовый вкус: MMR с профилем; стартовый набор: только разнообразие
+      const score = ready && profile.v
+        ? MMR_LAMBDA * cand.sim + (1 - MMR_LAMBDA) * div
+        : (1 - MMR_LAMBDA) * div + 0.01 * novelty
+      if (score > bestScore) { bestScore = score; best = cand }
+    }
+    if (!best) {
+      if (blocked && cap < 6) { cap++; continue }
+      break
+    }
+    const reason = !(ready && profile.v)
+      ? REASON_START
+      : (best.sim >= SIMILAR_HI ? REASON_TASTE : REASON_NEW)
+    const id = ids.get(best.row.key) || {}
+    const item = { artist: best.row.artist, title: best.row.title }
+    if (id.songId) item.songId = id.songId
+    if (id.ymId) item.ymId = id.ymId
+    if (best.row.file) item.file = best.row.file
+    item.score = round3(bestScore)
+    item.reason = reason
+    selected.push({ ...item, v: best.row.v, sim: best.sim })
+    const a = best.row.artistNorm
+    if (a) used.set(a, (used.get(a) || 0) + 1)
+    left = left.filter((c) => c !== best)
+  }
+
+  return {
+    ready: ready && !!profile.v,
+    evidence: profile.evidence,
+    matched: profile.matched,
+    relaxedRecent,
+    results: selected.map(({ v, sim, ...rest }) => rest),
+  }
+}

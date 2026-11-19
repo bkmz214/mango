@@ -1,0 +1,1241 @@
+#!/usr/bin/env node
+// HTTP-обёртка над Hub для приложения. Порт 4540.
+import http from 'node:http'
+import { execFile } from 'node:child_process'
+import path from 'node:path'
+import fs from 'node:fs'
+import { deezerSearch, deezerTrack, downloadTrack, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
+import { indexAll } from './embed.mjs'
+import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
+
+const PORT = 4540
+const AUDIO_CACHE = 'C:/Users/bkmz214/Desktop/deep/musichub/.tmp/audio'
+const FEATURES = 'C:/Users/bkmz214/Desktop/deep/musichub/data/features.json'
+const jobs = new Map()
+const searchCache = new Map()
+function cacheGet(k) {
+  const v = searchCache.get(k)
+  if (!v) return null
+  if (Date.now() - v.t >= 600000) { searchCache.delete(k); return null }
+  searchCache.delete(k)
+  searchCache.set(k, v)
+  return v.v
+}
+// LRU: карта не растёт бесконечно
+function cacheSet(k, v) {
+  if (searchCache.size >= 500) {
+    const oldest = searchCache.keys().next().value
+    if (oldest !== undefined) searchCache.delete(oldest)
+  }
+  searchCache.delete(k)
+  searchCache.set(k, { t: Date.now(), v })
+}
+const imgCache = new Map()
+const IMG_MAX = 2 * 1024 * 1024
+function sniffImage(buf) {
+  if (!buf || buf.length < 12) return ''
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg'
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png'
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif'
+  if (buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'image/webp'
+  if (buf.toString('latin1', 0, 2) === 'BM') return 'image/bmp'
+  return ''
+}
+// состояние yt-кэша должно жить между запросами, а не создаваться на каждый
+const ytWarming = new Set()
+const ytDownloading = new Map()
+let seq = 0
+let indexing = null
+
+function json(res, code, obj) {
+  const body = JSON.stringify(obj)
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' })
+  res.end(body)
+}
+
+// --- защита мутирующих эндпоинтов ---
+// Без Origin (curl, Rust-команды Tauri, node) — пропускаем; с Origin — только свои:
+// dev-сервер на loopback, webview Tauri, либо общий секрет HUB_TOKEN.
+const HUB_TOKEN = String(process.env.HUB_TOKEN || '')
+const TAURI_ORIGINS = new Set(['http://tauri.localhost', 'https://tauri.localhost', 'tauri://localhost'])
+function originAllowed(req, url) {
+  const origin = req.headers.origin
+  if (!origin) return true
+  if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(origin)) return true
+  if (TAURI_ORIGINS.has(origin)) return true
+  if (HUB_TOKEN && (req.headers['x-hub-token'] === HUB_TOKEN || url.searchParams.get('token') === HUB_TOKEN)) return true
+  return false
+}
+const MUTATING_GET = new Set(['/open', '/index', '/yt-warm'])
+
+// --- TTL завершённых job: /jobs не должен расти бесконечно ---
+const JOB_TTL = 10 * 60 * 1000
+const jobDoneAt = new Map()
+function pruneJobs() {
+  const now = Date.now()
+  for (const [id, j] of jobs) {
+    const done = j.status === 'done' || j.status === 'error'
+    if (!done) { jobDoneAt.delete(id); continue }
+    const t = jobDoneAt.get(id)
+    if (t == null) { jobDoneAt.set(id, now); continue }
+    if (now - t > JOB_TTL) { jobs.delete(id); jobDoneAt.delete(id) }
+  }
+  if (jobs.size > 50) {
+    const finished = [...jobs.entries()]
+      .filter(([, j]) => j.status === 'done' || j.status === 'error')
+      .sort((a, b) => (jobDoneAt.get(a[0]) || 0) - (jobDoneAt.get(b[0]) || 0))
+    for (const [id] of finished.slice(0, Math.max(0, jobs.size - 50))) { jobs.delete(id); jobDoneAt.delete(id) }
+  }
+}
+
+// --- TTL кэша yt-аудио: .tmp/audio/yt не должен пухнуть ---
+const YT_CACHE_TTL = 48 * 3600 * 1000
+const YT_CACHE_MAX = 400
+function pruneAudioCache() {
+  try {
+    const dir = path.join(AUDIO_CACHE, 'yt')
+    const rows = []
+    for (const n of fs.readdirSync(dir)) {
+      try {
+        const p = path.join(dir, n)
+        const st = fs.statSync(p)
+        if (st.isFile()) rows.push({ p, t: st.mtimeMs })
+      } catch { /* пропуск */ }
+    }
+    rows.sort((a, b) => b.t - a.t)
+    const now = Date.now()
+    for (let i = 0; i < rows.length; i++) {
+      if (now - rows[i].t > YT_CACHE_TTL || i >= YT_CACHE_MAX) {
+        try { fs.rmSync(rows[i].p, { force: true }) } catch { /* ignore */ }
+      }
+    }
+  } catch { /* каталога ещё нет */ }
+}
+
+// --- каталог: много песен, похожих по названию ---
+const STOP_WORDS = new Set(['feat', 'ft', 'featuring', 'remix', 'remaster', 'remastered', 'version', 'edit', 'radio', 'extended', 'mix', 'official', 'audio', 'lyrics', 'prod', 'the', 'and', 'и', 'в'])
+const normWords = (s) => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/gi, ' ').trim()
+const wordList = (s) => normWords(s).split(' ').filter((w) => w.length > 0 && !STOP_WORDS.has(w) && !/^\d{4}$/.test(w))
+
+function bigrams(s) {
+  const t = ' ' + normWords(s) + ' '
+  const set = new Set()
+  for (let i = 0; i < t.length - 1; i++) set.add(t.slice(i, i + 2))
+  return set
+}
+
+function diceSim(a, b) {
+  const A = bigrams(a)
+  const B = bigrams(b)
+  if (!A.size || !B.size) return 0
+  let n = 0
+  for (const x of A) if (B.has(x)) n++
+  return (2 * n) / (A.size + B.size)
+}
+
+function titleSim(want, cand) {
+  const w = normWords(want)
+  const c = normWords(cand)
+  if (!w || !c) return 0
+  if (w === c) return 1
+  let s = diceSim(want, cand) * 0.8
+  if (c.startsWith(w + ' ')) s = Math.max(s, 0.9)
+  else if (c.includes(w)) s = Math.max(s, 0.78)
+  const wt = wordList(want)
+  if (wt.length) {
+    const ct = wordList(cand)
+    let hit = 0
+    for (const t of wt) if (ct.some((x) => x === t || (t.length > 3 && x.startsWith(t)) || (x.length > 3 && t.startsWith(x)))) hit++
+    s = Math.max(s, (hit / wt.length) * 0.85)
+  }
+  return s
+}
+
+const SRC_BONUS = { deezer: 0.05, yandex: 0.07, itunes: 0.04 }
+
+// медленный источник не должен задерживать весь поиск
+function within(promise, ms) {
+  const safe = promise.catch(() => [])
+  return Promise.race([safe, new Promise((res) => setTimeout(() => res([]), ms))])
+}
+
+async function catalogSearch(q, opts = {}) {
+  const words = q.split(/\s+/).filter(Boolean)
+  const variants = [q]
+  if (words.length >= 2) {
+    variants.push(words.slice(0, -1).join(' '))
+    variants.push(words.slice(1).join(' '))
+  }
+  if (words.length >= 3) variants.push(words.slice(0, 2).join(' '))
+  const uniq = [...new Set(variants)].slice(0, opts.variants || 4)
+  const lim = opts.limits || { itunes: 50, deezer: 40, ym: 25 }
+  const max = opts.max || 80
+
+  const groups = await Promise.all(uniq.map((v) => Promise.all([
+    within(itunesSearch(v, lim.itunes), 2500),
+    within(deezerSearch(v, lim.deezer), 1800),
+    within(ymSearch(v, lim.ym), 2000),
+  ]).then((g) => g.flat())))
+
+  const qTokens = wordList(q)
+  const seen = new Map()
+  for (const item of groups.flat()) {
+    if (!item || !item.title) continue
+    const key = normWords(item.title) + '|' + normWords(item.artist).slice(0, 20)
+    const titleScore = titleSim(q, item.title)
+    let artistScore = 0
+    for (const t of qTokens) artistScore = Math.max(artistScore, titleSim(t, item.artist))
+    const score = titleScore * 3 + artistScore * 0.9 + (SRC_BONUS[item.source] || 0)
+    const prev = seen.get(key)
+    if (!prev || prev.score < score) seen.set(key, { item, score, titleScore })
+  }
+  return [...seen.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, max)
+    .map((x) => ({ ...x.item, match: Math.round(Math.min(1, x.titleScore / 1.15) * 100) }))
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1:' + PORT)
+  // --- обложка плейлиста: последний добавленный трек (или любимые) ---
+  if (url.pathname === '/playlist-cover') {
+    const plCoverCache = (globalThis.plCoverCache = globalThis.plCoverCache || new Map())
+    const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
+    const ndAuth = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+    const plKey = url.searchParams.get('liked') === '1' ? 'liked' : (url.searchParams.get('id') || '')
+    const plCached = plCoverCache.get(plKey)
+    if (plCached && Date.now() - plCached.t < 30 * 60 * 1000) {
+      res.writeHead(200, { 'Content-Type': plCached.type, 'Cache-Control': 'public, max-age=3600' })
+      return res.end(plCached.buf)
+    }
+    try {
+      let coverId = ''
+      if (plKey === 'liked') {
+        const j = await ndRestJson(ndBase, ndAuth, '/getStarred2?')
+        const songs = ((j['subsonic-response'] || {}).starred2 || {}).song || []
+        coverId = (songs[0] && songs[0].coverArt) || ''
+      } else if (plKey) {
+        const j = await ndRestJson(ndBase, ndAuth, '/getPlaylist?id=' + encodeURIComponent(plKey))
+        const pl = (j['subsonic-response'] || {}).playlist || {}
+        const entries = pl.entry || []
+        const last = entries[entries.length - 1]
+        coverId = (last && last.coverArt) || pl.coverArt || ''
+      }
+      if (!coverId) return json(res, 404, { error: 'no cover' })
+      const got = await curlImage(ndBase + '/getCoverArt?size=200&id=' + encodeURIComponent(coverId) + '&' + ndAuth)
+      if (!got) return json(res, 502, { error: 'upstream' })
+      if (plCoverCache.size > 200) plCoverCache.delete(plCoverCache.keys().next().value)
+      plCoverCache.set(plKey, { t: Date.now(), type: got.type, buf: got.buf })
+      res.writeHead(200, { 'Content-Type': got.type, 'Cache-Control': 'public, max-age=3600' })
+      return res.end(got.buf)
+    } catch (e) {
+      return json(res, 502, { error: String((e && e.message) || e).slice(0, 120) })
+    }
+  }
+// вспомогательный запрос к Navidrome для обложек плейлистов
+async function ndRestJson(base, auth, q) {
+  const u = base + q + (q.includes('?') ? '&' : '?') + auth
+  const r = await fetch(u, { signal: AbortSignal.timeout(8000) })
+  return r.json()
+}
+
+  if (((req.method !== 'GET' && req.method !== 'HEAD') || MUTATING_GET.has(url.pathname)) && !originAllowed(req, url)) {
+    return json(res, 403, { error: 'origin запрещён' })
+  }
+
+  if (url.pathname === '/health') return json(res, 200, { ok: true })
+
+  if (url.pathname === '/features') {
+    try { return json(res, 200, JSON.parse(fs.readFileSync(FEATURES, 'utf8'))) } catch { return json(res, 200, {}) }
+  }
+
+  if (url.pathname === '/index') {
+    if (indexing) return json(res, 200, { started: false, running: true })
+    indexing = indexAll(() => {})
+      .then((r) => { indexing = null; return r })
+      .catch(() => { indexing = null })
+    return json(res, 200, { started: true })
+  }
+
+
+let ymCancel = false
+let ymCode = ''
+let ymUrl = 'https://ya.ru/device'
+let ymPolling = false
+
+if (url.pathname === '/ym-login' && req.method === 'POST') {
+  if (ymToken()) return json(res, 200, { ok: true, already: true })
+  const start = await ymLoginStart().catch((e) => ({ error: e.message }))
+  if (start.error) return json(res, 500, { error: start.error })
+  ymCode = start.userCode
+  ymUrl = start.url
+  if (!ymPolling) {
+    ymPolling = true
+    const tick = async () => {
+      if (!ymCode) { ymPolling = false; return }
+      const r = await ymLoginPoll(start.deviceCode).catch(() => ({ ok: false, pending: true }))
+      if (r.ok) { ymCode = ''; ymPolling = false; return }
+      setTimeout(tick, start.interval || 5000)
+    }
+    setTimeout(tick, start.interval || 5000)
+  }
+  return json(res, 200, { code: ymCode, url: ymUrl })
+}
+
+
+// node:https и undici до avatars.yandex.net тормозят (8-12 с), curl — 0.2 с. Тянем через curl.
+function curlImage(target) {
+  return new Promise((resolve) => {
+    execFile('curl', ['-s', '--max-time', '20', '-A', 'MangoMusic/0.1', target],
+      { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 },
+      (err, stdout) => {
+        if (err) return resolve(null)
+        const buf = Buffer.from(stdout)
+        if (buf.length < 64) return resolve(null)
+        const type = sniffImage(buf)
+        if (!type) return resolve(null)
+        if (buf.length > IMG_MAX) return resolve(null)
+        resolve({ type, buf })
+      })
+  })
+}
+
+async function warmImage(target) {
+  if (!target) return null
+  const cached = imgCache.get(target)
+  if (cached) return cached
+  try {
+    const got = await curlImage(target)
+    if (!got) return null // ошибку/мусор не кэшируем: следующий запрос повторит
+    if (imgCache.size > 500) imgCache.delete(imgCache.keys().next().value)
+    imgCache.set(target, got)
+    return got
+  } catch { return null }
+}
+
+if (url.pathname === '/img') {
+  const target = url.searchParams.get('u') || ''
+  if (!/^https?:\/\//.test(target)) return json(res, 400, { error: 'bad url' })
+  const hit = imgCache.get(target)
+  if (hit) { res.writeHead(200, { 'Content-Type': hit.type, 'Cache-Control': 'public, max-age=86400' }); return res.end(hit.buf) }
+  const got = await warmImage(target)
+  if (!got) return json(res, 502, { error: 'upstream' })
+  res.writeHead(200, { 'Content-Type': got.type, 'Cache-Control': 'public, max-age=86400' })
+  return res.end(got.buf)
+}
+
+if (url.pathname === '/audio') {
+  // прокси внешнего аудио с CORS: без него Web Audio (эквалайзер) отдаёт тишину на кросс-доменный поток
+  const target = url.searchParams.get('u') || ''
+  if (!/^https?:\/\//.test(target)) return json(res, 400, { error: 'bad url' })
+  try {
+    const upHeaders = {}
+    if (req.headers.range) upHeaders.Range = req.headers.range
+    const up = await fetch(target, { headers: upHeaders, signal: AbortSignal.timeout(20000) })
+    const h = {
+      'Content-Type': up.headers.get('content-type') || 'audio/mpeg',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+    }
+    const cr = up.headers.get('content-range')
+    if (cr) h['Content-Range'] = cr
+    const cl = up.headers.get('content-length')
+    if (cl) h['Content-Length'] = cl
+    res.writeHead(up.status === 206 ? 206 : 200, h)
+    if (!up.body) { res.end(); return }
+    const reader = up.body.getReader()
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!res.write(Buffer.from(value))) await new Promise((r) => res.once('drain', r))
+      }
+      res.end()
+    } catch { try { res.destroy() } catch { /* ignore */ } }
+    return
+  } catch (e) {
+    return json(res, 502, { error: String((e && e.message) || e).slice(0, 120) })
+  }
+}
+if (url.pathname === '/ym-status') {
+  return json(res, 200, { authed: !!ymToken(), code: ymCode, url: ymUrl })
+}
+
+if (url.pathname === '/ym-import' && req.method === 'POST') {
+  let raw = ''
+  let over = false
+  req.on('data', (c) => {
+    if (over) return
+    raw += c
+    if (raw.length > 64 * 1024) { over = true; raw = ''; json(res, 413, { error: 'слишком большое тело' }) }
+  })
+  req.on('end', async () => {
+    if (over) return
+    try {
+      const body = JSON.parse(raw || '{}')
+      const pl = await ymPlaylistTracks(body.url)
+      const have = await libraryTitles()
+      const limit = Number(body.limit || 0)
+      if (limit > 0) { pl.tracks = pl.tracks.slice(0, limit); pl.count = pl.tracks.length }
+      ymCancel = false
+      pruneJobs()
+      const id = 'ymjob' + ++seq
+      jobs.set(id, { status: 'running', progress: 0, total: pl.count, done: 0, skipped: 0, downloaded: [], log: 'плейлист: ' + pl.title + ' (' + pl.count + ')', title: pl.title })
+      json(res, 200, { jobId: id, title: pl.title, count: pl.count })
+      ;(async () => {
+        let done = 0
+        for (const track of pl.tracks) {
+          const j = jobs.get(id)
+          if (!j || ymCancel) return
+          j.log = '[' + (done + 1) + '/' + pl.count + '] ' + track.artist + ' — ' + track.title
+          try {
+            const normT = String(track.title || '').toLowerCase().replace(/[^a-zа-я0-9]+/gi, ' ').trim()
+            const already = have.has(normT) || await libraryHas(track.title, track.artist)
+            if (already) {
+              const k0 = jobs.get(id)
+              if (k0) { k0.skipped = (k0.skipped || 0) + 1; k0.downloaded.push({ title: track.title, artist: track.artist, skipped: true }) }
+            } else {
+              await downloadTrack({ ...track, album: pl.title, albumArtist: pl.title }, () => {}, (pct) => { const k = jobs.get(id); if (k) { k.trackPct = pct; k.progress = Math.round(((done + pct / 100) / pl.count) * 100) } })
+              const k1 = jobs.get(id)
+              if (k1) k1.downloaded.push({ title: track.title, artist: track.artist })
+            }
+            done++
+            const k = jobs.get(id)
+            if (k) k.done = done
+          } catch { /* пропуск трека */ }
+        }
+        await scanLibrary()
+        const k = jobs.get(id)
+        if (k) { k.status = 'done'; k.progress = 100; k.log = 'скачано ' + (done - (k.skipped || 0)) + ', уже было ' + (k.skipped || 0) }
+      })()
+    } catch (e) {
+      json(res, 500, { error: e.message })
+    }
+  })
+  return
+}
+
+  if (url.pathname === '/search') {
+    const q = (url.searchParams.get('q') || '').trim()
+    if (!q) return json(res, 200, { results: [] })
+    const hit = cacheGet('cat:' + q)
+    if (hit) return json(res, 200, { results: hit, cached: true })
+    try {
+      const items = await catalogSearch(q)
+      cacheSet('cat:' + q, items)
+      return json(res, 200, { results: items, total: items.length })
+    } catch (e) {
+      return json(res, 500, { error: e.message })
+    }
+  }
+
+
+const ytUrlCache = new Map()
+let sslCertFile = process.env.SSL_CERT_FILE || ''
+if (!sslCertFile) {
+  execFile('C:/Python313/python.exe', ['-c', 'import certifi;print(certifi.where())'], { timeout: 20000, windowsHide: true }, (e, so) => {
+    if (!e) sslCertFile = String(so || '').trim()
+  })
+}
+
+function ytDirect(artist, title) {
+  return new Promise((resolve, reject) => {
+    const q = 'ytsearch1:' + ((artist + ' ' + title + ' audio').trim())
+    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-g', q],
+      { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
+      (err, stdout) => {
+        if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
+        const u = String(stdout).split('\n').map((s) => s.trim()).filter(Boolean)[0]
+        if (!u) return reject(new Error('yt-dlp: пусто'))
+        resolve(u)
+      })
+  })
+}
+
+function ytFormat(quality) {
+  return quality === 'eco' ? 'bestaudio[abr<=128]/bestaudio[ext=m4a]/bestaudio' : 'bestaudio[ext=m4a]/bestaudio'
+}
+
+function ytDownload(artist, title, out, quality) {
+  return new Promise((resolve, reject) => {
+    const q = 'ytsearch1:' + ((artist + ' ' + title + ' audio').trim())
+    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', ytFormat(quality), '-o', out, q],
+      { timeout: 180000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
+      (err) => {
+        if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 140)))
+        if (!fs.existsSync(out)) return reject(new Error('yt-dlp: файл не создан'))
+        resolve(out)
+      })
+  })
+}
+
+const DISLIKES_FILE = path.join(path.dirname(FEATURES), 'dislikes.json')
+function readDislikes() { try { return JSON.parse(fs.readFileSync(DISLIKES_FILE, 'utf8')) } catch { return [] } }
+function writeDislikes(list) { try { fs.writeFileSync(DISLIKES_FILE, JSON.stringify(list.slice(0, 500))) } catch { /* ignore */ } }
+function dislikeKey(x) { return (String(x.artist || '') + '|' + String(x.title || '')).toLowerCase() }
+function filterDisliked(list) {
+  const bad = new Set(readDislikes().map(dislikeKey))
+  return list.filter((t) => !bad.has(dislikeKey(t)))
+}
+
+if (url.pathname === '/dislikes' && req.method === 'POST') {
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
+  req.on('end', () => {
+    try {
+      const b = JSON.parse(raw || '{}')
+      if (!b.title) return json(res, 400, { error: 'no title' })
+      const list = readDislikes().filter((x) => dislikeKey(x) !== dislikeKey(b))
+      list.unshift({ artist: b.artist || '', title: b.title || '', at: Date.now() })
+      writeDislikes(list)
+      return json(res, 200, { ok: true, total: list.length })
+    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+  })
+  return
+}
+
+if (url.pathname === '/dislikes' && req.method === 'DELETE') {
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
+  req.on('end', () => {
+    try {
+      const b = JSON.parse(raw || '{}')
+      if (!b.title) return json(res, 400, { error: 'no title' })
+      const key = dislikeKey(b)
+      const list = readDislikes().filter((x) => dislikeKey(x) !== key)
+      writeDislikes(list)
+      return json(res, 200, { ok: true, count: list.length })
+    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+  })
+  return
+}
+
+if (url.pathname === '/dislikes') {
+  return json(res, 200, { results: readDislikes() })
+}
+
+const SEARCH_HIST = path.join(path.dirname(FEATURES), 'searches.json')
+function readSearches() { try { return JSON.parse(fs.readFileSync(SEARCH_HIST, 'utf8')) } catch { return [] } }
+function writeSearches(list) { try { fs.writeFileSync(SEARCH_HIST, JSON.stringify(list.slice(0, 20))) } catch { /* ignore */ } }
+
+if (url.pathname === '/searches' && req.method === 'POST') {
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 8192) req.destroy() })
+  req.on('end', () => {
+    try {
+      const b = JSON.parse(raw || '{}')
+      const q = String(b.q || '').trim()
+      if (!q) return json(res, 400, { error: 'empty' })
+      const list = readSearches().filter((x) => String(x).toLowerCase() !== q.toLowerCase())
+      list.unshift(q)
+      writeSearches(list)
+      return json(res, 200, { ok: true })
+    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+  })
+  return
+}
+
+if (url.pathname === '/searches') {
+  return json(res, 200, { results: readSearches() })
+}
+
+const HISTORY_FILE = path.join(path.dirname(FEATURES), 'history.json')
+function readHistory() { try { return JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')) } catch { return [] } }
+function writeHistory(list) { try { fs.writeFileSync(HISTORY_FILE, JSON.stringify(list.slice(0, 200))) } catch { /* ignore */ } }
+
+if (url.pathname === '/history' && req.method === 'POST') {
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 64 * 1024) req.destroy() })
+  req.on('end', () => {
+    try {
+      const b = JSON.parse(raw || '{}')
+      if (!b.title) return json(res, 400, { error: 'no title' })
+      const nk = (String(b.artist || '') + '|' + String(b.title)).toLowerCase()
+      const list = readHistory().filter((x) => (String(x.artist || '') + '|' + String(x.title)).toLowerCase() !== nk)
+      list.unshift({ artist: b.artist || '', title: b.title || '', cover: b.cover || '', songId: b.songId || '', ymId: b.ymId || '', source: b.source || '', at: Date.now() })
+      writeHistory(list)
+      return json(res, 200, { ok: true })
+    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+  })
+  return
+}
+
+if (url.pathname === '/history') {
+  const limit = Number(url.searchParams.get('limit') || 12)
+  return json(res, 200, { results: readHistory().slice(0, limit) })
+}
+
+if (url.pathname === '/taste') {
+  const hist = readHistory()
+  const counts = new Map()
+  for (const h of hist) { const a = String(h.artist || '').split(',')[0].trim(); if (a) counts.set(a, (counts.get(a) || 0) + 1) }
+  const artists = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, count]) => ({ name, count }))
+  return json(res, 200, { plays: hist.length, artists, tracks: hist.slice(0, 5).map((h) => ({ artist: h.artist, title: h.title })) })
+}
+
+// --- вкус: события прослушивания, профиль и микс (алгоритм в tools/rank.mjs) ---
+const LISTEN_FILE = path.join(path.dirname(FEATURES), 'listen.json')
+const LISTEN_MAX = 5000
+function readListen() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(LISTEN_FILE, 'utf8'))
+    return raw && Array.isArray(raw.events) ? { v: 2, events: raw.events } : { v: 2, events: [] }
+  } catch { return { v: 2, events: [] } }
+}
+// кольцевой буфер: старые события выкидываем, пишем через tmp+rename
+function writeListen(state) {
+  const events = (state.events || []).slice(-LISTEN_MAX)
+  try {
+    const tmp = LISTEN_FILE + '.tmp'
+    fs.writeFileSync(tmp, JSON.stringify({ v: 2, events }))
+    fs.renameSync(tmp, LISTEN_FILE)
+  } catch { /* не роняем запрос из-за диска */ }
+  return events.length
+}
+
+if (url.pathname === '/listen' && req.method === 'POST') {
+  let raw = ''
+  let over = false
+  req.on('data', (c) => {
+    if (over) return
+    raw += c
+    if (raw.length > 64 * 1024) { over = true; raw = ''; json(res, 413, { error: 'слишком большое тело' }) }
+  })
+  req.on('end', () => {
+    if (over) return
+    try {
+      const b = JSON.parse(raw || '{}')
+      const type = String(b.type || '')
+      if (!LISTEN_TYPES.has(type)) return json(res, 400, { error: 'type', allowed: [...LISTEN_TYPES] })
+      const num = (x) => (Number.isFinite(Number(x)) ? Math.round(Number(x) * 1000) / 1000 : null)
+      const state = readListen()
+      state.events.push({
+        ts: Date.now(),
+        type,
+        key: String(b.key || '').trim() || trackKey(b.artist, b.title),
+        artist: String(b.artist || '').slice(0, 200),
+        title: String(b.title || '').slice(0, 300),
+        songId: normalizeSongId(b.songId),
+        ymId: normalizeYmId(b.ymId),
+        pos: num(b.pos),
+        dur: num(b.dur),
+      })
+      return json(res, 200, { ok: true, events: writeListen(state) })
+    } catch (e) {
+      return json(res, 400, { error: String(e.message || e).slice(0, 120) })
+    }
+  })
+  return
+}
+
+if (url.pathname === '/taste/profile') {
+  const { events } = readListen()
+  return json(res, 200, tasteProfile(events, Date.now()))
+}
+
+// --- резолв songId по локальной библиотеке Navidrome (кэш 10 минут) ---
+// Нужен, чтобы карточка микса играла локальный файл, а не качалась заново.
+const ND = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
+const NDQ = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+const ND_TTL = 10 * 60 * 1000
+const ndCache = { at: 0, map: null, pending: null }
+// индекс по названию: в Navidrome часто только основной исполнитель, а в features — фиты
+const ndTitle = new Map()
+
+function ndCall(qs) {
+  return fetch(ND + qs + (qs.includes('?') ? '&' : '?') + NDQ, { signal: AbortSignal.timeout(8000) }).then((r) => r.json())
+}
+
+async function fetchNavidromeSongs() {
+  const albums = []
+  for (let offset = 0; offset < 4000; offset += 500) {
+    const r = await ndCall('/getAlbumList2?type=alphabeticalByName&size=500&offset=' + offset)
+    const list = ((r['subsonic-response'] || {}).albumList2 || {}).album || []
+    albums.push(...list)
+    if (list.length < 500) break
+  }
+  const songs = []
+  for (let i = 0; i < albums.length; i += 8) {
+    const res = await Promise.all(albums.slice(i, i + 8).map((a) =>
+      ndCall('/getAlbum?id=' + encodeURIComponent(a.id)).catch(() => ({}))))
+    for (const j of res) {
+      const list = ((j['subsonic-response'] || {}).album || {}).song || []
+      for (const s of list) songs.push({ id: s.id, artist: s.artist || '', title: s.title || '', coverArt: s.coverArt || '' })
+    }
+  }
+  const map = buildSongIdMap(songs)
+  ndTitle.clear()
+  for (const s of songs) {
+    const t = normStr(s.title)
+    if (t && !ndTitle.has(t)) ndTitle.set(t, s)
+  }
+  return map
+}
+
+// null при недоступном Navidrome: /mix тогда отдаёт элементы без songId
+async function navidromeSongMap() {
+  const now = Date.now()
+  if (ndCache.map && now - ndCache.at < ND_TTL) return ndCache.map
+  if (ndCache.pending) return ndCache.pending
+  const timeout = new Promise((resolve) => {
+    const t = setTimeout(() => resolve(null), 6000)
+    if (t.unref) t.unref()
+  })
+  ndCache.pending = Promise.race([fetchNavidromeSongs(), timeout])
+    .then((map) => {
+      if (map) { ndCache.at = Date.now(); ndCache.map = map } else ndCache.at = Date.now() - ND_TTL + 60000 // повтор через минуту
+      ndCache.pending = null
+      return map || ndCache.map
+    })
+    .catch(() => {
+      ndCache.at = Date.now() - ND_TTL + 60000
+      ndCache.pending = null
+      return ndCache.map
+    })
+  return ndCache.pending
+}
+
+// --- локальные станции: k-means по 28 мерам звука, без Яндекса ---
+const STATIONS_TTL = 10 * 60 * 1000
+const stationsCache = { at: 0, list: null, clusters: null }
+const STATION_NAMES = ['Ночное', 'Спокойное', 'Медленное', 'Разное', 'Танцевальное', 'Энергичное', 'Быстрое', 'Тяжёлое']
+
+function ndCoverUrl(coverArt) {
+  if (!coverArt) return ''
+  return ND + '/getCoverArt?size=300&id=' + encodeURIComponent(coverArt) + '&' + NDQ
+}
+
+// энергия центроида: среднее по 16 mel-полосам
+function energyOf(center) {
+  let s = 0
+  for (let i = 0; i < 16; i++) s += center[i] || 0
+  return s / 16
+}
+
+function cosV(a, b) {
+  let d = 0, na = 0, nb = 0
+  const n = Math.min(a.length, b.length)
+  for (let i = 0; i < n; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
+  return d / Math.sqrt(na * nb || 1)
+}
+
+// один трек из features.json -> элемент /wave и /station (songId и обложка из Navidrome-карты)
+function localItem(row, map) {
+  let hit = map && map.size ? map.get(trackKey(row.artist, row.title)) : null
+  // фолбэк: то же название и тот же первый исполнитель (Navidrome хранит только основного)
+  if (!hit) {
+    const cand = ndTitle.get(normStr(row.title))
+    const a1 = normStr(String(cand ? cand.artist : '').split(',')[0])
+    const a2 = normStr(String(row.artist || '').split(',')[0])
+    if (cand && a1 && a1 === a2) hit = { songId: normalizeSongId(cand.id), cover: cand.coverArt || '' }
+  }
+  const songId = (hit && hit.songId) || normalizeSongId(row && row.songId) || ''
+  const item = {
+    id: songId || 'local:' + encodeURIComponent(trackKey(row.artist, row.title)),
+    artist: row.artist || '',
+    title: row.title || '',
+    source: 'local',
+  }
+  if (songId) item.songId = songId
+  const cover = ndCoverUrl(hit && hit.cover)
+  if (cover) item.cover = cover
+  return item
+}
+
+// строки features без дублей и в стабильном порядке: k-means не зависит от порядка файла
+function featureRows() {
+  let all = {}
+  try { all = JSON.parse(fs.readFileSync(FEATURES, 'utf8')) } catch { all = {} }
+  const seen = new Set()
+  const rows = []
+  for (const [key, x] of Object.entries(all)) {
+    if (!x || !Array.isArray(x.v) || !x.v.length) continue
+    const nk = trackKey(x.artist, x.title)
+    if (seen.has(nk)) continue
+    seen.add(nk)
+    rows.push({ key, artist: x.artist || '', title: x.title || '', file: x.file || '', v: x.v })
+  }
+  rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+  return rows
+}
+
+// детерминированный ГПСЧ: станции не должны прыгать между перезапусками
+function seedRng(seed) {
+  let s = (seed >>> 0) || 1
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296 }
+}
+
+// k-means по косинусу: k=8, 10 итераций, seed=42, k-means++ на seeded rng
+function kmeansRows(rows, k = 8, iters = 10, seed = 42) {
+  const n = rows.length
+  if (!n) return []
+  const kk = Math.max(1, Math.min(k, n))
+  const rnd = seedRng(seed)
+  const centers = [rows[Math.floor(rnd() * n)].v.slice()]
+  while (centers.length < kk) {
+    const d = rows.map((r) => centers.reduce((m, c) => Math.max(m, cosV(c, r.v)), 0))
+    let sum = 0
+    for (const x of d) sum += x * x
+    if (!(sum > 1e-12)) { centers.push(rows[Math.floor(rnd() * n)].v.slice()); continue }
+    let t = rnd() * sum
+    let idx = n - 1
+    for (let i = 0; i < n; i++) { t -= d[i] * d[i]; if (t <= 0) { idx = i; break } }
+    centers.push(rows[idx].v.slice())
+  }
+  const assign = new Array(n).fill(0)
+  for (let it = 0; it < iters; it++) {
+    for (let i = 0; i < n; i++) {
+      let best = 0, bc = -Infinity
+      for (let c = 0; c < centers.length; c++) { const s = cosV(rows[i].v, centers[c]); if (s > bc) { bc = s; best = c } }
+      assign[i] = best
+    }
+    const sums = centers.map((c) => new Array(c.length).fill(0))
+    const cnt = new Array(centers.length).fill(0)
+    for (let i = 0; i < n; i++) {
+      const c = assign[i]
+      cnt[c]++
+      for (let j = 0; j < sums[c].length; j++) sums[c][j] += rows[i].v[j] || 0
+    }
+    for (let c = 0; c < centers.length; c++) if (cnt[c]) centers[c] = sums[c].map((x) => x / cnt[c])
+  }
+  const clusters = []
+  for (let c = 0; c < centers.length; c++) {
+    const members = rows.filter((r, i) => assign[i] === c)
+    if (members.length) clusters.push({ center: centers[c], members })
+  }
+  // порядок станций = темп центроида, затем энергия: id local:N стабилен
+  clusters.sort((a, b) => (a.center[24] || 0) - (b.center[24] || 0) || energyOf(a.center) - energyOf(b.center))
+  return clusters
+}
+
+// имя станции по центроиду: интенсивность (темп + энергия) -> лестница названий
+function nameClusters(clusters) {
+  const tempo = clusters.map((c) => c.center[24] || 0)
+  const energy = clusters.map((c) => energyOf(c.center))
+  const norm = (vals) => {
+    const lo = Math.min(...vals), hi = Math.max(...vals)
+    return (x) => (hi - lo > 1e-9 ? (x - lo) / (hi - lo) : 0.5)
+  }
+  const tn = norm(tempo)
+  const en = norm(energy)
+  const scored = clusters.map((c, i) => ({ i, score: 0.65 * tn(tempo[i]) + 0.35 * en(energy[i]) }))
+  scored.sort((a, b) => a.score - b.score || a.i - b.i)
+  const n = scored.length
+  const names = new Array(n)
+  scored.forEach((s, rank) => {
+    const idx = n <= 1 ? 3 : Math.round((rank * (STATION_NAMES.length - 1)) / (n - 1))
+    names[s.i] = STATION_NAMES[idx]
+  })
+  return names
+}
+
+// кластеры + имена + обложки; кэш 10 минут
+async function localStations() {
+  const now = Date.now()
+  if (stationsCache.list && stationsCache.clusters && now - stationsCache.at < STATIONS_TTL) return stationsCache
+  const clusters = kmeansRows(featureRows(), 8, 10, 42)
+  let map = null
+  try { map = await navidromeSongMap() } catch { map = null }
+  const names = clusters.length ? nameClusters(clusters) : []
+  const list = clusters.map((c, i) => {
+    // «центральный» трек — максимальный косинус к центроиду; обложку берём у ближайшего,
+    // для которого в Navidrome есть artwork (у части файлов его просто нет)
+    const scored = c.members.map((r) => ({ r, s: cosV(c.center, r.v) })).sort((a, b) => b.s - a.s)
+    let cover = ''
+    for (const x of scored) {
+      const it = localItem(x.r, map)
+      if (it.cover) { cover = it.cover; break }
+    }
+    c.name = names[i] || 'Разное'
+    return { id: 'local:' + (i + 1), name: c.name, kind: 'mood', cover, image: cover, count: c.members.length }
+  })
+  stationsCache.at = now
+  stationsCache.list = list
+  stationsCache.clusters = clusters
+  return stationsCache
+}
+
+// Wave по локальным векторам и истории: Яндекс в рекомендациях больше не участвует.
+// Роут стоит после Navidrome-хелперов: localItem берёт songId/обложку из карты библиотеки.
+if (url.pathname === '/wave') {
+  const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
+  try {
+    const { events } = readListen()
+    let feats = {}
+    try { feats = JSON.parse(fs.readFileSync(FEATURES, 'utf8')) } catch { feats = {} }
+    // rankMix сам собирает «стартовый» набор, если истории мало
+    const mix = rankMix({ events, features: feats, dislikes: readDislikes(), now: Date.now(), limit })
+    let map = null
+    try { map = await navidromeSongMap() } catch { map = null }
+    const results = filterDisliked(mix.results.map((r) => localItem(r, map)))
+    for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
+    return json(res, 200, { results, ready: mix.ready, evidence: mix.evidence })
+  } catch (e) {
+    return json(res, 500, { error: e.message })
+  }
+}
+
+if (url.pathname === '/mix') {
+  const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
+  const { events } = readListen()
+  let feats = {}
+  try { feats = JSON.parse(fs.readFileSync(FEATURES, 'utf8')) } catch { feats = {} }
+  const mix = rankMix({ events, features: feats, dislikes: readDislikes(), now: Date.now(), limit })
+  let results = mix.results
+  try {
+    const map = await navidromeSongMap()
+    if (map && map.size) results = resolveSongIds(results, map)
+  } catch { /* тихая деградация: отдаём без songId */ }
+  return json(res, 200, { ready: mix.ready, evidence: mix.evidence, results })
+}
+
+if (url.pathname === '/weekly') {
+  const limit = Number(url.searchParams.get('limit') || 18)
+  const hist = readHistory()
+  const norm = (a, t) => (String(a || '') + '|' + String(t || '')).toLowerCase()
+  const played = new Set(hist.map((h) => norm(h.artist, h.title)))
+  let feats = {}
+  try { feats = JSON.parse(fs.readFileSync(FEATURES, 'utf8')) } catch { /* ignore */ }
+  const rows = Object.entries(feats).map(([, v]) => ({ artist: v.artist || '', title: v.title || '', v: v.v || [] }))
+  const cos = (a, b) => {
+    let d = 0, na = 0, nb = 0
+    for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
+    return d / Math.sqrt(na * nb || 1)
+  }
+  const liked = rows.filter((r) => played.has(norm(r.artist, r.title)) && r.v.length)
+  const prof = liked.length ? liked[0].v.map((_, i) => liked.reduce((s2, r) => s2 + (r.v[i] || 0), 0) / liked.length) : null
+  const fresh = rows.filter((r) => !played.has(norm(r.artist, r.title)))
+  const scored = fresh.map((r) => ({ artist: r.artist, title: r.title, score: prof && r.v.length ? cos(prof, r.v) : 0.5 }))
+  scored.sort((a, b) => b.score - a.score)
+  return json(res, 200, { results: scored.slice(0, limit).map((r) => ({ ...r, score: Math.round(r.score * 1000) / 1000 })), source: prof ? 'vectors' : 'random' })
+}
+
+if (url.pathname === '/delete-file') {
+  if (req.method !== 'POST') return json(res, 405, { error: 'только POST' })
+  const p = url.searchParams.get('path') || ''
+  const abs = path.resolve(p)
+  if (!/^[a-z]:[\\/]music[\\/]library[\\/]/i.test(abs)) return json(res, 400, { error: 'вне библиотеки' })
+  try {
+    fs.rmSync(abs, { force: true })
+    return json(res, 200, { ok: true, path: abs })
+  } catch (e) {
+    return json(res, 500, { error: String(e.message || e).slice(0, 160) })
+  }
+}
+
+if (url.pathname === '/yt-warm') {
+  const artist = (url.searchParams.get('artist') || '').trim()
+  const title = (url.searchParams.get('title') || '').trim()
+  if (!title) return json(res, 200, { queued: false })
+  const audioDir = path.join(AUDIO_CACHE, 'yt')
+  fs.mkdirSync(audioDir, { recursive: true })
+  const key = Buffer.from((artist + '|' + title).toLowerCase()).toString('base64url').slice(0, 60)
+  const file = path.join(audioDir, key + '.m4a')
+  if (fs.existsSync(file)) return json(res, 200, { ready: true })
+  if (ytWarming.has(key) || ytDownloading.has(key)) return json(res, 200, { queued: true })
+  ytWarming.add(key)
+  ytDownload(artist, title, file, url.searchParams.get('q') || 'high').catch(() => {}).finally(() => ytWarming.delete(key))
+  return json(res, 200, { queued: true })
+}
+
+if (url.pathname === '/yt-audio') {
+  const artist = (url.searchParams.get('artist') || '').trim()
+  const title = (url.searchParams.get('title') || '').trim()
+  if (!title) return json(res, 400, { error: 'no title' })
+  const audioDir = path.join(AUDIO_CACHE, 'yt')
+  fs.mkdirSync(audioDir, { recursive: true })
+  const key = Buffer.from((artist + '|' + title).toLowerCase()).toString('base64url').slice(0, 60)
+  const file = path.join(audioDir, key + '.m4a')
+  if (!fs.existsSync(file)) {
+    // in-flight lock: второй yt-dlp на тот же ключ не запускаем
+    if (ytDownloading.has(key) || ytWarming.has(key)) {
+      res.setHeader('Retry-After', '5')
+      return json(res, 503, { error: 'busy', retry: 5 })
+    }
+    const pending = ytDownload(artist, title, file, url.searchParams.get('q') || 'high')
+    ytDownloading.set(key, pending)
+    try {
+      await pending
+    } catch (e) {
+      return json(res, 502, { error: String(e.message || e).slice(0, 160) })
+    } finally {
+      ytDownloading.delete(key)
+    }
+  }
+  let stat
+  try { stat = fs.statSync(file) } catch { return json(res, 404, { error: 'нет файла' }) }
+  const type = file.endsWith('.webm') ? 'audio/webm' : 'audio/mp4'
+  const size = stat.size
+  const send = (start, end) => {
+    const stream = fs.createReadStream(file, { start, end })
+    stream.on('error', () => { try { res.destroy() } catch { /* ignore */ } })
+    res.on('close', () => stream.destroy())
+    stream.pipe(res)
+  }
+  const range = req.headers.range
+  if (range) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range)
+    let start = Number((m && m[1]) || 0)
+    let end = m && m[2] ? Number(m[2]) : size - 1
+    if (!Number.isFinite(start) || start < 0) start = 0
+    if (!Number.isFinite(end) || end >= size) end = size - 1
+    if (start >= size || end < start) {
+      res.writeHead(416, { 'Content-Range': 'bytes */' + size })
+      res.end()
+      return
+    }
+    res.writeHead(206, { 'Access-Control-Allow-Origin': '*',
+      'Content-Type': type,
+      'Accept-Ranges': 'bytes',
+      'Content-Range': 'bytes ' + start + '-' + end + '/' + size,
+      'Content-Length': end - start + 1,
+      'Cache-Control': 'public, max-age=86400',
+    })
+    send(start, end)
+    return
+  }
+  res.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': size, 'Cache-Control': 'public, max-age=86400' })
+  send(0, size - 1)
+  return
+}
+
+if (url.pathname === '/yt-url') {
+  const artist = (url.searchParams.get('artist') || '').trim()
+  const title = (url.searchParams.get('title') || '').trim()
+  if (!title) return json(res, 400, { error: 'no title' })
+  const key = (artist + '|' + title).toLowerCase()
+  const hit = ytUrlCache.get(key)
+  if (hit && Date.now() - hit.at < 3 * 3600 * 1000) return json(res, 200, { url: hit.url, cached: true })
+  try {
+    const u = await ytDirect(artist, title)
+    if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
+    ytUrlCache.set(key, { url: u, at: Date.now() })
+    return json(res, 200, { url: u })
+  } catch (e) {
+    return json(res, 502, { error: String(e.message || e).slice(0, 200) })
+  }
+}
+
+  if (url.pathname === '/local/similar') {
+    try {
+      const wantArtist = (url.searchParams.get('artist') || '').trim().toLowerCase()
+      const wantTitle = (url.searchParams.get('title') || '').trim().toLowerCase()
+      const limit = Number(url.searchParams.get('limit') || 12)
+      const all = JSON.parse(fs.readFileSync(FEATURES, 'utf8'))
+      const rows = Object.entries(all).map(([key, x]) => ({ key, ...x }))
+      const baseRow = rows.find((r) => r.title.toLowerCase() === wantTitle && r.artist.toLowerCase() === wantArtist)
+        || rows.find((r) => r.title.toLowerCase() === wantTitle)
+        || rows.find((r) => r.artist.toLowerCase() === wantArtist)
+      if (!baseRow) return json(res, 200, { results: [], reason: 'no_vector' })
+      const cos = (a, b) => {
+        let d = 0, na = 0, nb = 0
+        for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
+        return d / Math.sqrt(na * nb || 1)
+      }
+      const results = rows
+        .filter((r) => !(r.artist === baseRow.artist && r.title === baseRow.title))
+        .map((r) => ({ artist: r.artist, title: r.title, file: r.file, score: Math.round(cos(baseRow.v, r.v) * 1000) / 1000 }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, limit)
+      return json(res, 200, { base: { artist: baseRow.artist, title: baseRow.title }, results })
+    } catch (e) {
+      return json(res, 500, { error: e.message })
+    }
+  }
+
+  // Похожие — по локальным векторам (бывший яндексовый /similar)
+  if (url.pathname === '/similar') {
+    const artist = (url.searchParams.get('artist') || '').trim()
+    const title = (url.searchParams.get('title') || '').trim()
+    const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
+    if (!artist && !title) return json(res, 200, { results: [], reason: 'need_artist_or_title' })
+    try {
+      const rows = featureRows()
+      const la = artist.toLowerCase()
+      const lt = title.toLowerCase()
+      const base = rows.find((r) => r.artist.toLowerCase() === la && r.title.toLowerCase() === lt)
+        || rows.find((r) => lt && r.title.toLowerCase() === lt)
+        || rows.find((r) => la && r.artist.toLowerCase() === la)
+      if (!base) return json(res, 200, { results: [], reason: 'no_vector' })
+      let map = null
+      try { map = await navidromeSongMap() } catch { map = null }
+      const results = rows
+        .filter((r) => !(r.artist === base.artist && r.title === base.title))
+        .map((r) => ({ ...localItem(r, map), score: Math.round(cosV(base.v, r.v) * 1000) / 1000 }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, limit)
+      return json(res, 200, { base: { artist: base.artist, title: base.title }, results })
+    } catch (e) {
+      return json(res, 500, { error: e.message })
+    }
+  }
+
+  // Станции — локальные кластеры библиотеки (k=8), кэш 10 минут
+  if (url.pathname === '/stations') {
+    try {
+      const st = await localStations()
+      return json(res, 200, { results: st.list, source: 'local' })
+    } catch (e) {
+      return json(res, 500, { error: e.message })
+    }
+  }
+
+  if (url.pathname === '/station') {
+    const id = url.searchParams.get('id') || ''
+    const limit = Math.max(1, Math.min(40, Number(url.searchParams.get('limit') || 20) || 20))
+    try {
+      const m = /^local:(\d+)$/.exec(id)
+      if (!m) return json(res, 404, { error: 'unknown station', id })
+      const st = await localStations()
+      const cluster = st.clusters[Number(m[1]) - 1]
+      if (!cluster) return json(res, 404, { error: 'unknown station', id })
+      let map = null
+      try { map = await navidromeSongMap() } catch { map = null }
+      const items = filterDisliked(cluster.members.map((r) => localItem(r, map)))
+      // перемешиваем: станция не должна быть одинаковой от запуска к запуску
+      for (let i = items.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1))
+        const t = items[i]
+        items[i] = items[j]
+        items[j] = t
+      }
+      const meta = st.list[Number(m[1]) - 1] || { id }
+      return json(res, 200, { results: items.slice(0, limit), station: meta })
+    } catch (e) {
+      return json(res, 500, { error: e.message })
+    }
+  }
+
+  if (url.pathname === '/open') {
+    const target = url.searchParams.get('url') || ''
+    if (!/^https?:\/\//.test(target)) return json(res, 400, { error: 'bad url' })
+    try {
+      const { spawn } = await import('node:child_process')
+      spawn('cmd', ['/c', 'start', '', target], { detached: true, stdio: 'ignore' }).unref()
+      return json(res, 200, { ok: true })
+    } catch (e) {
+      return json(res, 500, { error: e.message })
+    }
+  }
+
+  if (url.pathname === '/stream-url') {
+    const id = url.searchParams.get('id') || ''
+    try {
+      return json(res, 200, await ymStreamUrl(id))
+    } catch (e) {
+      return json(res, 500, { error: e.message })
+    }
+  }
+
+  if (url.pathname === '/wave/feedback' && req.method === 'POST') {
+    let raw = ''
+    let over = false
+    req.on('data', (c) => {
+      if (over) return
+      raw += c
+      if (raw.length > 64 * 1024) { over = true; raw = ''; json(res, 413, { error: 'слишком большое тело' }) }
+    })
+    req.on('end', async () => {
+      if (over) return
+      try {
+        const body = JSON.parse(raw || '{}')
+        // отзывов в Яндекс больше нет: волна считается локально, шлём пустой успех
+        json(res, 200, { ok: true, local: true, type: body.type || 'trackFinished' })
+      } catch (e) {
+        json(res, 500, { error: e.message })
+      }
+    })
+    return
+  }
+
+  if (url.pathname === '/suggest') {
+    const q = (url.searchParams.get('q') || '').trim()
+    if (!q) return json(res, 200, { results: [] })
+    const hit = cacheGet('sg:' + q)
+    if (hit) return json(res, 200, { results: hit, cached: true })
+    try {
+      const items = await catalogSearch(q, { variants: 1, limits: { itunes: 12, deezer: 10, ym: 8 }, max: 14 })
+      cacheSet('sg:' + q, items)
+      return json(res, 200, { results: items })
+    } catch (e) {
+      return json(res, 500, { error: e.message })
+    }
+  }
+
+  if (url.pathname === '/search-yt') {
+    const q = url.searchParams.get('q') || ''
+    if (!q.trim()) return json(res, 200, { results: [] })
+    const hit = cacheGet('yt:' + q)
+    if (hit) return json(res, 200, { results: hit })
+    ytSearch(q, 8).catch(() => []).then(async (yt) => (yt.length >= 4 ? yt : yt.concat(await scSearch(q, 6).catch(() => []))))
+      .then((items) => {
+        cacheSet('yt:' + q, items)
+        json(res, 200, { results: items })
+      })
+      .catch((e) => json(res, 500, { error: e.message }))
+    return
+  }
+
+  if (url.pathname === '/jobs') {
+    pruneJobs()
+    return json(res, 200, { jobs: [...jobs.entries()].map(([id, j]) => ({ id, ...j })) })
+  }
+
+  if (url.pathname === '/download' && req.method === 'POST') {
+    let raw = ''
+    let over = false
+    req.on('data', (c) => {
+      if (over) return
+      raw += c
+      if (raw.length > 64 * 1024) { over = true; raw = ''; json(res, 413, { error: 'слишком большое тело' }) }
+    })
+    req.on('end', async () => {
+      if (over) return
+      try {
+        const body = JSON.parse(raw || '{}')
+        const srcId = String(body.id || '')
+        // ym-трек приходит целиком в теле (ym:<track>:<album>), deezer-id у него нет
+        const meta = body.id && !srcId.startsWith('ym:') && !srcId.startsWith('yt:') ? await deezerTrack(body.id) : body
+        if (!meta?.title) return json(res, 400, { error: 'нет title' })
+        pruneJobs()
+        const id = 'job' + ++seq
+        jobs.set(id, { status: 'running', progress: 0, log: 'в очереди', title: meta.artist + ' — ' + meta.title })
+        json(res, 200, { jobId: id })
+        try {
+          const runner = String(body.id || '').startsWith('ym:') ? ymDownload : downloadTrack
+          await runner(meta, (m) => {
+            const j = jobs.get(id)
+            if (j) j.log = m
+          }, (pct) => {
+            const j = jobs.get(id)
+            if (j) j.progress = pct
+          })
+          await scanLibrary()
+          const j = jobs.get(id)
+          if (j) { j.status = 'done'; j.log = 'готово' }
+        } catch (e) {
+          const j = jobs.get(id)
+          if (j) { j.status = 'error'; j.log = String(e.message).slice(0, 300) }
+        }
+      } catch (e) {
+        json(res, 500, { error: e.message })
+      }
+    })
+    return
+  }
+
+  json(res, 404, { error: 'not found' })
+})
+
+server.on('error', (e) => {
+  console.error('hub: ' + (e && e.message ? e.message : String(e)))
+  process.exit(1)
+})
+
+server.listen(PORT, '127.0.0.1', () => console.log('hub on ' + PORT))
+
+setTimeout(() => { pruneJobs(); pruneAudioCache() }, 5000).unref()
+setInterval(pruneJobs, 5 * 60 * 1000).unref()
+setInterval(pruneAudioCache, 60 * 60 * 1000).unref()

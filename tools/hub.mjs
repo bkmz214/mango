@@ -1,0 +1,671 @@
+#!/usr/bin/env node
+// Hub: каталоги (iTunes/Яндекс), поиск звука (YouTube/SoundCloud), скачивание с прогрессом
+import fs from 'node:fs'
+import path from 'node:path'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
+
+const run = promisify(execFile)
+const FF = 'C:/ffmpeg/bin/ffmpeg.exe'
+const FFMPEG_DIR = 'C:/ffmpeg/bin'
+const STAGING = 'D:/Music/staging'
+const LIBRARY = 'D:/Music/library/Import'
+const PY = 'python'
+const YM_TOKEN_FILE = 'C:/Users/bkmz214/Desktop/deep/musichub/tools/.ym-token.json'
+const YM_API = 'https://api.music.yandex.net'
+
+// недавно сыгранное: повторный запуск волны/станции не должен начинать с того же трека
+const RECENT = new Map()
+const recentGet = (key) => RECENT.get(key) || []
+function recentPush(key, ids) {
+  const cur = RECENT.get(key) || []
+  RECENT.set(key, [...ids, ...cur.filter((x) => !ids.includes(x))].slice(0, 160))
+}
+
+const norm = (s) => String(s || '').toLowerCase().replace(/[^a-zа-я0-9]+/gi, ' ').trim()
+const tokens = (s) => norm(s).split(' ').filter((w) => w.length > 1)
+const safe = (s) => String(s || '').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 100)
+
+export function artistParts(name) {
+  return String(name || '')
+    .replace(/\s*-\s*Topic$/i, '')
+    .split(/\s*(?:,|&|\bfeat\.|\bft\.|featuring|\bx\b|×)\s*/i)
+    .map((x) => x.replace(/\([^)]*\)/g, '').trim())
+    .filter((x) => x.length > 1)
+}
+
+function cleanArtist(name) {
+  return artistParts(name)[0] || String(name || '').trim()
+}
+
+function scoreCandidate(c, wantTitle, wantArtists, wantDur) {
+  const ct = tokens(c.title)
+  const tt = tokens(wantTitle)
+  const titleHits = tt.length ? tt.filter((w) => ct.includes(w)).length / tt.length : 0
+  let artistScore = 0
+  if (wantArtists.length) {
+    let hits = 0
+    for (const a of wantArtists) {
+      const at = tokens(a)
+      if (at.length && at.every((w) => ct.includes(w))) hits++
+    }
+    artistScore = hits / wantArtists.length
+  }
+  let durScore = 0
+  if (wantDur && c.duration) {
+    const diff = Math.abs(c.duration - wantDur)
+    durScore = diff <= 6 ? 1 : Math.max(0, 1 - diff / 60)
+  }
+  return titleHits * 2 + artistScore * 1.5 + durScore * 1.2
+}
+
+export async function pickVideo(query, wantTitle, wantArtists, wantDur) {
+  const { stdout } = await run(PY, [
+    '-m', 'yt_dlp', 'ytsearch6:' + query,
+    '--flat-playlist', '--dump-json', '--no-warnings', '--quiet',
+  ], { timeout: 90000, maxBuffer: 1024 * 1024 * 16 })
+  const cands = []
+  for (const line of stdout.split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const j = JSON.parse(line)
+      cands.push({ id: j.id, title: j.title || '', duration: Math.round(j.duration || 0), channel: j.uploader || '' })
+    } catch { /* skip */ }
+  }
+  if (!cands.length) return null
+  cands.sort((a, b) => scoreCandidate(b, wantTitle, wantArtists, wantDur) - scoreCandidate(a, wantTitle, wantArtists, wantDur))
+  return cands[0]
+}
+
+export let currentChild = null
+
+export function killCurrentChild() {
+  try { if (currentChild) { currentChild.kill('SIGKILL'); currentChild = null } } catch { /* ignore */ }
+}
+
+// одна загрузка за раз: параллельные yt-dlp/ffmpeg писали в один staging-файл
+let dlChain = Promise.resolve()
+function withDownloadLock(fn) {
+  const p = dlChain.then(() => fn())
+  dlChain = p.then(() => {}, () => {})
+  return p
+}
+
+const YT_DL_TIMEOUT = 20 * 60 * 1000
+function runWithProgress(args, onProgress, timeoutMs = YT_DL_TIMEOUT) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(PY, args, { windowsHide: true })
+    currentChild = child
+    let err = ''
+    let out = ''
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      try { child.kill('SIGKILL') } catch { /* ignore */ }
+      if (currentChild === child) currentChild = null
+      reject(new Error('yt-dlp: таймаут ' + Math.round(timeoutMs / 1000) + ' с'))
+    }, timeoutMs)
+    if (timer.unref) timer.unref()
+    const onData = (chunk) => {
+      const text = String(chunk)
+      if (out.length < 8192) out += text
+      for (const line of text.split(/[\r\n]+/)) {
+        const m = line.match(/\[download\]\s+([0-9.]+)%/)
+        if (m && onProgress) onProgress(Math.min(100, Math.round(Number(m[1]))))
+      }
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', (c) => { if (err.length < 8192) err += String(c) })
+    child.on('error', (e) => {
+      clearTimeout(timer)
+      if (settled) return
+      settled = true
+      reject(e)
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (currentChild === child) currentChild = null
+      if (settled) return
+      settled = true
+      if (code === 0) resolve(out)
+      else reject(new Error((err || out).slice(-400) || 'yt-dlp exit ' + code))
+    })
+  })
+}
+
+export async function deezerSearch(q, limit = 12) {
+  const url = 'https://api.deezer.com/search?q=' + encodeURIComponent(q) + '&limit=' + limit
+  const j = await (await fetch(url, { signal: AbortSignal.timeout(4000) })).json()
+  return (j.data || []).map((t) => ({
+    id: String(t.id),
+    title: t.title,
+    artist: (t.artist && t.artist.name) || '',
+    album: (t.album && t.album.title) || '',
+    cover: (t.album && t.album.cover_medium) || '',
+    duration: t.duration,
+    explicit: t.explicit_lyrics ? 1 : 0,
+    source: 'deezer',
+  }))
+}
+
+export async function deezerTrack(id) {
+  const t = await (await fetch('https://api.deezer.com/track/' + id)).json()
+  if (!t || t.error) throw new Error('deezer track ' + id + ' not found')
+  return {
+    id: String(t.id),
+    title: t.title,
+    artist: (t.artist && t.artist.name) || '',
+    album: (t.album && t.album.title) || '',
+    cover: (t.album && t.album.cover_medium) || '',
+    duration: t.duration,
+    explicit: t.explicit_lyrics ? 1 : 0,
+    source: 'deezer',
+  }
+}
+
+export async function itunesSearch(q, limit = 12) {
+  const url = 'https://itunes.apple.com/search?media=music&limit=' + limit + '&term=' + encodeURIComponent(q)
+  const j = await (await fetch(url, { signal: AbortSignal.timeout(4000) })).json()
+  return (j.results || []).map((t) => ({
+    id: 'itunes:' + t.trackId,
+    title: t.trackName || '',
+    artist: t.artistName || '',
+    album: t.collectionName || '',
+    cover: (t.artworkUrl100 || '').replace('100x100', '600x600'),
+    preview: t.previewUrl || '',
+    duration: Math.round((t.trackTimeMillis || 0) / 1000),
+    explicit: t.trackExplicitness === 'explicit' || t.collectionExplicitness === 'explicit' ? 1 : 0,
+    source: 'itunes',
+  }))
+}
+
+export function ymToken() {
+  try { return JSON.parse(fs.readFileSync(YM_TOKEN_FILE, 'utf8')).token || '' } catch { return '' }
+}
+
+const YM_HEADERS = () => ({ Authorization: 'OAuth ' + ymToken(), 'User-Agent': 'MangoMusic/0.1' })
+
+function ymTrack(t) {
+  const album = (t.albums || [])[0] || {}
+  const cover = t.coverUri || album.coverUri || ''
+  return {
+    id: 'ym:' + t.id + ':' + (album.id || ''),
+    title: t.title || '',
+    artist: (t.artists || []).map((a) => a.name).join(', '),
+    album: album.title || '',
+    cover: cover ? 'https://' + cover.replace('%%', '600x600') : '',
+    duration: Math.round((t.durationMs || 0) / 1000),
+    explicit: t.explicit ? 1 : 0,
+    source: 'yandex',
+  }
+}
+
+/** «Моя волна» из Яндекса: персональная станция пользователя. */
+export async function ymWave(limit = 20) {
+  if (!ymToken()) return []
+  const out = []
+  const seen = new Set()
+  for (let round = 0; round < 8 && out.length < limit * 2; round++) {
+    const r = await fetch(YM_API + '/rotor/station/user:onyourwave/tracks?settings2=true', {
+      headers: YM_HEADERS(), signal: AbortSignal.timeout(6000),
+    })
+    const j = await r.json()
+    const seq = ((j.result || {}).sequence || [])
+    for (const s of seq) {
+      const t = s.track
+      if (!t || !t.id || seen.has(t.id)) continue
+      seen.add(t.id)
+      out.push(t)
+    }
+  }
+  const recent = recentGet('wave')
+  const fresh = out.filter((t) => !recent.includes(t.id))
+  const picked = (fresh.length >= Math.min(8, limit) ? fresh : out).slice(0, limit)
+  recentPush('wave', picked.map((t) => t.id))
+  return picked.map(ymTrack)
+}
+
+/** Похожие треки на конкретный трек Яндекса (id вида 1234:5678). */
+export async function ymSimilar(trackId, limit = 20) {
+  if (!ymToken() || !trackId) return []
+  const r = await fetch(YM_API + '/tracks/' + trackId + '/similar?limit=' + limit, {
+    headers: YM_HEADERS(), signal: AbortSignal.timeout(6000),
+  })
+  const j = await r.json()
+  const sim = (j.result || {}).similarTracks || j.result || []
+  return (Array.isArray(sim) ? sim : []).map((x) => x.track || x).filter((t) => t && t.title).slice(0, limit).map(ymTrack)
+}
+
+/** Обратная связь для обучения волны: like / dislike / skip. */
+export async function ymFeedback(trackId, type, batchId) {
+  if (!ymToken() || !trackId) return { ok: false }
+  const r = await fetch(YM_API + '/rotor/station/user:onyourwave/feedback', {
+    method: 'POST',
+    headers: { ...YM_HEADERS(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type, trackId: String(trackId), batchId: batchId || undefined }),
+    signal: AbortSignal.timeout(6000),
+  })
+  return { ok: r.status === 200, status: r.status }
+}
+
+/** Станции настроений/занятий/жанров. */
+export async function ymStations() {
+  if (!ymToken()) return []
+  const r = await fetch(YM_API + '/rotor/stations/list', { headers: YM_HEADERS(), signal: AbortSignal.timeout(6000) })
+  const j = await r.json()
+  return (j.result || []).map((row) => {
+    const s = row.station || row
+    const id = s.id || {}
+    return {
+      id: (id.type || '') + ':' + (id.tag || ''),
+      name: s.name || '',
+      kind: id.type || '',
+      image: s.fullImageUrl ? 'https://' + String(s.fullImageUrl).replace('%%', '300x300') : '',
+      color: (s.icon && s.icon.backgroundColor) || '#2a2136',
+    }
+  }).filter((s) => s.name && s.id !== ':')
+}
+
+/** Треки произвольной станции (жанр/настроение/активность). */
+export async function ymStationTracks(stationId, limit = 20) {
+  if (!ymToken() || !stationId) return []
+  const r = await fetch(YM_API + '/rotor/station/' + encodeURIComponent(stationId) + '/tracks?settings2=true', {
+    headers: YM_HEADERS(), signal: AbortSignal.timeout(6000),
+  })
+  const j = await r.json()
+  const seq = ((j.result || {}).sequence || [])
+  const all = seq.map((s) => s.track).filter(Boolean)
+  const key = 'st:' + stationId
+  const recent = recentGet(key)
+  const fresh = all.filter((t) => !recent.includes(t.id))
+  const picked = (fresh.length >= 6 ? fresh : all).slice(0, limit)
+  recentPush(key, picked.map((t) => t.id))
+  return picked.map(ymTrack)
+}
+
+export async function ymSearch(q, limit = 10) {
+  const token = ymToken()
+  if (!token) return []
+  const r = await fetch(YM_API + '/search?text=' + encodeURIComponent(q) + '&type=track&page=0', {
+    headers: { Authorization: 'OAuth ' + token, 'User-Agent': 'MangoMusic/0.1' },
+    signal: AbortSignal.timeout(4500),
+  })
+  const j = await r.json()
+  const tracks = ((j.result || {}).tracks || {}).results || []
+  return tracks.slice(0, limit).map((t) => {
+    const album = (t.albums || [])[0] || {}
+    const cover = t.coverUri || album.coverUri || ''
+    return {
+      id: 'ym:' + t.id + ':' + (album.id || ''),
+      title: t.title || '',
+      artist: (t.artists || []).map((a) => a.name).join(', '),
+      album: album.title || '',
+      cover: cover ? 'https://' + cover.replace('%%', '600x600') : '',
+      duration: Math.round((t.durationMs || 0) / 1000),
+      explicit: t.explicit ? 1 : 0,
+      source: 'yandex',
+    }
+  })
+}
+
+function flatFromJson(stdout, mapFn) {
+  const out = []
+  for (const line of stdout.split('\n')) {
+    if (!line.trim()) continue
+    try { out.push(mapFn(JSON.parse(line))) } catch { /* skip */ }
+  }
+  return out
+}
+
+export async function ytSearch(q, limit = 8) {
+  const { stdout } = await run(PY, [
+    '-m', 'yt_dlp', 'ytsearch' + limit + ':' + q,
+    '--flat-playlist', '--dump-json', '--no-warnings', '--quiet',
+  ], { timeout: 60000, maxBuffer: 1024 * 1024 * 12 })
+  return flatFromJson(stdout, (j) => ({
+    id: 'yt:' + j.id,
+    url: 'https://www.youtube.com/watch?v=' + j.id,
+    title: j.title || '',
+    artist: j.uploader || j.channel || '',
+    cover: 'https://i.ytimg.com/vi/' + j.id + '/mqdefault.jpg',
+    duration: Math.round(j.duration || 0),
+    explicit: 0,
+    source: 'youtube',
+  }))
+}
+
+export async function scSearch(q, limit = 6) {
+  const { stdout } = await run(PY, [
+    '-m', 'yt_dlp', 'scsearch' + limit + ':' + q,
+    '--flat-playlist', '--dump-json', '--no-warnings', '--quiet',
+  ], { timeout: 45000, maxBuffer: 1024 * 1024 * 12 })
+  return flatFromJson(stdout, (j) => ({
+    id: 'sc:' + j.id,
+    url: j.url || '',
+    title: j.title || '',
+    artist: j.uploader || '',
+    cover: (j.thumbnails && j.thumbnails.length ? j.thumbnails[j.thumbnails.length - 1].url : '') || '',
+    duration: Math.round(j.duration || 0),
+    explicit: 0,
+    source: 'soundcloud',
+  }))
+}
+
+
+async function fetchCover(url, base) {
+  if (!url) return null
+  try {
+    const link = String(url)
+    if (!/^https?:\/\//i.test(link)) return null
+    const r = await fetch(link, {
+      signal: AbortSignal.timeout(8000),
+      headers: { 'User-Agent': 'MangoMusic/0.1' },
+    })
+    if (!r.ok) return null
+    const len = Number(r.headers.get('content-length') || 0)
+    if (len > 2 * 1024 * 1024) return null
+    const buf = Buffer.from(await r.arrayBuffer())
+    if (!buf.length || buf.length > 2 * 1024 * 1024) return null
+    fs.mkdirSync(STAGING, { recursive: true })
+    const file = path.join(STAGING, base + '-cover.jpg')
+    fs.writeFileSync(file, buf)
+    return file
+  } catch { return null }
+}
+
+async function embedCover(mp3, coverFile, meta) {
+  if (!coverFile) return mp3
+  const isMp4 = /\.(m4a|mp4|aac)$/i.test(mp3)
+  const tmp = mp3.replace(/(\.[a-z0-9]+)$/i, '-tagged$1')
+  const cleanT = String(meta.title || '').replace(/^\s*Topic\s*-\s*/i, '').trim()
+  const cleanA = cleanArtist(meta.artist)
+  try {
+    const args = [
+      '-y', '-v', 'error',
+      '-i', mp3,
+      '-i', coverFile,
+      '-map', '0:a', '-map', '1:v',
+    ]
+    if (isMp4) args.push('-c', 'copy', '-c:v', 'copy')
+    else args.push('-c:a', 'copy', '-c:v', 'mjpeg')
+    args.push('-disposition:v', 'attached_pic')
+    if (!isMp4) args.push('-id3v2_version', '3')
+    args.push(
+      '-metadata:s:v', 'title=Album cover',
+      '-metadata:s:v', 'comment=Cover (front)',
+      '-metadata', 'title=' + cleanT,
+      '-metadata', 'artist=' + meta.artist,
+      '-metadata', 'album=' + (cleanT || 'Импорт'),
+      '-metadata', 'album_artist=' + meta.artist,
+      tmp,
+    )
+    await run(FF, args, { timeout: 120000 })
+    if (fs.existsSync(tmp) && fs.statSync(tmp).size > 1024) {
+      fs.rmSync(mp3, { force: true })
+      fs.renameSync(tmp, mp3)
+    }
+  } catch { /* без обложки тоже играет */ }
+  fs.rmSync(tmp, { force: true })
+  fs.rmSync(coverFile, { force: true })
+  return mp3
+}
+
+export function downloadTrack(meta, onLog = () => {}, onProgress = () => {}) {
+  return withDownloadLock(() => downloadTrackInner(meta, onLog, onProgress))
+}
+
+async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {}) {
+  fs.mkdirSync(STAGING, { recursive: true })
+  fs.mkdirSync(LIBRARY, { recursive: true })
+
+  let target = meta.url || ''
+  if (!target) {
+    const parts = artistParts(meta.artist)
+    const primary = cleanArtist(meta.artist)
+    const title = String(meta.title || '')
+    const tries = [
+      (primary + ' ' + title).trim(),
+      (parts.slice(0, 2).join(' ') + ' ' + title).trim(),
+      (title + ' ' + primary).trim(),
+      title.trim(),
+    ].filter((x, i, arr) => x.length > 1 && arr.indexOf(x) === i)
+    for (const q of tries) {
+      try {
+        const pick = await pickVideo(q + ' audio', title, parts, meta.duration)
+        if (pick && pick.id) { target = 'https://www.youtube.com/watch?v=' + pick.id; break }
+      } catch { /* next */ }
+    }
+  }
+  const query = target || ('ytsearch1:' + meta.title + ' audio')
+
+  const cleanA = cleanArtist(meta.artist)
+  const cleanT = String(meta.title || '').replace(/^\s*Topic\s*-\s*/i, '').trim()
+  const base = safe(cleanA + ' - ' + cleanT)
+  const stag = base + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+  const outTpl = path.join(STAGING, stag + '.%(ext)s')
+  onLog('качаю: ' + base)
+
+  await runWithProgress([
+    '-m', 'yt_dlp',
+    query,
+    '-x', '--audio-format', 'mp3', '--audio-quality', '0',
+    '--no-playlist', '--no-warnings', '--newline',
+    '--ffmpeg-location', FFMPEG_DIR,
+    '-o', outTpl,
+  ], onProgress)
+
+  const raw = path.join(STAGING, stag + '.mp3')
+  if (!fs.existsSync(raw)) throw new Error('файл не появился: ' + raw)
+
+  const final = path.join(LIBRARY, base + '.mp3')
+  await run(FF, [
+    '-y', '-v', 'error', '-i', raw, '-c', 'copy',
+    '-metadata', 'title=' + cleanT,
+    '-metadata', 'artist=' + meta.artist,
+    '-metadata', 'album=' + (cleanT || 'Импорт'),
+    '-metadata', 'album_artist=' + meta.artist,
+    final,
+  ], { timeout: 120000 })
+  fs.rmSync(raw, { force: true })
+  const coverFile = await fetchCover(meta.cover, stag)
+  await embedCover(final, coverFile, meta)
+  onProgress(100)
+  onLog('готово: ' + base)
+  return final
+}
+
+/** Прямая ссылка на mp3 из Яндекса — играем сразу, без скачивания в библиотеку. */
+export async function ymStreamUrl(trackId) {
+  const tid = String(trackId || '').replace(/^ym:/, '')
+  const token = ymToken()
+  if (!token || !tid) throw new Error('нет токена Яндекса')
+  const info = await (await fetch(YM_API + '/tracks/' + encodeURIComponent(tid) + '/download-info', {
+    headers: YM_HEADERS(), signal: AbortSignal.timeout(7000),
+  })).json()
+  const raw = info && info.result
+  const items = Array.isArray(raw) ? raw : Array.isArray(raw && raw.entries) ? raw.entries : []
+  if (!items.length) throw new Error('яндекс: download-info пустой по треку ' + trackId)
+  const best = items.filter((i) => i.codec === 'mp3' && i.bitrateInKbps >= 192).sort((a, b) => b.bitrateInKbps - a.bitrateInKbps)[0]
+    || items.filter((i) => i.codec === 'mp3').sort((a, b) => b.bitrateInKbps - a.bitrateInKbps)[0]
+    || items[0]
+  if (!best) throw new Error('яндекс: не найден поток для трека ' + trackId)
+  const xml = await (await fetch(best.downloadInfoUrl, { signal: AbortSignal.timeout(7000) })).text()
+  const get = (tag) => (xml.match(new RegExp('<' + tag + '>([^<]+)</' + tag + '>')) || [])[1]
+  const ext = best.codec === 'mp3' ? 'mp3' : 'aac'
+  return { url: 'https://' + get('host') + '/get-' + ext + '/' + get('s') + '/' + get('ts') + get('path'), ext }
+}
+
+export function ymDownload(meta, onLog = () => {}, onProgress = () => {}) {
+  return withDownloadLock(() => ymDownloadInner(meta, onLog, onProgress))
+}
+
+async function ymDownloadInner(meta, onLog = () => {}, onProgress = () => {}) {
+  const token = ymToken()
+  if (!token) throw new Error('нет токена Яндекса')
+  const parts = String(meta.id).split(':')
+  onLog('яндекс: ' + meta.artist + ' — ' + meta.title)
+  const info = await (await fetch(YM_API + '/tracks/' + parts[1] + ':' + parts[2] + '/download-info', {
+    headers: { Authorization: 'OAuth ' + token, 'User-Agent': 'MangoMusic/0.1' },
+  })).json()
+  const res = info && info.result
+  const items = Array.isArray(res) ? res : Array.isArray(res && res.entries) ? res.entries : []
+  if (!items.length) throw new Error('яндекс: download-info пустой по треку ' + meta.id)
+  const best = items.filter((i) => i.codec === 'mp3').sort((a, b) => b.bitrate - a.bitrate)[0] || items[0]
+  if (!best) throw new Error('яндекс: не найден поток для трека ' + meta.id)
+  const xml = await (await fetch(best.downloadInfoUrl)).text()
+  const get = (tag) => (xml.match(new RegExp('<' + tag + '>([^<]+)</' + tag + '>')) || [])[1]
+  const ext = best.codec === 'mp3' ? 'mp3' : 'aac'
+  const url = 'https://' + get('host') + '/get-' + ext + '/' + get('s') + '/' + get('ts') + get('path')
+  const bytes = Buffer.from(await (await fetch(url)).arrayBuffer())
+  onProgress(100)
+  fs.mkdirSync(STAGING, { recursive: true })
+  fs.mkdirSync(LIBRARY, { recursive: true })
+  const base = safe(meta.artist + ' - ' + meta.title)
+  const stag = base + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+  const cleanA = cleanArtist(meta.artist)
+  const cleanT = String(meta.title || '').replace(/^\s*Topic\s*-\s*/i, '').trim()
+  const raw = path.join(STAGING, stag + '.' + ext)
+  fs.writeFileSync(raw, bytes)
+  const final = path.join(LIBRARY, base + (ext === 'mp3' ? '.mp3' : '.m4a'))
+  const tagArgs = ['-y', '-v', 'error', '-i', raw, '-c', 'copy',
+    '-metadata', 'title=' + cleanT,
+    '-metadata', 'artist=' + meta.artist,
+    '-metadata', 'album=' + (cleanT || 'Импорт'),
+    '-metadata', 'album_artist=' + meta.artist]
+  if (ext === 'mp3') tagArgs.push('-id3v2_version', '3')
+  tagArgs.push(final)
+  await run(FF, tagArgs, { timeout: 120000 })
+  fs.rmSync(raw, { force: true })
+  const coverFile = await fetchCover(meta.cover, stag)
+  if (coverFile) await embedCover(final, coverFile, meta)
+  onLog('готово: ' + base)
+  return final
+}
+
+
+export function ymSaveToken(token, uid) {
+  fs.writeFileSync(YM_TOKEN_FILE, JSON.stringify({ token, uid, savedAt: new Date().toISOString() }, null, 2))
+}
+
+const YM_CLIENT_ID = '23cabbbdc6cd418abb4b39c32c41195d'
+const YM_CLIENT_SECRET = '53bc75238f0c4d08a118e51fe9203300'
+
+export async function ymLoginStart() {
+  const deviceId = 'mango-' + Math.random().toString(36).slice(2, 12)
+  const body = new URLSearchParams({ client_id: YM_CLIENT_ID, device_id: deviceId, device_name: 'Mango Music' })
+  const r = await fetch('https://oauth.yandex.ru/device/code', { method: 'POST', body })
+  const j = await r.json()
+  if (!j.device_code) throw new Error('device/code failed')
+  return { deviceCode: j.device_code, userCode: j.user_code, url: j.verification_url || 'https://ya.ru/device', interval: (j.interval || 5) * 1000 }
+}
+
+export async function ymLoginPoll(deviceCode) {
+  const r = await fetch('https://oauth.yandex.ru/token', {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'device_code',
+      code: deviceCode,
+      client_id: YM_CLIENT_ID,
+      client_secret: YM_CLIENT_SECRET,
+    }),
+  })
+  const j = await r.json()
+  if (j.access_token) {
+    let uid = ''
+    try {
+      const acc = await fetch(YM_API + '/account/status', { headers: { Authorization: 'OAuth ' + j.access_token } }).then((x) => x.json())
+      uid = String(acc?.result?.account?.uid || '')
+    } catch { /* ignore */ }
+    ymSaveToken(j.access_token, uid)
+    return { ok: true, uid }
+  }
+  if (j.error === 'authorization_pending') return { ok: false, pending: true }
+  return { ok: false, error: j.error || 'unknown' }
+}
+
+export async function ymPlaylistTracks(url) {
+  const token = ymToken()
+  if (!token) throw new Error('нет токена Яндекса — нужен вход')
+  const cleanUrl = String(url).split('?')[0].replace(/\/$/, '')
+  const mUser = cleanUrl.match(/users\/([^/]+)\/playlists\/(\d+)/)
+  const mUuid = cleanUrl.match(/playlists?\/([0-9a-f-]{20,})/i)
+  let apiUrl = ''
+  if (mUser) apiUrl = YM_API + '/users/' + mUser[1] + '/playlists/' + mUser[2]
+  else if (mUuid) apiUrl = YM_API + '/playlist/' + mUuid[1]
+  else throw new Error('не понял ссылку на плейлист')
+  const r = await fetch(apiUrl, { headers: { Authorization: 'OAuth ' + token, 'User-Agent': 'MangoMusic/0.1' } })
+  const j = await r.json()
+  const pl = j.result || {}
+  const tracks = (pl.tracks || []).map((t) => {
+    const tr = t.track || t
+    return {
+      title: tr.title || '',
+      artist: (tr.artists || []).map((a) => a.name).join(', '),
+      album: ((tr.albums || [])[0] || {}).title || '',
+      duration: Math.round((tr.durationMs || 0) / 1000),
+      cover: tr.coverUri ? 'https://' + tr.coverUri.replace('%%', '600x600') : '',
+    }
+  }).filter((t) => t.title)
+  return { title: pl.title || 'Яндекс', count: tracks.length, tracks }
+}
+
+
+export async function libraryHas(title, artist) {
+  const q = 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+  const norm = (x) => String(x || '').toLowerCase().replace(/[^a-zа-я0-9]+/gi, ' ').trim()
+  const toks = (x) => norm(x).split(' ').filter((w) => w.length > 1)
+  try {
+    const url = 'http://127.0.0.1:4533/rest/search3?' + q + '&query=' + encodeURIComponent(artist + ' ' + title) + '&songCount=10'
+    const j = await (await fetch(url)).json()
+    const songs = ((j['subsonic-response'] || {}).searchResult3 || {}).song || []
+    const want = toks(title)
+    if (!want.length) return false
+    return songs.some((s) => {
+      const st = norm(s.title)
+      const hits = want.filter((w) => st.includes(w)).length
+      return hits / want.length >= 0.8
+    })
+  } catch { return false }
+}
+
+
+export async function libraryTitles() {
+  const q = 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+  const set = new Set()
+  try {
+    const j = await (await fetch('http://127.0.0.1:4533/rest/getRandomSongs?size=2000&' + q)).json()
+    const songs = ((j['subsonic-response'] || {}).randomSongs || {}).song || []
+    for (const s of songs) {
+      if (!s.title) continue
+      set.add(String(s.title).toLowerCase().replace(/[^a-zа-я0-9]+/gi, ' ').trim())
+    }
+  } catch { /* пусто */ }
+  return set
+}
+
+export async function scanLibrary() {
+  const q = 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+  try {
+    await fetch('http://127.0.0.1:4533/rest/startScan?' + q)
+    return true
+  } catch {
+    return false
+  }
+}
+
+if (process.argv[1] && process.argv[1].endsWith('hub.mjs')) {
+  const [cmd, ...args] = process.argv.slice(2)
+  if (cmd === 'search') {
+    const res = await itunesSearch(args.join(' '))
+    res.forEach((t, i) => console.log((i + 1) + '. ' + t.artist + ' — ' + t.title))
+  } else if (cmd === 'get') {
+    const meta = await itunesSearch(args.join(' '))
+    if (!meta.length) throw new Error('не найдено')
+    const file = await downloadTrack(meta[0], (m) => console.log(m), (p) => process.stdout.write('\r' + p + '%'))
+    await scanLibrary()
+    console.log('\nв библиотеке: ' + file)
+  } else {
+    console.log('команды: search <запрос> | get <запрос>')
+  }
+}

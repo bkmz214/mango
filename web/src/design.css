@@ -1,0 +1,232 @@
+/* ===== системный дизайн-слой: сетка, ритм, типографика, компоненты ===== */
+:root {
+  --bg: #0a0b0d;
+  --bg-2: #0f1013;
+  --bg-3: #15161a;
+  --bg-4: #1b1c21;
+  --line: #23242a;
+  --line-soft: #1b1c22;
+  --txt: #f2f2f3;
+  --txt-2: #a9abb3;
+  --txt-3: #7e8089;
+  --accent: #ff7a4d;
+  --r-sm: 8px; --r-md: 12px; --r-lg: 16px; --r-xl: 22px;
+  --h-control: 34px;
+}
+
+/* --- каркас --- */
+.app { grid-template-columns: 240px 1fr; }
+.sidebar { padding: 20px 12px 16px; gap: 22px; }
+.brand { padding: 0 8px; gap: 10px; }
+.brand-name { font-size: 14px; letter-spacing: .16em; }
+.nav { gap: 2px; }
+.nav-item {
+  height: 38px; padding: 0 12px; border-radius: 10px; font-size: 13.5px; font-weight: 500;
+  color: var(--txt-2); gap: 12px;
+}
+.nav-item:hover { background: var(--bg-3); color: var(--txt); }
+.nav-item.active { background: var(--bg-3); color: #fff; font-weight: 600; }
+.side-label { padding: 0 12px; font-size: 10.5px; letter-spacing: .16em; color: var(--txt-3); }
+
+/* --- верхняя панель --- */
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  padding: 16px 32px; gap: 12px;
+  background: linear-gradient(180deg, rgba(10,11,13,.96), rgba(10,11,13,.86));
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--line-soft);
+}
+.search { max-width: 520px; height: 40px; padding: 0 14px; background: var(--bg-3); border: 1px solid var(--line); border-radius: var(--r-md); }
+.search:focus-within { border-color: #3a3b43; }
+.search input { font-size: 13.5px; }
+.topbar .btn-ghost { height: 40px; padding: 0 18px; }
+
+/* --- контент --- */
+.scroll { padding: 24px 32px 32px; }
+.scroll > * { max-width: 1520px; }
+.section-head { margin: 28px 0 14px; align-items: center; }
+.section-head:first-child { margin-top: 0; }
+.section-title { font-size: 15.5px; font-weight: 650; letter-spacing: -.01em; }
+.section-more { font-size: 11.5px; color: var(--txt-3); }
+
+/* --- hero --- */
+.hero { padding: 28px 30px; border-radius: var(--r-xl); margin-bottom: 8px; }
+.hero-kicker { font-size: 11px; letter-spacing: .16em; color: var(--txt-3); margin-bottom: 8px; }
+.hero-title { font-size: 38px; letter-spacing: -.02em; }
+.hero-sub { font-size: 13.5px; color: var(--txt-2); margin-top: 8px; max-width: 520px; line-height: 1.55; }
+.hero-modes { margin-top: 16px; }
+
+/* --- кнопки: три уровня --- */
+.btn-play { height: 38px; padding: 0 20px; font-size: 13px; border-radius: 999px; }
+.btn-ghost {
+  height: var(--h-control); padding: 0 14px; font-size: 12.5px;
+  border: 1px solid var(--line); border-radius: 999px; color: var(--txt-2);
+}
+.mode-chip { height: 30px; padding: 0 13px; font-size: 12px; }
+.mode-chip.on { background: var(--accent); color: #1b0c05; border-color: var(--accent); font-weight: 650; }
+
+/* --- карточки --- */
+.grid { grid-template-columns: repeat(auto-fill, 164px); gap: 14px; }
+.card { gap: 8px; }
+.card-art { border-radius: var(--r-md); border: 1px solid var(--line-soft); }
+.card-name { font-size: 13px; font-weight: 600; }
+.card-sub { font-size: 11.5px; color: var(--txt-3); }
+.cat-row-wrap { margin-bottom: 4px; }
+.cat-card { width: 148px; height: 88px; border-radius: var(--r-md); padding: 12px; }
+.cat-icon { width: 34px; height: 34px; border-radius: 10px; background: rgba(255,255,255,.07); }
+.cat-name { font-size: 12.5px; font-weight: 600; }
+
+/* --- таблицы --- */
+.tracks { width: 100%; border-collapse: separate; border-spacing: 0; }
+.track-row td { padding: 9px 10px; border-bottom: 1px solid var(--line-soft); }
+.track-row:last-child td { border-bottom: 0; }
+.track-row:hover td { background: var(--bg-3); }
+.track-row:hover td:first-child { border-radius: 10px 0 0 10px; }
+.track-row:hover td:last-child { border-radius: 0 10px 10px 0; }
+.track-num { font-size: 11.5px; color: var(--txt-3); }
+.cover { width: 36px; height: 36px; border-radius: 8px; }
+.track-title { font-size: 13px; }
+.track-artist { font-size: 11.5px; color: var(--txt-3); }
+.track-dur { font-size: 12px; color: var(--txt-3); }
+
+/* --- шапка плейлиста --- */
+.pl-hero { gap: 22px; margin: 4px 0 18px; align-items: center; }
+.pl-cover-single { width: 152px; height: 152px; border-radius: var(--r-lg); }
+.pl-title { font-size: 34px; }
+.pl-kicker { font-size: 10.5px; color: var(--txt-3); }
+.pl-meta { font-size: 12.5px; color: var(--txt-3); }
+.pl-search { max-width: 380px; height: 38px; background: var(--bg-3); border: 1px solid var(--line); border-radius: var(--r-md); }
+
+/* --- панели --- */
+.eq-panel, .lyrics-panel {
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--r-lg);
+  box-shadow: 0 24px 60px -30px #000;
+}
+.ctx-menu { background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--r-md); padding: 5px; }
+.ctx-menu button { height: 34px; border-radius: 8px; gap: 10px; }
+
+/* --- плеер --- */
+.player { padding: 12px 32px; height: 84px; }
+.now-title { font-size: 13px; }
+.now-artist { font-size: 11.5px; color: var(--txt-3); }
+.progress { width: 380px; }
+.times { font-size: 10.5px; color: var(--txt-3); }
+
+/* --- пустые состояния --- */
+.empty { padding: 36px 8px; max-width: 520px; }
+.empty-title { font-size: 16px; }
+.empty-text { font-size: 13px; color: var(--txt-2); }
+
+/* --- баннер --- */
+.banner { padding: 11px 14px; border-radius: var(--r-md); font-size: 12.5px; margin-bottom: 14px; }
+
+/* --- онбординг --- */
+.onboard-card { padding: 32px; border-radius: var(--r-xl); }
+.onboard-card h2 { font-size: 26px; }
+.onboard-sub { font-size: 13px; color: var(--txt-2); }
+.onboard-search input { height: 42px; border-radius: var(--r-md); }
+.net-row { padding: 8px; border-radius: 10px; }
+.net-row:hover { background: var(--bg-3); }
+
+/* --- импорт --- */
+.import-card { padding: 18px; border-radius: var(--r-lg); background: var(--bg-2); }
+.import-input { height: 40px; border-radius: var(--r-md); }
+.import-limit-box { height: 40px; }
+
+/* --- скроллы --- */
+* { scrollbar-width: thin; scrollbar-color: #2f3036 transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #2f3036; border-radius: 8px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: #3a3b42; background-clip: content-box; }
+/* цветовая подложка по текущему треку */
+.app::before {
+  content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+  background:
+    radial-gradient(900px 520px at 18% -6%, hsla(var(--wash), 72%, 55%, .12), transparent 62%),
+    radial-gradient(760px 420px at 92% 4%, hsla(calc(var(--wash) + 55), 70%, 58%, .09), transparent 58%);
+  transition: background .9s ease;
+}
+.app > * { position: relative; z-index: 1; }
+
+/* чип активной категории */
+.cat-active {
+  display: inline-flex; align-items: center; gap: 10px; margin: 4px 0 6px;
+  padding: 8px 10px 8px 14px; border-radius: 999px;
+  background: rgba(255,122,77,.14); border: 1px solid rgba(255,122,77,.35);
+  animation: fadeUp .18s ease both;
+}
+.cat-active-label { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--txt-3); }
+.cat-active-name { font-size: 13px; font-weight: 650; color: #fff; }
+.cat-active-close {
+  width: 22px; height: 22px; border-radius: 50%; background: rgba(255,122,77,.22);
+  color: #ffd9cb; font-size: 11px; display: grid; place-items: center; transition: background .15s;
+}
+.cat-active-close:hover { background: var(--accent); color: #1b0c05; }
+
+/* мини-эквалайзер у играющего трека */
+.eq-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; }
+.eq-bars i { width: 2.5px; background: var(--accent); border-radius: 2px; animation: barPulse .9s ease-in-out infinite; }
+.eq-bars i:nth-child(1) { height: 6px; animation-delay: 0s }
+.eq-bars i:nth-child(2) { height: 11px; animation-delay: .18s }
+.eq-bars i:nth-child(3) { height: 8px; animation-delay: .36s }
+@keyframes barPulse { 0%,100% { transform: scaleY(.4) } 50% { transform: scaleY(1) } }
+
+/* ===== крупнее: читаемость и размеры (перекрывает предыдущие слои) ===== */
+:root { --h-control: 38px; }
+.nav-item { height: 42px; font-size: 14.5px; }
+.brand-name { font-size: 16px; }
+.search { max-width: 660px; height: 46px; padding: 0 16px; border-radius: 14px; }
+.search input { font-size: 15px; }
+.topbar .btn-ghost { height: 46px; padding: 0 20px; font-size: 13.5px; }
+.scroll { padding: 26px 34px 36px; }
+.section-title { font-size: 18px; }
+.section-more { font-size: 12.5px; }
+.hero { padding: 30px 32px; }
+.hero-title { font-size: 46px; }
+.hero-sub { font-size: 15px; max-width: 580px; }
+.btn-play { height: 44px; padding: 0 24px; font-size: 14px; }
+.btn-ghost { height: 38px; padding: 0 16px; font-size: 13px; }
+.mode-chip { height: 34px; padding: 0 15px; font-size: 13px; }
+.grid { grid-template-columns: repeat(auto-fill, minmax(186px, 1fr)); gap: 18px; }
+.card-name { font-size: 14.5px; }
+.card-sub { font-size: 12.5px; }
+.track-row td { padding: 11px 12px; }
+.track-num { font-size: 12.5px; }
+.cover { width: 44px; height: 44px; border-radius: 10px; }
+.track-title { font-size: 14.5px; }
+.track-artist { font-size: 12.5px; }
+.track-dur { font-size: 13px; }
+.artist-chip { padding: 8px 14px; font-size: 13.5px; }
+.net-row { padding: 11px 8px; gap: 14px; }
+.net-row .cover { width: 56px; height: 56px; border-radius: 12px; }
+.net-row .track-title { font-size: 15px; }
+.no-preview { font-size: 11.5px; }
+.match-badge { font-size: 11px; padding: 3px 7px; border-radius: 999px; background: rgba(255,122,77,.14); color: #ffb59b; white-space: nowrap; }
+.player { height: auto; min-height: 92px; padding: 10px 34px 12px; }
+.card-art.mini { width: 52px; height: 52px; border-radius: 11px; }
+.now-title { font-size: 15px; }
+.now-artist { font-size: 12.5px; }
+.progress { width: 440px; }
+.times { font-size: 11.5px; }
+.ctl { width: 38px; height: 38px; }
+.ctl svg { width: 20px; height: 20px; }
+.ctl.play { width: 54px; height: 54px; }
+.ctl.play svg { width: 24px; height: 24px; }
+.q-count { font-size: 12.5px; }
+.volume input[type=range] { width: 108px; }
+.eq-panel, .lyrics-panel { bottom: 108px; }
+.pl-cover-single { width: 190px; height: 190px; border-radius: 18px; }
+.pl-title { font-size: 42px; }
+.pl-meta { font-size: 13.5px; }
+.pl-search { height: 42px; max-width: 440px; }
+.suggest-row { padding: 10px 12px; }
+.suggest-title { font-size: 14px; }
+.suggest-artist { font-size: 12.5px; }
+.cover.mini { width: 38px; height: 38px; }
+.add-btn { width: 30px; height: 30px; font-size: 17px; }
+.star-btn svg { width: 18px; height: 18px; }
+.cat-card { width: 166px; height: 102px; padding: 14px; }
+.cat-name { font-size: 14px; }
+.cat-icon { width: 42px; height: 42px; }
+.ctx-menu button { padding: 11px 13px; font-size: 14px; }
+.import-card { padding: 20px; }

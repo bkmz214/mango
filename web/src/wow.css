@@ -1,0 +1,80 @@
+/* ==== визуальный слой: глубина, стекло, блики ==== */
+:root {
+  --bg: #08090b;
+  --bg-2: #0d0e11;
+  --bg-3: #141519;
+  --line: #22232a;
+  --accent: #ff7a4d;
+  --accent-soft: rgba(255,122,77,.16);
+}
+
+body {
+  background:
+    radial-gradient(1200px 600px at 15% -10%, rgba(255,110,64,.10), transparent 60%),
+    radial-gradient(900px 500px at 95% 0%, rgba(120,90,255,.08), transparent 55%),
+    linear-gradient(180deg, #08090b 0%, #0a0b0e 100%);
+}
+
+.sidebar {
+  background: linear-gradient(180deg, rgba(18,19,23,.92), rgba(10,11,14,.92));
+  backdrop-filter: blur(14px);
+  border-right: 1px solid #1d1e24;
+}
+
+.nav-item { position: relative; }
+.nav-item.active {
+  background: linear-gradient(90deg, rgba(255,122,77,.16), rgba(255,122,77,.03));
+  color: #fff;
+}
+.nav-item.active::before {
+  content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px;
+  border-radius: 3px; background: linear-gradient(180deg, #ff8a5c, #ff5c39);
+  box-shadow: 0 0 14px rgba(255,110,64,.6);
+}
+
+.hero {
+  position: relative; overflow: hidden; border-radius: 24px;
+  border: 1px solid rgba(255,255,255,.07);
+  background: linear-gradient(120deg, rgba(58,31,22,.9), rgba(18,19,23,.95) 60%);
+  box-shadow: 0 30px 80px -40px rgba(255,110,64,.45), inset 0 1px 0 rgba(255,255,255,.05);
+}
+.hero-bg {
+  position: absolute; inset: -40%; background-size: cover; background-position: center;
+  filter: blur(46px) saturate(160%) brightness(.55); opacity: .75; transform: scale(1.15);
+}
+.hero-content { position: relative; z-index: 2; }
+.hero-title {
+  font-size: 46px; background: linear-gradient(92deg, #fff 20%, #ffc9b3 60%, #ff8a5c 100%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.btn-play {
+  background: linear-gradient(135deg, #ff8a5c, #ff5c39); color: #1a0a05;
+  box-shadow: 0 10px 28px -10px rgba(255,110,64,.75);
+  transition: transform .14s ease, box-shadow .14s ease, filter .14s ease;
+}
+.btn-play:hover { transform: translateY(-1px); filter: brightness(1.06); box-shadow: 0 14px 34px -10px rgba(255,110,64,.85); }
+.btn-ghost { border-color: #2e2f36; }
+.btn-ghost:hover { background: rgba(255,255,255,.06); border-color: #3a3b43; }
+
+.cat-card, .card-art, .mood {
+  box-shadow: 0 16px 34px -22px rgba(0,0,0,.9), inset 0 1px 0 rgba(255,255,255,.06);
+}
+.cat-card:hover { transform: translateY(-3px) scale(1.015); filter: brightness(1.1); }
+.card:hover .card-art { transform: translateY(-3px); box-shadow: 0 22px 44px -24px rgba(0,0,0,.95); }
+
+.track-row:hover { background: linear-gradient(90deg, rgba(255,122,77,.10), rgba(255,122,77,.02)); }
+.track-row:hover .track-title { color: #fff; }
+
+.player {
+  background: linear-gradient(180deg, rgba(20,21,26,.92), rgba(10,11,14,.96));
+  backdrop-filter: blur(18px);
+  border-top: 1px solid rgba(255,255,255,.06);
+  box-shadow: 0 -24px 60px -40px rgba(0,0,0,.9);
+}
+.bar { background: #24252c; }
+.bar > i { background: linear-gradient(90deg, #ff8a5c, #ff5c39); box-shadow: 0 0 12px rgba(255,110,64,.55); }
+.cover, .card-art.mini { box-shadow: 0 8px 22px -12px rgba(0,0,0,.9), inset 0 0 0 1px rgba(255,255,255,.06); }
+
+.section-title { letter-spacing: -.012em; }
+.scroll { scroll-behavior: smooth; }
+.banner { background: linear-gradient(90deg, rgba(255,122,77,.10), rgba(20,21,26,.9)); border-color: rgba(255,122,77,.22); }

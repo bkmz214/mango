@@ -1,0 +1,12 @@
+MusicFolder = "D:/Music/library"
+DataFolder = "C:/Users/bkmz214/AppData/Local/MangoMusic/data"
+CacheFolder = "C:/Users/bkmz214/AppData/Local/MangoMusic/data/cache"
+Address = "0.0.0.0"
+Port = 4533
+AutoImportPlaylists = true
+
+[Dev]
+AutoCreateAdminPassword = "REDACTED_PWD"
+
+[Scanner]
+Schedule = "0 * * * *"

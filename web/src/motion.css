@@ -1,0 +1,55 @@
+/* ==== движение и отклик ==== */
+@keyframes fadeUp { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: none } }
+@keyframes heroShift { 0% { transform: translate3d(0,0,0) scale(1.1) } 50% { transform: translate3d(2%, -1%, 0) scale(1.16) } 100% { transform: translate3d(0,0,0) scale(1.1) } }
+@keyframes pop { 0% { transform: scale(1) } 45% { transform: scale(1.35) } 100% { transform: scale(1) } }
+@keyframes glowPulse { 0%,100% { box-shadow: 0 0 0 rgba(255,122,77,0) } 50% { box-shadow: 0 0 18px rgba(255,122,77,.45) } }
+
+.hero-bg { animation: heroShift 26s ease-in-out infinite; }
+
+.nav-item .nav-ico { transition: color .18s ease, transform .18s ease; }
+.nav-item:hover .nav-ico { transform: translateX(2px) scale(1.06); }
+.nav-item.active .nav-ico { color: var(--accent); filter: drop-shadow(0 0 8px rgba(255,122,77,.45)); }
+
+.ctl { transition: transform .14s ease, color .14s ease, background .14s ease; }
+.ctl:hover { transform: translateY(-1px) scale(1.08); }
+.ctl:active { transform: scale(.92); }
+.ctl.play:hover { box-shadow: 0 8px 26px -8px rgba(255,255,255,.35); }
+
+.star-btn { transition: transform .16s ease, color .16s ease; }
+.star-btn:hover { transform: scale(1.18) rotate(-4deg); }
+.star-btn:active { transform: scale(.9); }
+.star-btn.pop svg { animation: pop .32s ease; }
+
+.add-btn { transition: transform .14s ease, background .14s ease, color .14s ease; }
+.add-btn:hover { transform: scale(1.1) rotate(90deg); background: var(--accent); color: #1a0d07; }
+
+.track-row { animation: fadeUp .22s ease both; }
+.track-row:nth-child(2) { animation-delay: .02s }
+.track-row:nth-child(3) { animation-delay: .04s }
+.track-row:nth-child(4) { animation-delay: .06s }
+.track-row:nth-child(5) { animation-delay: .08s }
+.track-row:nth-child(n+6) { animation-delay: .1s }
+
+.cat-card { transition: transform .18s cubic-bezier(.2,.8,.2,1), filter .18s ease, box-shadow .18s ease; }
+.cat-card:hover { box-shadow: 0 20px 40px -22px rgba(0,0,0,.95), 0 0 0 1px rgba(255,255,255,.08) inset; }
+.cat-icon { transition: transform .2s ease, background .2s ease; }
+.cat-card:hover .cat-icon { transform: translateY(-2px) scale(1.08); background: rgba(255,255,255,.14); }
+
+.card { transition: transform .18s ease; }
+.card:hover { transform: translateY(-2px); }
+.card-name { transition: color .16s ease; }
+.card:hover .card-name { color: #fff; }
+
+.mode-chip, .btn-ghost, .btn-play { transition: transform .13s ease, background .15s ease, color .15s ease, box-shadow .15s ease, border-color .15s ease; }
+.mode-chip:hover { border-color: rgba(255,122,77,.5); color: #fff; }
+
+.ctx-menu { animation: ctxPop .13s ease-out; }
+.ctx-menu button { transition: background .12s ease, transform .1s ease, color .12s ease; }
+.ctx-menu button:hover { transform: translateX(2px); }
+
+.pl-cover-single:hover { filter: brightness(1.1); box-shadow: 0 0 0 2px rgba(255,122,77,.35); }
+@keyframes ctxPop { from { opacity: 0; transform: translateY(-4px) scale(.985) } to { opacity: 1; transform: none } }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+}

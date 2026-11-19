@@ -1,0 +1,593 @@
+// Обёртка над Subsonic API Navidrome.
+// Внутри Tauri запросы идут через Rust-команду nd_get (обходит CORS).
+
+/** Картинки тянем через хаб: он кэширует и отдаёт их с localhost, без медленных внешних запросов. */
+export const HUB_BASE = 'http://127.0.0.1:4540'
+export function hubImg(u?: string): string {
+  return u ? HUB_BASE + '/img?u=' + encodeURIComponent(u) : ''
+}
+
+const BASE = 'http://127.0.0.1:4533/rest'
+const CREDS = { u: 'admin', p: 'REDACTED_PWD' }
+const CLIENT = 'MangoMusic'
+const VERSION = '1.16.1'
+
+const tauri = (window as any).__TAURI__
+
+function qs(extra: Record<string, string | number | string[] | undefined>): string {
+  const p = new URLSearchParams({
+    u: CREDS.u,
+    p: CREDS.p,
+    v: VERSION,
+    c: CLIENT,
+    f: 'json',
+  })
+  for (const [k, v] of Object.entries(extra)) {
+    if (Array.isArray(v)) { for (const x of v) if (x !== '') p.append(k, String(x)); continue }
+    if (v !== undefined && v !== '') p.set(k, String(v))
+  }
+  return p.toString()
+}
+
+export async function nd(endpoint: string, extra: Record<string, string | number | string[] | undefined> = {}) {
+  const url = `${BASE}/${endpoint}?${qs(extra)}`
+  let raw: string
+  if (tauri?.core?.invoke) {
+    raw = await tauri.core.invoke('nd_get', { url })
+  } else {
+    const r = await fetch('/nd/' + endpoint + '?' + qs(extra))
+    raw = await r.text()
+  }
+  let json: any
+  try { json = JSON.parse(raw) } catch { return {} }
+  return json['subsonic-response'] ?? json
+}
+
+export function streamUrl(id: string) {
+  return `${BASE}/stream?${qs({ id })}`
+}
+
+export function coverUrl(id?: string) {
+  if (!id) return ''
+  return `${BASE}/getCoverArt?${qs({ id, size: 300 })}`
+}
+
+export type Album = {
+  id: string
+  name: string
+  artist?: string
+  coverArt?: string
+  songCount?: number
+  year?: number
+}
+
+export type Song = {
+  id: string
+  title: string
+  artist?: string
+  album?: string
+  duration?: number
+  coverArt?: string
+  playCount?: number
+}
+
+export type Playlist = {
+  id: string
+  name: string
+  songCount?: number
+}
+
+export async function ping(retries = 6): Promise<boolean> {
+  for (let i = 0; i < retries; i++) {
+    try {
+      const r = await nd('ping')
+      if (r?.status === 'ok') return true
+    } catch {
+      /* сервер ещё поднимается */
+    }
+    await new Promise((res) => setTimeout(res, 1000))
+  }
+  return false
+}
+
+export async function albumList(type = 'alphabeticalByName', size = 60): Promise<Album[]> {
+  const r = await nd('getAlbumList2', { type, size })
+  return r?.albumList2?.album ?? []
+}
+
+export async function albumTracks(id: string): Promise<Song[]> {
+  const r = await nd('getAlbum', { id })
+  return r?.album?.song ?? []
+}
+
+export async function searchSongs(q: string): Promise<Song[]> {
+  const r = await nd('search3', { query: q, songCount: 120 })
+  return r?.searchResult3?.song ?? []
+}
+
+// --- похожесть названий: чтобы поиск находил много «почти того же» ---
+const STOP_WORDS = new Set(['feat', 'ft', 'featuring', 'remix', 'remaster', 'version', 'edit', 'radio', 'extended', 'mix', 'official', 'audio', 'lyrics', 'the', 'and'])
+
+export function normWords(s: string) {
+  return String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/gi, ' ').trim()
+}
+
+function bigrams(s: string) {
+  const t = ' ' + normWords(s) + ' '
+  const set = new Set<string>()
+  for (let i = 0; i < t.length - 1; i++) set.add(t.slice(i, i + 2))
+  return set
+}
+
+export function simTitle(want: string, cand: string) {
+  const w = normWords(want)
+  const c = normWords(cand)
+  if (!w || !c) return 0
+  if (w === c) return 1
+  const A = bigrams(want)
+  const B = bigrams(cand)
+  let s = 0
+  if (A.size && B.size) {
+    let n = 0
+    for (const x of A) if (B.has(x)) n++
+    s = ((2 * n) / (A.size + B.size)) * 0.8
+  }
+  if (c.startsWith(w + ' ')) s = Math.max(s, 0.9)
+  else if (c.includes(w)) s = Math.max(s, 0.78)
+  const wt = w.split(' ').filter((x) => x.length > 1 && !STOP_WORDS.has(x))
+  if (wt.length) {
+    const ct = c.split(' ')
+    let hit = 0
+    for (const t of wt) if (ct.some((x) => x === t || (t.length > 3 && x.startsWith(t)) || (x.length > 3 && t.startsWith(x)))) hit++
+    s = Math.max(s, (hit / wt.length) * 0.85)
+  }
+  return s
+}
+
+export function rankByTitle<T extends { title?: string; artist?: string; playCount?: number }>(list: T[], q: string): T[] {
+  return list
+    .map((it) => ({ it, sc: simTitle(q, it.title || '') * 2 + simTitle(q, it.artist || '') * 0.5 + Math.min(0.15, (it.playCount || 0) / 200) }))
+    .sort((a, b) => b.sc - a.sc)
+    .map((x) => x.it)
+}
+
+/** Ищет по библиотеке несколькими вариантами запроса и сортирует по похожести названия. */
+export async function searchSongsDeep(q: string): Promise<Song[]> {
+  const words = q.split(/\s+/).filter(Boolean)
+  const variants = new Set<string>([q])
+  if (words.length >= 2) {
+    variants.add(words.slice(0, -1).join(' '))
+    variants.add(words.slice(1).join(' '))
+  }
+  if (words.length >= 3) variants.add(words.slice(0, 2).join(' '))
+  const list: Song[] = []
+  await Promise.all([...variants].slice(0, 3).map(async (v) => {
+    try {
+      const r = await nd('search3', { query: v, songCount: 160 })
+      list.push(...(r?.searchResult3?.song ?? []))
+    } catch { /* вариант не сработал */ }
+  }))
+  const seen = new Map<string, Song>()
+  for (const s of list) if (s && s.id && !seen.has(s.id)) seen.set(s.id, s)
+  return rankByTitle([...seen.values()], q).slice(0, 150)
+}
+
+export async function playlists(): Promise<Playlist[]> {
+  const r = await nd('getPlaylists')
+  return r?.playlists?.playlist ?? []
+}
+
+export async function playlistSongs(id: string): Promise<Song[]> {
+  const r = await nd('getPlaylist', { id })
+  return r?.playlist?.entry ?? []
+}
+
+export async function createPlaylist(name: string, songIds: string[] = []) {
+  return nd('createPlaylist', { name, songId: songIds.length ? songIds : undefined })
+}
+export async function allSongs(size = 200): Promise<Song[]> {
+  const r = await nd('getRandomSongs', { size })
+  return r?.randomSongs?.song ?? []
+}
+
+/** Вся библиотека по альбомам: search3 в Navidrome бывает пуст, а getAlbumList2 работает всегда. */
+export async function getAllSongs(): Promise<Song[]> {
+  const albums: Album[] = []
+  for (let offset = 0; offset < 4000; offset += 500) {
+    const r = await nd('getAlbumList2', { type: 'alphabeticalByName', size: 500, offset })
+    const part: Album[] = r?.albumList2?.album ?? []
+    albums.push(...part)
+    if (part.length < 500) break
+  }
+  const songs: Song[] = []
+  for (let i = 0; i < albums.length; i += 8) {
+    const batch = albums.slice(i, i + 8)
+    const res = await Promise.all(batch.map((a) => albumTracks(a.id).catch(() => [] as Song[])))
+    for (const part of res) songs.push(...part)
+  }
+  return songs
+}
+export async function addToPlaylist(playlistId: string, songId: string) {
+  return nd('updatePlaylist', { playlistId, songIdToAdd: songId })
+}
+
+export type HubMedia = {
+  source?: string
+  preview?: string
+  url?: string
+  match?: number
+  id: string
+  title: string
+  artist: string
+  album?: string
+  cover?: string
+  duration?: number
+  songId?: string
+  explicit?: number
+}
+
+async function hubCall(path: string, body?: string): Promise<string> {
+  const tauri = (window as any).__TAURI__
+  let lastErr = 'hub недоступен'
+  for (let i = 0; i < 3; i++) {
+    try {
+      if (tauri?.core?.invoke) {
+        return body
+          ? await tauri.core.invoke('hub_post', { url: 'http://127.0.0.1:4540' + path, body })
+          : await tauri.core.invoke('hub_get', { url: 'http://127.0.0.1:4540' + path })
+      }
+      const r = await fetch('http://127.0.0.1:4540' + path, body ? { method: 'POST', body } : undefined)
+      return await r.text()
+    } catch (e) {
+      lastErr = String(e)
+      await new Promise((res) => setTimeout(res, 600))
+    }
+  }
+  throw new Error(lastErr)
+}
+
+/** Убрать трек из плейлиста по индексу. */
+export async function removeFromPlaylist(playlistId: string, index: number) {
+  await nd('updatePlaylist', { playlistId, songIndexToRemove: index })
+}
+
+/** Удалить файл трека с диска и пересканировать библиотеку. */
+export async function deleteLocalFile(songId: string): Promise<boolean> {
+  try {
+    const r: any = await nd('getSong', { id: songId })
+    const p = (r && r.song && r.song.path) || ''
+    if (!p) return false
+    const j = JSON.parse(await hubCall('/delete-file?path=' + encodeURIComponent(p), '{}'))
+    if (!j.ok) return false
+    try { await nd('startScan') } catch { /* ignore */ }
+    return true
+  } catch { return false }
+}
+
+export type HistoryItem = { artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string; at?: number }
+
+/** История прослушиваний из хаба (последние N). */
+export async function hubHistory(limit = 12): Promise<HistoryItem[]> {
+  try { return (JSON.parse(await hubCall('/history?limit=' + limit)).results ?? []) } catch { return [] }
+}
+
+/** Записать трек в историю. */
+export function hubHistoryAdd(item: HistoryItem): Promise<string> {
+  return hubCall('/history', JSON.stringify(item)).catch(() => '')
+}
+
+/** Последние поисковые запросы. */
+export async function hubSearches(): Promise<string[]> {
+  try { return (JSON.parse(await hubCall('/searches')).results ?? []).map(String) } catch { return [] }
+}
+
+/** Запомнить поисковый запрос. */
+export function hubSearchAdd(q: string): Promise<string> {
+  return hubCall('/searches', JSON.stringify({ q })).catch(() => '')
+}
+
+/** Дизлайк: трек больше не попадает в волну и станции. */
+export async function hubDislike(item: { artist?: string; title: string }): Promise<void> {
+  try { await hubCall('/dislikes', JSON.stringify(item)) } catch { /* ignore */ }
+}
+
+/** Снять дизлайк: трек снова может попасть в волну и станции. */
+export async function hubUndislike(item: { artist?: string; title: string }): Promise<void> {
+  try { await fetch(HUB_BASE + '/dislikes', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item) }) } catch { /* ignore */ }
+}
+
+
+/** Список дизлайкнутых. */
+export async function hubDislikes(): Promise<{ artist?: string; title: string }[]> {
+  try { return (JSON.parse(await hubCall('/dislikes')).results ?? []) } catch { return [] }
+}
+
+export type WeeklyItem = { artist: string; title: string; score: number }
+export type TasteInfo = { plays: number; artists: { name: string; count: number }[]; tracks: { artist: string; title: string }[] }
+
+/** Микс недели: локальные треки по вкусовому профилю. */
+export async function hubWeekly(limit = 18): Promise<WeeklyItem[]> {
+  try { return (JSON.parse(await hubCall('/weekly?limit=' + limit)).results ?? []) } catch { return [] }
+}
+
+/** Статистика вкуса по истории прослушиваний. */
+export async function hubTaste(): Promise<TasteInfo | null> {
+  try { return JSON.parse(await hubCall('/taste')) } catch { return null }
+}
+
+/** Событие прослушивания для вкусового профиля хаба. */
+export type ListenType = 'start' | 'finish' | 'skip' | 'like' | 'dislike'
+export type ListenEvent = {
+  type: ListenType
+  key?: string
+  songId?: string
+  ymId?: string
+  artist?: string
+  title?: string
+  pos?: number
+  dur?: number
+  src?: string
+}
+
+/**
+ * POST /listen — одно событие, одна попытка сети, ошибки глотаем.
+ * Старый хаб без /listen не должен ни падать, ни спамить.
+ */
+export function hubListen(e: ListenEvent): void {
+  const body = JSON.stringify({
+    type: e.type,
+    key: e.key || undefined,
+    songId: e.songId || undefined,
+    ymId: e.ymId || undefined,
+    artist: e.artist || undefined,
+    title: e.title || undefined,
+    pos: e.pos === undefined ? undefined : Math.max(0, Math.round(e.pos)),
+    dur: e.dur === undefined ? undefined : Math.max(0, Math.round(e.dur)),
+    src: e.src || 'web',
+  })
+  try {
+    const t = (window as any).__TAURI__
+    const p = t?.core?.invoke
+      ? t.core.invoke('hub_post', { url: HUB_BASE + '/listen', body })
+      : fetch(HUB_BASE + '/listen', { method: 'POST', body })
+    Promise.resolve(p).catch(() => {})
+  } catch {
+    /* хаб старее контракта — молчим */
+  }
+}
+
+export type MixItem = { artist: string; title: string; songId?: string; file?: string; score: number; reason: string }
+export type MixResult = { ready: boolean; evidence: number; results: MixItem[] }
+
+/** GET /mix — микс дня по вкусовому профилю. Пусто/404 — тихая деградация. */
+export async function hubMix(limit = 20): Promise<MixResult> {
+  try {
+    const j = JSON.parse(await hubCall('/mix?limit=' + limit))
+    return {
+      ready: !!j?.ready,
+      evidence: Number(j?.evidence || 0),
+      results: Array.isArray(j?.results) ? j.results.filter((x: any) => x && x.title) : [],
+    }
+  } catch {
+    return { ready: false, evidence: 0, results: [] }
+  }
+}
+
+export async function hubHealth(): Promise<boolean> {
+  try {
+    const t = await hubCall('/health')
+    return t.includes('"ok"')
+  } catch {
+    return false
+  }
+}
+
+export async function hubSearch(q: string): Promise<HubMedia[]> {
+  try {
+    const raw = await hubCall('/search?q=' + encodeURIComponent(q))
+    const j = JSON.parse(raw)
+    return j.results ?? []
+  } catch {
+    return []
+  }
+}
+
+/** Быстрые подсказки для выпадашки: один вариант запроса, мало источников. */
+export async function hubSuggest(q: string): Promise<HubMedia[]> {
+  try {
+    const raw = await hubCall('/suggest?q=' + encodeURIComponent(q))
+    return JSON.parse(raw).results ?? []
+  } catch {
+    return []
+  }
+}
+
+export async function hubSearchYT(q: string): Promise<HubMedia[]> {
+  try {
+    const raw = await hubCall('/search-yt?q=' + encodeURIComponent(q))
+    return JSON.parse(raw).results ?? []
+  } catch {
+    return []
+  }
+}
+
+export async function hubDownload(meta: HubMedia | string): Promise<string> {
+  const payload = typeof meta === 'string' ? { id: meta } : { id: meta.id, url: (meta as any).url, title: meta.title, artist: meta.artist, album: meta.album, cover: meta.cover, duration: meta.duration }
+  const raw = await hubCall('/download', JSON.stringify(payload))
+  const j = JSON.parse(raw)
+  if (!j.jobId) throw new Error(j.error || 'не удалось запустить загрузку')
+  return j.jobId
+}
+
+export async function hubJobs(): Promise<{ id: string; status: string; log: string; title: string; progress?: number }[]> {
+  try {
+    const raw = await hubCall('/jobs')
+    return JSON.parse(raw).jobs ?? []
+  } catch {
+    return []
+  }
+}
+
+
+
+
+
+
+export type Artist = { id: string; name: string; albumCount?: number }
+
+export async function searchArtists(q: string): Promise<Artist[]> {
+  const r = await nd('search3', { query: q, artistCount: 12, songCount: 0, albumCount: 0 })
+  return r?.searchResult3?.artist ?? []
+}
+
+export async function artistSongs(name: string): Promise<Song[]> {
+  const r = await nd('search3', { query: name, songCount: 60 })
+  const songs = r?.searchResult3?.song ?? []
+  return songs.filter((s: Song) => (s.artist || '').toLowerCase().includes(name.toLowerCase()))
+}
+
+export type Lyrics = { plain?: string; synced?: string }
+
+export async function getLyrics(artist: string, title: string, duration?: number): Promise<Lyrics | null> {
+  const params = new URLSearchParams({ artist_name: artist, track_name: title })
+  if (duration) params.set('duration', String(Math.round(duration)))
+  const url = 'https://lrclib.net/api/get?' + params.toString()
+  try {
+    const tauri = (window as any).__TAURI__
+    const raw = tauri?.core?.invoke
+      ? await tauri.core.invoke('nd_get', { url })
+      : await (await fetch(url)).text()
+    const j = JSON.parse(raw)
+    if (!j || j.error) return null
+    return { plain: j.plainLyrics || '', synced: j.syncedLyrics || '' }
+  } catch {
+    return null
+  }
+}
+
+export type FeatureMap = Record<string, { v: number[]; artist: string; title: string }>
+
+export async function getFeatures(): Promise<FeatureMap> {
+  const tauri = (window as any).__TAURI__
+  try {
+    const raw = tauri?.core?.invoke
+      ? await tauri.core.invoke('hub_get', { url: 'http://127.0.0.1:4540/features' })
+      : await (await fetch('http://127.0.0.1:4540/features')).text()
+    return JSON.parse(raw) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+export async function reindex(): Promise<void> {
+  const tauri = (window as any).__TAURI__
+  try {
+    if (tauri?.core?.invoke) {
+      await tauri.core.invoke('hub_post', { url: 'http://127.0.0.1:4540/index', body: '{}' })
+    } else {
+      await fetch('http://127.0.0.1:4540/index', { method: 'POST' })
+    }
+  } catch {
+    /* индексация не критична */
+  }
+}
+
+export function featureKey(artist?: string, title?: string): string {
+  return ((artist || 'Unknown') + '|' + (title || '')).toLowerCase()
+}
+
+export async function getStarred(): Promise<Song[]> {
+  const r = await nd('getStarred2')
+  return r?.starred2?.song ?? []
+}
+
+export async function setStar(id: string, star: boolean) {
+  return nd(star ? 'star' : 'unstar', { id })
+}
+
+export type Station = { id: string; name: string; kind: string; image: string; color?: string }
+
+export async function hubWave(limit = 20): Promise<HubMedia[]> {
+  try { return (JSON.parse(await hubCall('/wave?limit=' + limit)).results ?? []) } catch { return [] }
+}
+
+export type LocalSimilar = { artist: string; title: string; file: string; score: number }
+
+/** Похожие по звуку треки из локальной библиотеки (вектор из tools/embed.mjs). */
+export async function hubLocalSimilar(artist: string, title: string, limit = 12): Promise<LocalSimilar[]> {
+  try {
+    const q = '/local/similar?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title) + '&limit=' + limit
+    return (JSON.parse(await hubCall(q)).results ?? []) as LocalSimilar[]
+  } catch { return [] }
+}
+
+/** Поток трека с YouTube через хаб (кэш на диске, Range) — не зависит от подписки Яндекса. */
+export function hubAudioUrl(artist: string, title: string, quality: 'high' | 'eco' = 'high'): string {
+  return HUB_BASE + '/yt-audio?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title) + '&q=' + quality
+}
+
+/** Прямой аудио-URL с YouTube (yt-dlp на стороне хаба) — чтобы не зависеть от подписки Яндекса. */
+export async function hubYtUrl(artist: string, title: string): Promise<string> {
+  try {
+    const j = JSON.parse(await hubCall('/yt-url?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title)))
+    return j.url || ''
+  } catch { return '' }
+}
+
+export async function hubStations(): Promise<Station[]> {
+  try { return (JSON.parse(await hubCall('/stations')).results ?? []) } catch { return [] }
+}
+
+export async function hubStation(id: string, limit = 25): Promise<HubMedia[]> {
+  try { return (JSON.parse(await hubCall('/station?id=' + encodeURIComponent(id) + '&limit=' + limit)).results ?? []) } catch { return [] }
+}
+
+export async function hubSimilar(id: string, limit = 20): Promise<HubMedia[]> {
+  try { return (JSON.parse(await hubCall('/similar?id=' + encodeURIComponent(id) + '&limit=' + limit)).results ?? []) } catch { return [] }
+}
+
+export async function hubStreamUrl(id: string): Promise<string> {
+  const j = JSON.parse(await hubCall('/stream-url?id=' + encodeURIComponent(id)))
+  if (!j.url) throw new Error(j.error || 'нет ссылки на поток')
+  return j.url
+}
+
+export async function hubOpen(url: string) {
+  try { await hubCall('/open?url=' + encodeURIComponent(url)) } catch { /* ignore */ }
+}
+
+export async function hubFeedback(trackId: string, type: 'like' | 'dislike' | 'trackFinished' | 'skip') {
+  try { await hubCall('/wave/feedback', JSON.stringify({ trackId, type })) } catch { /* не критично */ }
+}
+
+export async function saveAudioFilePlaceholder() { /* reserved */ }
+
+export async function saveAudioFile(name: string, dataUrl: string): Promise<string> {
+  const tauri = (window as any).__TAURI__
+  if (!tauri?.core?.invoke) throw new Error('доступно только в приложении')
+  return tauri.core.invoke('save_audio', { name, data: dataUrl })
+}
+
+export async function ymLogin(): Promise<{ code?: string; url?: string; already?: boolean; error?: string }> {
+  try { return JSON.parse(await hubCall('/ym-login', '{}')) } catch (e) { return { error: String(e) } }
+}
+
+export async function ymStatus(): Promise<{ authed: boolean; code?: string; url?: string }> {
+  try { return JSON.parse(await hubCall('/ym-status')) } catch { return { authed: false } }
+}
+
+export async function ymImport(url: string, limit = 0): Promise<{ jobId?: string; title?: string; count?: number; error?: string }> {
+  try { return JSON.parse(await hubCall('/ym-import', JSON.stringify({ url, limit }))) } catch (e) { return { error: String(e) } }
+}
+
+export async function ymStop(): Promise<void> {
+  try { await hubCall('/ym-stop', '{}') } catch { /* ignore */ }
+}
+
+export async function deletePlaylist(id: string) {
+  return nd('deletePlaylist', { id })
+}
+
+export async function renamePlaylist(id: string, name: string) {
+  return nd('updatePlaylist', { playlistId: id, name })
+}

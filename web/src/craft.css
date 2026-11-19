@@ -1,0 +1,80 @@
+/* ==== craft pass: спокойный хром, один яркий момент ==== */
+:root {
+  --bg: #0a0b0d;
+  --bg-2: #101114;
+  --bg-3: #16171b;
+  --line: #23242a;
+  --txt: #f4f4f5;
+  --txt-2: #b7b8c0;
+  --txt-3: #83858d;
+  --accent: #ff7a4d;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 18px;
+  --r-xl: 24px;
+  --s-1: 6px;
+  --s-2: 10px;
+  --s-3: 14px;
+  --s-4: 20px;
+  --s-5: 28px;
+  --s-6: 40px;
+}
+
+body {
+  background: radial-gradient(1100px 520px at 12% -8%, rgba(255,122,77,.06), transparent 62%), #0a0b0d;
+  color: var(--txt);
+}
+
+/* текст: контраст и ритм */
+.section-title { font-size: 16px; font-weight: 650; }
+.section-more { font-size: 12px; color: var(--txt-3); }
+.muted, .track-artist, .card-sub { color: var(--txt-2); }
+.banner { color: var(--txt); }
+
+/* радиусы в одну систему */
+.nav-item, .search, .btn-ghost, .mode-chip, .suggest, .ctx-menu, .import-input, .import-limit-box { border-radius: var(--r-md); }
+.hero { border-radius: var(--r-xl); }
+.cat-card, .card-art, .pl-cover-single, .eq-panel, .lyrics-panel, .onboard-card, .import-card { border-radius: var(--r-lg); }
+
+/* тихий хром: убираем свечение и градиентный текст */
+.btn-play {
+  background: var(--accent); color: #1b0c05; box-shadow: none;
+  border-radius: 999px; padding: 11px 20px; font-weight: 650;
+}
+.btn-play:hover { filter: brightness(1.06); box-shadow: none; transform: none; }
+.hero-title { background: none; -webkit-text-fill-color: var(--txt); color: var(--txt); font-size: 40px; }
+.hero {
+  background: linear-gradient(115deg, rgba(30,22,19,.92), rgba(16,17,20,.96) 62%);
+  border: 1px solid var(--line); box-shadow: none;
+}
+.hero-bg { opacity: .42; filter: blur(56px) saturate(130%) brightness(.5); }
+.nav-item.active { background: var(--bg-3); color: var(--txt); }
+.nav-item.active::before { box-shadow: none; background: var(--accent); }
+.player { box-shadow: none; }
+.bar > i { box-shadow: none; background: var(--accent); }
+.cover, .card-art.mini { box-shadow: none; }
+.banner { background: var(--bg-3); border: 1px solid var(--line); }
+
+/* фокус с клавиатуры — видимый и аккуратный */
+:focus-visible { outline: 2px solid rgba(255,122,77,.7); outline-offset: 2px; border-radius: 6px; }
+button:focus:not(:focus-visible) { outline: none; }
+
+/* один акцент в строке: только активные состояния */
+.mode-chip.on { background: var(--accent); border-color: var(--accent); color: #1b0c05; }
+.mode-chip:hover { border-color: #3a3b42; color: var(--txt); }
+
+/* строки таблицы: ровный ритм */
+.track-row td { padding-top: 10px; padding-bottom: 10px; }
+.track-title { font-size: 13.5px; font-weight: 550; }
+.track-artist { font-size: 12px; }
+
+/* иконки в меню — без эмодзи-визуала (заменяются на svg в разметке) */
+.ctx-ico { width: 18px; }
+.ctx-menu button { font-size: 12.5px; padding: 9px 11px; }
+.bar.seekable { cursor: pointer; height: 6px; }
+.bar.seekable:hover { background: #33343c; }
+/* карточки фиксированной ширины, без растяжения */
+.grid { grid-template-columns: repeat(auto-fill, 168px); gap: 16px; }
+.card-art { aspect-ratio: 1 / 1; }
+.status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 9px; }
+.nav-item .dot { display: none; }
