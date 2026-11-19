@@ -32,9 +32,19 @@ function normalize(vec) {
  * Прослушивание локального трека засчитывается, если такой же трек есть в каталоге
  * (совпадение по нормализованному artist+title).
  */
-export function buildProfile(db, events, { decayDays = 21, now = Date.now() } = {}) {
+export function buildProfile(db, events, { decayDays = 21, now = Date.now(), libVectors = null } = {}) {
   const byKey = new Map();
   for (const row of listWithVectors(db)) byKey.set(normalizeKey(row.artist, row.title), row.vec);
+  // Локальные треки (PC-загрузки, импорт из Яндекса) в каталог не попадают — их векторы
+  // лежат в data/library-vectors.json, ключ — songId Navidrome. Ищем по songId, затем по artist+title.
+  const libById = new Map();
+  const libByKey = new Map();
+  for (const [id, entry] of Object.entries(libVectors || {})) {
+    if (!entry || !Array.isArray(entry.vec) || !entry.vec.length) continue;
+    const v = Float32Array.from(entry.vec);
+    libById.set(String(id), v);
+    if (entry.artist && entry.title) libByKey.set(normalizeKey(entry.artist, entry.title), v);
+  }
 
   let acc = null;
   let evidence = 0;
@@ -44,7 +54,11 @@ export function buildProfile(db, events, { decayDays = 21, now = Date.now() } = 
     const type = ev.type || ev.kind;
     const weight = WEIGHTS[type];
     if (!weight) continue;
-    const vec = ev.catalogId ? getVector(db, ev.catalogId) : byKey.get(normalizeKey(ev.artist, ev.title));
+    const vec = ev.catalogId
+      ? getVector(db, ev.catalogId)
+      : byKey.get(normalizeKey(ev.artist, ev.title))
+        || (ev.songId ? libById.get(String(ev.songId)) : null)
+        || libByKey.get(normalizeKey(ev.artist, ev.title));
     if (!vec) continue;
     if (!acc) acc = new Float32Array(vec.length);
     if (vec.length !== acc.length) continue;

@@ -406,6 +406,31 @@ const server = http.createServer(async (req, res) => {
     if (dirty) saveLibVectors()
     return out
   }
+  /**
+   * Досчёт вектора локального трека в фоне: прослушал файл из PC-загрузки/импорта Яндекса —
+   * эмбеддинг кладётся в кэш, и следующие волны уже учитывают это прослушивание.
+   */
+  const libWarming = new Set()
+  async function warmLibraryVector(songId, artist, title) {
+    const id = String(songId || '').trim()
+    if (!id) return
+    const cache = loadLibVectors()
+    if (cache[id]) return
+    if (libWarming.has(id)) return
+    libWarming.add(id)
+    try {
+      const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
+      const ndAuth = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+      const src = ndBase + '/stream?id=' + encodeURIComponent(id) + '&' + ndAuth
+      const vec = await embedTrackUrl(src)
+      cache[id] = { vec: Array.from(vec), artist: String(artist || ''), title: String(title || '') }
+      saveLibVectors()
+    } catch (e) {
+      console.error('library vector warm:', id, String((e && e.message) || e))
+    } finally {
+      libWarming.delete(id)
+    }
+  }
   /** Сборка профиля онбординга в фоне: ответ отдаём сразу, векторы — по прогрессу. */
   function startOnboardingProfile(db, choice) {
     const job = { running: true, done: 0, total: (choice.artists || []).length, artists: 0, evidence: 0, saved: false, error: '', ts: Date.now() }
@@ -950,7 +975,10 @@ if (url.pathname === '/listen' && req.method === 'POST') {
         pos: num(b.pos),
         dur: num(b.dur),
       })
-      return json(res, 200, { ok: true, events: writeListen(state) })
+      const n = writeListen(state)
+      // Локальный трек без вектора — досчитываем в фоне, ответ не ждём.
+      if (b.songId) warmLibraryVector(b.songId, b.artist, b.title).catch(() => {})
+      return json(res, 200, { ok: true, events: n })
     } catch (e) {
       return json(res, 400, { error: String(e.message || e).slice(0, 120) })
     }
@@ -1327,7 +1355,7 @@ function catalogWave(events, limit, seedParam) {
   const withVectors = countWithVectors(db)
   if (withVectors < CATALOG_MIN) return null
   const seedId = Number(seedParam || 0)
-  let profile = seedId ? profileFromSeed(db, seedId) : buildProfile(db, events)
+  let profile = seedId ? profileFromSeed(db, seedId) : buildProfile(db, events, { libVectors: loadLibVectors() })
   if (!seedId) {
     // Онбординг — prior, поведение вытесняет его по мере evidence (3 трека не перебивают выбор).
     let prior = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))

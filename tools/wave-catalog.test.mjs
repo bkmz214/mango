@@ -47,6 +47,25 @@ test('profile ignores tracks that are not in catalog', () => {
   assert.equal(evidence, 0);
 });
 
+test('local library track (songId) counts via library-vectors cache', () => {
+  const db = freshDb('profile-lib');
+  addTrack(db, 'A', 'known', [1, 0]);
+  const libVectors = {
+    'lib-1': { vec: [0, 1], artist: 'Local', title: 'uploaded' },
+    'lib-2': { vec: [0.9, 0.1], artist: 'Local2', title: 'imported' },
+  };
+  const { vec, evidence } = buildProfile(db, [
+    { type: 'like', songId: 'lib-1', artist: 'Local', title: 'uploaded', ts: Date.now() },
+    { type: 'finish', songId: 'lib-2', artist: 'Local2', title: 'imported', ts: Date.now() },
+  ], { libVectors });
+  assert.ok(vec);
+  assert.ok(evidence > 0);
+  assert.ok(cosine(vec, [0, 1]) > cosine(vec, [1, 0]));
+  // без кэша те же события игнорируются
+  const bare = buildProfile(db, [{ type: 'like', songId: 'lib-1', artist: 'Local', title: 'uploaded', ts: Date.now() }]);
+  assert.equal(bare.vec, null);
+});
+
 test('rankCatalog puts the closest track first and caps per artist', () => {
   const db = freshDb('rank');
   const near = addTrack(db, 'A', 'near', [1, 0, 0]);
