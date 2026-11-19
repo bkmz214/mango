@@ -1,0 +1,58 @@
+# Сиды для каталога: строка = один поисковый запрос в Deezer.
+# Можно вписывать артистов, жанры, настроения. Комментарии начинаются с #.
+
+# --- твой вкус из PLAN.md (электроника/хард)
+hardtekk
+hardstyle
+uptempo
+rawstyle
+phonk
+drift phonk
+hardbass
+russian hardbass
+slowed reverb
+sped up
+nightcore
+
+# --- электроника шире
+techno
+melodic techno
+trance
+psytrance
+drum and bass
+jungle
+breakcore
+idm
+ambient
+downtempo
+
+# --- рэп / хип-хоп
+russian rap
+cloud rap
+trap
+drill
+underground hip hop
+abstract hip hop
+boom bap
+
+# --- поп / инди
+indie pop
+dream pop
+synthwave
+hyperpop
+r&b
+neo soul
+
+# --- рок / метал
+shoegaze
+post punk
+metalcore
+nu metal
+alt rock
+
+# --- спокойное
+lo-fi beats
+chillout
+piano ambient
+jazz
+classical
