@@ -1,7 +1,7 @@
 {
   "identity": {"uuid": "e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57"},
   "tasks": {
-    "taste-profile-fixes": {"category": "建设", "created": "2026-11-19 18:52:09", "creator": "e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57", "creator_name": "bkmz214", "finished": null, "owner": "e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57", "owner_name": "bkmz214", "started": "2026-11-19 18:52:09", "status": "doing", "tags": ["профиль вкуса", "волна", "онбординг", "векторы"], "title": "Профиль вкуса: веса жанр/артист, смешивание с поведением, стабильные кластеры", "updated": "2026-11-19 20:17:25", "worklog": "worklog/202611/taste-profile-fixes.md"}
+    "taste-profile-fixes": {"category": "建设", "created": "2026-11-19 18:52:09", "creator": "e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57", "creator_name": "bkmz214", "finished": null, "owner": "e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57", "owner_name": "bkmz214", "started": "2026-11-19 18:52:09", "status": "doing", "tags": ["профиль вкуса", "волна", "онбординг", "векторы"], "title": "Профиль вкуса: веса жанр/артист, смешивание с поведением, стабильные кластеры", "updated": "2026-11-19 20:27:14", "worklog": "worklog/202611/taste-profile-fixes.md"}
   },
   "version": "20261022000000"
 }
