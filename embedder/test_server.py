@@ -1,0 +1,70 @@
+"""Тесты сервиса эмбеддингов: модель подменена, сеть не нужна."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import server  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+
+def make_client(tmp: pathlib.Path) -> TestClient:
+    server.CACHE_DIR = tmp
+    server.app.state.model = server.FakeEmbedder()
+    server.app.state.state = "ok"
+    server.app.state.cache_hits = 0
+    server.fetch_audio = lambda url: b"fake-audio-bytes-" + url.encode()  # noqa: ARG005
+    return TestClient(server.app)
+
+
+def test_embed_returns_vector_of_model_dim():
+    with tempfile.TemporaryDirectory() as tmp:
+        client = make_client(pathlib.Path(tmp))
+        r = client.post("/embed", json={"url": "http://e/a.mp3"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["dim"] == 512
+        assert len(body["vec"]) == 512
+        assert body["cached"] is False
+
+
+def test_second_call_is_cached():
+    with tempfile.TemporaryDirectory() as tmp:
+        client = make_client(pathlib.Path(tmp))
+        first = client.post("/embed", json={"url": "http://e/same.mp3"}).json()
+        second = client.post("/embed", json={"url": "http://e/same.mp3"}).json()
+        assert first["cached"] is False
+        assert second["cached"] is True
+        assert second["vec"] == first["vec"]
+
+
+def test_bad_url_is_422():
+    with tempfile.TemporaryDirectory() as tmp:
+        client = make_client(pathlib.Path(tmp))
+        r = client.post("/embed", json={"url": "ftp://e/a.mp3"})
+        assert r.status_code == 422
+
+
+def test_download_failure_is_422_and_does_not_crash():
+    with tempfile.TemporaryDirectory() as tmp:
+        client = make_client(pathlib.Path(tmp))
+
+        def boom(url):  # noqa: ARG001
+            raise ValueError("нет сети")
+
+        server.fetch_audio = boom
+        r = client.post("/embed", json={"url": "http://e/dead.mp3"})
+        assert r.status_code == 422
+        assert "download" in r.json()["detail"]
+
+
+def test_healthz_reports_model():
+    with tempfile.TemporaryDirectory() as tmp:
+        client = make_client(pathlib.Path(tmp))
+        r = client.get("/healthz")
+        assert r.status_code == 200
+        assert r.json()["model"] == "fake"

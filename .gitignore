@@ -53,3 +53,5 @@ __pycache__/
 *.pyc
 pip-*
 .cache/
+embedder/.muq.tar.gz
+embedder/_muq_src/*.tar.gz
