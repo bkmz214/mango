@@ -164,6 +164,16 @@ export async function deezerTrack(id) {
   }
 }
 
+/**
+ * Поиск именно артистов и групп (entity=musicArtist): по названию группы поиск треков
+ * отдаёт сольников, а этот — саму группу («Кино», «Мумий Тролль», «AC/DC»).
+ */
+export async function itunesArtistSearch(q, limit = 12) {
+  const url = 'https://itunes.apple.com/search?media=music&entity=musicArtist&limit=' + limit + '&term=' + encodeURIComponent(q)
+  const j = await (await fetch(url, { signal: AbortSignal.timeout(4000) })).json()
+  return (j.results || []).map((a) => String(a.artistName || '').trim()).filter(Boolean)
+}
+
 export async function itunesSearch(q, limit = 12) {
   const url = 'https://itunes.apple.com/search?media=music&limit=' + limit + '&term=' + encodeURIComponent(q)
   const j = await (await fetch(url, { signal: AbortSignal.timeout(4000) })).json()

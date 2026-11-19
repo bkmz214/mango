@@ -4,7 +4,7 @@ import http from 'node:http'
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
-import { deezerSearch, deezerTrack, downloadTrack, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
+import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
 import { openCatalog, countWithVectors } from './catalog.mjs'
@@ -424,9 +424,13 @@ const server = http.createServer(async (req, res) => {
     if (low.startsWith(q)) return 100
     if (low.split(/[\s\-_.]+/).some((w) => w.startsWith(q))) return 85
     if (low.includes(q)) return 65
-    if (q.length >= 4) {
-      const d = editDistanceAtMost(low.slice(0, q.length), q, 2)
-      if (d <= 2) return 46 - d * 5
+    // Опечатку ищем только внутри одного алфавита и почти вплотную:
+    // иначе «сплин» находит «АДЛИН», а «кино» — сольников.
+    const script = (t) => (/[а-яё]/.test(t) ? 'ru' : 'en')
+    if (q.length >= 4 && script(low) === script(q)) {
+      const budget = q.length < 8 ? 1 : 2
+      const d = editDistanceAtMost(low.slice(0, q.length), q, budget)
+      if (d <= budget) return 46 - d * 5
     }
     return 0
   }
@@ -1202,19 +1206,22 @@ if (url.pathname === '/artists') {
   // Онлайн-поиск: артистов нет ни в каталоге, ни в библиотеке — всё равно предлагаем.
   if (q.length >= 2) {
     try {
-      const online = await itunesSearch(q, 12)
+      const online = await itunesArtistSearch(q, 12)
       const have = new Set(index.map((a) => String(a.name || '').toLowerCase()))
-      let order = 0
-      for (const t of online) {
-        for (const token of artistTokens(t.artist)) {
-          const low = token.toLowerCase()
-          if (have.has(low) || index.some((a) => sameArtist(a.name, token))) continue
-          have.add(low)
-          // Чем выше трек в выдаче iTunes, тем выше подсказка; локальные всё равно впереди.
-          scored.push({ name: token, count: 0, score: Math.max(20, 55 - order * 3), lib: 0, online: 1 })
-        }
-        order += 1
+      // Целое имя идёт первым: «AC/DC» не должно превращаться в «AC» и «DC».
+      const addOnline = (name, score) => {
+        const low = String(name || '').toLowerCase().trim()
+        if (!low || have.has(low)) return
+        have.add(low)
+        scored.push({ name: String(name).trim(), count: 0, score, lib: 0, online: 1 })
       }
+      online.forEach((name, i) => {
+        addOnline(name, Math.max(20, 55 - i * 3))
+        // Коллаборация «A & B» — добавляем и участников, но только если имя не матчится целиком.
+        if (/[,&\/]|\bfeat\.?\b|\bft\.?\b|\bwith\b/i.test(name) && !sameArtist(name, q)) {
+          for (const token of artistTokens(name)) addOnline(token, Math.max(18, 40 - i * 2))
+        }
+      })
     } catch (e) { console.error('artists online:', String((e && e.message) || e)) }
   }
   scored.sort((a, b) => b.score - a.score || b.lib - a.lib || b.count - a.count || a.name.localeCompare(b.name))
