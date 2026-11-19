@@ -65,6 +65,7 @@ export async function searchSeeds(db, { queries, perQuery = 25, limit = 3000, fe
         artist: track.artist.name,
         title: track.title,
         album: track.album?.title || null,
+        cover_url: track.album?.cover_medium || track.album?.cover || null,
         preview_url: track.preview,
         popularity: track.rank || 0,
       });

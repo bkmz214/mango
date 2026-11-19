@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS tracks (
   title TEXT NOT NULL,
   album TEXT,
   preview_url TEXT,
+  cover_url TEXT,
   popularity INTEGER DEFAULT 0,
   key TEXT UNIQUE NOT NULL,
   added_at INTEGER NOT NULL
@@ -45,6 +46,7 @@ export function openCatalog(path) {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA synchronous = NORMAL');
   db.exec(SCHEMA);
+  try { db.exec('ALTER TABLE tracks ADD COLUMN cover_url TEXT') } catch { /* колонка уже есть */ }
   return db;
 }
 
@@ -52,18 +54,18 @@ export function openCatalog(path) {
  * Добавляет трек, если такого ключа ещё нет.
  * @returns {{ id: number, inserted: boolean }}
  */
-export function upsertTrack(db, { deezer_id = null, artist, title, album = null, preview_url = null, popularity = 0 }) {
+export function upsertTrack(db, { deezer_id = null, artist, title, album = null, preview_url = null, cover_url = null, popularity = 0 }) {
   const key = normalizeKey(artist, title);
   const found = db.prepare('SELECT id FROM tracks WHERE key = ?').get(key);
   if (found) {
-    db.prepare('UPDATE tracks SET preview_url = COALESCE(?, preview_url), popularity = MAX(popularity, ?) WHERE id = ?')
-      .run(preview_url, popularity, found.id);
+    db.prepare('UPDATE tracks SET preview_url = COALESCE(?, preview_url), cover_url = COALESCE(?, cover_url), popularity = MAX(popularity, ?) WHERE id = ?')
+      .run(preview_url, cover_url, popularity, found.id)
     return { id: found.id, inserted: false };
   }
   const now = Math.floor(Date.now() / 1000);
   const info = db
-    .prepare('INSERT INTO tracks (deezer_id, artist, title, album, preview_url, popularity, key, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(deezer_id, artist, title, album, preview_url, popularity, key, now);
+    .prepare('INSERT INTO tracks (deezer_id, artist, title, album, preview_url, cover_url, popularity, key, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(deezer_id, artist, title, album, preview_url, cover_url, popularity, key, now);
   return { id: Number(info.lastInsertRowid), inserted: true };
 }
 
@@ -103,7 +105,7 @@ export function listMissingVectors(db, limit = 50) {
 export function listWithVectors(db) {
   const rows = db
     .prepare(
-      `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.deezer_id, t.popularity, v.dim, v.vec
+      `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.cover_url, t.deezer_id, t.popularity, v.dim, v.vec
        FROM tracks t JOIN vectors v ON v.track_id = t.id`,
     )
     .all();
