@@ -300,3 +300,9 @@
   text-transform: uppercase;
   color: var(--txt-2, #9a9aa2);
 }
+.onb-sugg-empty {
+  padding: 9px 10px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--txt-2, #9a9aa2);
+}

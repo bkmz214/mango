@@ -76,6 +76,7 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
   const [sugg, setSugg] = useState<{ name: string; count: number }[]>([]);
   const [popular, setPopular] = useState<{ name: string; count: number }[]>([]);
   const [suggOpen, setSuggOpen] = useState(false);
+  const [suggTried, setSuggTried] = useState(false);
   const [suggIdx, setSuggIdx] = useState(-1);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -156,7 +157,8 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
   useEffect(() => {
     if (step !== 2) return;
     const q = draft.trim();
-    if (!q) { setSugg([]); setSuggIdx(-1); return; }
+    if (!q) { setSugg([]); setSuggTried(false); setSuggIdx(-1); return; }
+    setSuggTried(false);
     const ctrl = new AbortController();
     const t = setTimeout(() => {
       fetch(`${API}/artists?limit=8&q=${encodeURIComponent(q)}`, { signal: ctrl.signal })
@@ -164,6 +166,7 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
         .then((d: { artists?: { name: string; count: number }[] }) => {
           const list = Array.isArray(d?.artists) ? d.artists : [];
           setSugg(list.filter((a) => a && a.name));
+          setSuggTried(true);
           setSuggIdx(-1);
         })
         .catch(() => {});
@@ -218,7 +221,7 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
             <p className="onb-sub">
               {step === 1
                 ? 'Выберите 3–5 подборок — по ним соберём первый профиль вкуса.'
-                : 'Добавьте любимых исполнителей по одному. Этот шаг можно пропустить.'}
+                : 'Артист или группа — выбери из подсказок или впиши сам. Шаг можно пропустить.'}
             </p>
           </div>
         </header>
@@ -350,9 +353,14 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
                 <button type="button" className="onb-btn" onClick={addArtist} disabled={!draft.trim()}>
                   Добавить
                 </button>
-                {suggOpen && options.length > 0 && (
+                {suggOpen && (options.length > 0 || (draft.trim() !== '' && suggTried)) && (
                   <ul className="onb-sugg" role="listbox" aria-label="Подсказки исполнителей">
-                    {!draft.trim() && <li className="onb-sugg-head">Популярное в каталоге</li>}
+                    {!draft.trim() && <li className="onb-sugg-head">Из твоей библиотеки и каталога</li>}
+                    {options.length === 0 && (
+                      <li className="onb-sugg-empty">
+                        Такого нет в каталоге и библиотеке — добавь как есть, кнопкой «Добавить».
+                      </li>
+                    )}
                     {options.map((sg, i) => (
                       <li key={sg.name}>
                         <button
@@ -363,7 +371,6 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
                           onMouseDown={(e) => { e.preventDefault(); pickSuggestion(sg.name); }}
                         >
                           <span className="onb-sugg-name">{sg.name}</span>
-                          <span className="onb-sugg-count">{sg.count} {sg.count === 1 ? 'трек' : sg.count < 5 ? 'трека' : 'треков'}</span>
                         </button>
                       </li>
                     ))}
