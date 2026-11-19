@@ -124,6 +124,37 @@ fn ensure_hub() {
     }
 }
 
+/// Эмбеддер: uvicorn на 8090 из embedder/.venv. Без него онбординг и векторы не считаются.
+fn ensure_embedder() {
+    if port_up(8090) {
+        log("embedder: already running");
+        return;
+    }
+    let Some(dir) = project_dir() else {
+        log("embedder: project dir not found");
+        return;
+    };
+    let py = dir.join("embedder").join(".venv").join("Scripts").join("python.exe");
+    if !py.is_file() {
+        log("embedder: python.exe missing");
+        return;
+    }
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(&py);
+    cmd.args(["-u", "-m", "uvicorn", "server:app", "--app-dir", "embedder", "--host", "127.0.0.1", "--port", "8090"])
+        .current_dir(&dir)
+        // Веса кладём внутрь проекта: запись в %USERPROFILE%\.cache блокируется песочницей.
+        .env("HF_HOME", dir.join(".hf"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x08000000);
+    match cmd.spawn() {
+        Ok(child) => log(&format!("embedder: spawned pid {}", child.id())),
+        Err(e) => log(&format!("embedder: spawn ERR {e}")),
+    }
+}
+
 fn http_get(url: String) -> Result<String, String> {
     match ureq::get(&url).timeout(Duration::from_secs(25)).call() {
         Ok(resp) => resp.into_string().map_err(|e| e.to_string()),
@@ -220,6 +251,7 @@ pub fn run() {
         .setup(|app| {
             ensure_server();
             ensure_hub();
+            ensure_embedder();
             let mut tried: Vec<std::path::PathBuf> = Vec::new();
             if let Ok(exe) = std::env::current_exe() {
                 if let Some(dir) = exe.parent() { tried.push(dir.join("data")) }

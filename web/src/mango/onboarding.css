@@ -358,3 +358,9 @@
   background: var(--accent, #e4574c);
   transition: width .35s ease;
 }
+
+.onb-build-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--txt-2, #a9a5a0);
+}

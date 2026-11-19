@@ -80,7 +80,7 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
   const [suggOpen, setSuggOpen] = useState(false);
   const [suggTried, setSuggTried] = useState(false);
   const [suggIdx, setSuggIdx] = useState(-1);
-  const [build, setBuild] = useState<{ done: number; total: number; running: boolean } | null>(null);
+  const [build, setBuild] = useState<{ done: number; total: number; running: boolean; note?: string } | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -197,12 +197,27 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
         const parsed = JSON.parse(raw) as { ok?: boolean; error?: string };
         if (!parsed || parsed.ok !== true) throw new Error(parsed?.error || 'save failed');
         // Выбор уже сохранён; ждём, пока фон досчитает векторы, и показываем прогресс.
+        let matched = -1;
+        let tried = 0;
         for (let i = 0; i < 60; i += 1) {
           await new Promise((r) => setTimeout(r, 700));
           try {
-            const pRaw = JSON.parse(await hubCall('/onboarding/progress')) as { done?: number; total?: number; running?: boolean };
+            const pRaw = JSON.parse(await hubCall('/onboarding/progress')) as { done?: number; total?: number; running?: boolean; artists?: number; saved?: boolean; error?: string };
             setBuild({ done: Number(pRaw.done) || 0, total: Number(pRaw.total) || artistList.length, running: Boolean(pRaw.running) });
-            if (!pRaw.running) break;
+            if (!pRaw.running) {
+              tried = Number(pRaw.total) || artistList.length;
+              matched = Number(pRaw.artists) || 0;
+              const note = pRaw.error
+                ? 'Сервис вкуса не ответил: ' + pRaw.error
+                : tried > 0 && matched < tried
+                  ? `Треки нашлись у ${matched} из ${tried} артистов`
+                  : '';
+              if (note) {
+                setBuild({ done: Number(pRaw.done) || tried, total: tried, running: false, note });
+                await new Promise((r) => setTimeout(r, 1600));
+              }
+              break;
+            }
           } catch {
             break;
           }
@@ -429,8 +444,9 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
             {busy && build && build.total > 0 && (
               <div className="onb-build" role="status" aria-live="polite">
                 <p className="onb-hint">
-                  Изучаю вкус: {Math.min(build.done, build.total)} из {build.total} артистов
+                  {build.note ? 'Готово' : `Изучаю вкус: ${Math.min(build.done, build.total)} из ${build.total} артистов`}
                 </p>
+                {build.note && <p className="onb-build-note">{build.note}</p>}
                 <div className="onb-build-track">
                   <div
                     className="onb-build-fill"

@@ -318,7 +318,7 @@ const server = http.createServer(async (req, res) => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: srcUrl }),
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(60000),
     })
     if (!r.ok) throw new Error('embed ' + r.status)
     const j = await r.json()
@@ -337,7 +337,8 @@ const server = http.createServer(async (req, res) => {
     const ndAuth = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
     const cache = loadLibVectors()
     // Бюджет: онбординг ждёт ответа (Rust-прокси режет на 30 с), поэтому новые эмбеддинги ограничены.
-    const deadline = Date.now() + 20000
+    // Сборка идёт в фоне (запрос уже отвечен), поэтому ждать можно дольше: холодный старт модели ~15 с.
+    const deadline = Date.now() + 120000
     let dirty = false
     for (let wi = 0; wi < wanted.length; wi += 1) {
       const want = wanted[wi]
