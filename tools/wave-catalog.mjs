@@ -67,6 +67,25 @@ export function profileFromSeed(db, trackId) {
 }
 
 /**
+ * Смешивание холодного профиля с поведением: чем больше evidence, тем выше доля поведения.
+ * w = 1 - exp(-evidence / half): 5 прослушиваний ≈ 34%, 12 ≈ 63%, 30 ≈ 92%.
+ */
+export function blendProfiles(prior, live, { half = 12 } = {}) {
+  if (!live || !live.vec) return prior || null;
+  if (!prior || !prior.vec) return live;
+  const w = 1 - Math.exp(-Math.max(0, live.evidence || 0) / half);
+  const dim = prior.vec.length;
+  const acc = new Float32Array(dim);
+  for (let i = 0; i < dim; i += 1) acc[i] = prior.vec[i] * (1 - w) + (Number(live.vec[i]) || 0) * w;
+  return {
+    vec: normalize(acc),
+    evidence: Math.round(((live.evidence || 0) + (prior.evidence || 0)) * 100) / 100,
+    topArtists: live.topArtists || [],
+    priorShare: Math.round((1 - w) * 100) / 100,
+  };
+}
+
+/**
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */

@@ -190,3 +190,56 @@ test('saveChoice/readChoice: запись, чтение, устойчивост�
   assert.deepEqual(read.clusterIds, [4, 7]);
   assert.deepEqual(read.artists, ['Кино']);
 });
+
+test('buildOnboardingProfile: число артистов не меняет долю жанра', (t) => {
+  const db = tempDb(t, [
+    { artist: 'Жанр', title: 'g1', vec: vec([0, 1, 0]) },
+    { artist: 'Жанр', title: 'g2', vec: vec([0, 1, 0.1]) },
+    { artist: 'X', title: 'x1', vec: vec([1, 0, 0]) },
+    { artist: 'Y', title: 'y1', vec: vec([1, 0, 0]) },
+    { artist: 'Z', title: 'z1', vec: vec([1, 0, 0]) },
+  ]);
+  const clusters = buildClusters(db, { k: 1 });
+  const one = buildOnboardingProfile(db, { clusterIds: [clusters[0].id], artists: ['X'] }, { k: 1 });
+  const three = buildOnboardingProfile(db, { clusterIds: [clusters[0].id], artists: ['X', 'Y', 'Z'] }, { k: 1 });
+  // Жанр весит 0.6 независимо от того, один артист или три, значит смесь та же.
+  for (let i = 0; i < one.vec.length; i += 1) {
+    assert.ok(Math.abs(one.vec[i] - three.vec[i]) < 1e-5, `компонент ${i}`);
+  }
+  assert.equal(three.artists, 3);
+});
+
+test('buildOnboardingProfile: снимок центроида переживает смену id кластера', (t) => {
+  const db = tempDb(t, [
+    { artist: 'Жанр', title: 'g1', vec: vec([0, 1, 0]) },
+    { artist: 'Жанр', title: 'g2', vec: vec([0, 1, 0]) },
+    { artist: 'Кино', title: 'a', vec: vec([1, 0, 0]) },
+  ]);
+  const clusters = buildClusters(db, { k: 1 });
+  assert.ok(Array.isArray(clusters[0].vec) && clusters[0].vec.length === 3);
+  const withSnap = buildOnboardingProfile(db, {
+    clusterIds: [999999],
+    artists: [],
+    clusterVecs: [{ id: 999999, tracks: 2, vec: [0, 1, 0] }],
+  });
+  assert.ok(withSnap.vec, 'снимок дал профиль без k-means');
+  assert.equal(withSnap.clusters, 1);
+  assert.equal(withSnap.evidence, 2);
+  assert.ok(Math.abs(withSnap.vec[1] - 1) < 1e-5);
+});
+
+test('saveChoice/readChoice: снимок кластеров переживает запись', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'onb-choice-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'onboarding.json');
+  const saved = saveChoice(file, {
+    clusterIds: [7],
+    artists: ['Кино'],
+    clusterVecs: [{ id: 7, tracks: 12, vec: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8] }],
+  });
+  assert.equal(saved.clusterVecs.length, 1);
+  const back = readChoice(file);
+  assert.equal(back.clusterVecs[0].id, 7);
+  assert.equal(back.clusterVecs[0].tracks, 12);
+  assert.equal(back.clusterVecs[0].vec.length, 8);
+});

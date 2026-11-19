@@ -8,7 +8,7 @@ import { deezerSearch, deezerTrack, downloadTrack, itunesSearch, killCurrentChil
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
 import { openCatalog, countWithVectors } from './catalog.mjs'
-import { buildProfile, rankCatalog, profileFromSeed, exclusionSet } from './wave-catalog.mjs'
+import { buildProfile, rankCatalog, profileFromSeed, exclusionSet, blendProfiles } from './wave-catalog.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
@@ -1157,8 +1157,20 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
   req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
   req.on('end', async () => {
     try {
-      const choice = saveChoice(path.join(process.cwd(), 'data', 'onboarding.json'), JSON.parse(raw || '{}'))
+      const input = JSON.parse(raw || '{}')
       const db = getCatalog()
+      // Снимок центроидов выбранных кластеров: id k-means плавают при росте каталога.
+      let choiceInput = input
+      if (db) {
+        try {
+          const chosen = new Set((Array.isArray(input.clusterIds) ? input.clusterIds : []).map(Number))
+          const snaps = buildClusters(db, {})
+            .filter((c) => chosen.has(c.id))
+            .map((c) => ({ id: c.id, tracks: c.count, vec: c.vec }))
+          if (snaps.length) choiceInput = { ...input, clusterVecs: snaps }
+        } catch (e) { console.error('onboarding cluster snapshot:', String((e && e.message) || e)) }
+      }
+      const choice = saveChoice(path.join(process.cwd(), 'data', 'onboarding.json'), choiceInput)
       // Вкус из нескольких источников: артист может быть только в библиотеке, не в каталоге.
       let artistExtras = null
       try {
@@ -1215,19 +1227,19 @@ function catalogWave(events, limit, seedParam) {
   if (withVectors < CATALOG_MIN) return null
   const seedId = Number(seedParam || 0)
   let profile = seedId ? profileFromSeed(db, seedId) : buildProfile(db, events)
-  // Нет истории? Берём сохранённый вектор онбординга (переживает рост каталога).
-  if (!seedId && !(profile && profile.vec)) {
-    const savedProfile = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
-    if (savedProfile && savedProfile.vec) profile = savedProfile
-  }
-  if (!seedId && !(profile && profile.vec)) {
-    try {
-      const choice = readChoice(path.join(process.cwd(), 'data', 'onboarding.json'))
-      if (choice && ((choice.clusterIds && choice.clusterIds.length) || (choice.artists && choice.artists.length))) {
-        const onb = buildOnboardingProfile(db, choice)
-        if (onb && onb.vec) profile = onb
-      }
-    } catch { /* нет онбординга — обычный путь */ }
+  if (!seedId) {
+    // Онбординг — prior, поведение вытесняет его по мере evidence (3 трека не перебивают выбор).
+    let prior = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
+    if (!(prior && prior.vec)) {
+      try {
+        const choice = readChoice(path.join(process.cwd(), 'data', 'onboarding.json'))
+        if (choice && ((choice.clusterIds && choice.clusterIds.length) || (choice.artists && choice.artists.length))) {
+          const onb = buildOnboardingProfile(db, choice)
+          if (onb && onb.vec) prior = onb
+        }
+      } catch { /* нет онбординга — обычный путь */ }
+    }
+    if (prior && prior.vec) profile = blendProfiles(prior, profile)
   }
   const rows = rankCatalog(db, { profile, limit, excludeIds: exclusionSet(events) })
   if (!rows.length) return null

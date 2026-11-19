@@ -432,6 +432,8 @@ export function buildClusters(db, { k = 12, perCluster = 40, seed = 42 } = {}) {
         label: clusterLabel(members, sorted[0].id),
         count: members.length,
         cover_url: topCover(members),
+        // Центроид: онбординг сохраняет его в выборе, чтобы id кластера было не нужно.
+        vec: Array.from(normalize(meanVector(members.map((m) => m.vec), members[0].vec.length)), (x) => Math.round(x * 1e6) / 1e6),
         samples,
       };
     })
@@ -443,9 +445,20 @@ function normalizeChoice(input) {
   const raw = input && typeof input === 'object' ? input : {};
   const ids = Array.isArray(raw.clusterIds) ? raw.clusterIds : [];
   const artists = Array.isArray(raw.artists) ? raw.artists : [];
+  // Снимок центроидов: id k-means плавают при росте каталога, сами векторы — нет.
+  const clusterVecs = (Array.isArray(raw.clusterVecs) ? raw.clusterVecs : [])
+    .slice(0, 64)
+    .map((c) => {
+      const id = Number(c && c.id);
+      const vec = Array.isArray(c && c.vec) ? c.vec.map(Number).filter((x) => Number.isFinite(x)) : [];
+      if (!Number.isFinite(id) || vec.length < 8) return null;
+      return { id, tracks: Math.max(1, Math.round(Number(c && c.tracks) || 1)), vec };
+    })
+    .filter(Boolean);
   return {
     clusterIds: [...new Set(ids.map(Number).filter((n) => Number.isFinite(n)))],
     artists: [...new Set(artists.map((a) => String(a || '').trim()).filter(Boolean))],
+    clusterVecs,
   };
 }
 
@@ -475,8 +488,9 @@ export function readProfile(path) {
 }
 
 export function saveChoice(path, choice) {
-  const { clusterIds, artists } = normalizeChoice(choice);
+  const { clusterIds, artists, clusterVecs } = normalizeChoice(choice);
   const payload = { v: 1, clusterIds, artists, ts: Math.floor(Date.now() / 1000) };
+  if (clusterVecs.length) payload.clusterVecs = clusterVecs;
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
   return payload;
@@ -487,8 +501,8 @@ export function readChoice(path) {
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8'));
     if (!raw || typeof raw !== 'object' || raw.v !== 1) return null;
-    const { clusterIds, artists } = normalizeChoice(raw);
-    return { v: 1, clusterIds, artists, ts: Number(raw.ts) || 0 };
+    const { clusterIds, artists, clusterVecs } = normalizeChoice(raw);
+    return { v: 1, clusterIds, artists, clusterVecs, ts: Number(raw.ts) || 0 };
   } catch {
     return null;
   }
@@ -513,18 +527,31 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistEx
   if (!rows.length) return empty;
   const dim = rows[0].vec.length;
 
-  // Кластеры: id — минимальный id участника, поэтому находим группу по нему.
+  // Кластеры: сначала снимок из выбора, k-means — только для id без снимка.
   const clusterVecs = [];
   let usedClusters = 0;
   let clusterTrackCount = 0;
   if (kmClusterIds.length) {
-    const wanted = new Set(kmClusterIds);
-    for (const members of groupsFrom(rows, k, seed)) {
-      const id = Math.min(...members.map((m) => m.id));
-      if (!wanted.has(id)) continue;
+    const snapshots = new Map();
+    for (const snap of (choice && choice.clusterVecs) || []) {
+      if (snap && snap.vec.length === dim) snapshots.set(snap.id, snap);
+    }
+    const missing = new Set();
+    for (const id of kmClusterIds) {
+      const snap = snapshots.get(id);
+      if (!snap) { missing.add(id); continue; }
       usedClusters += 1;
-      clusterTrackCount += members.length;
-      clusterVecs.push(normalize(meanVector(members.map((m) => m.vec), dim)));
+      clusterTrackCount += snap.tracks;
+      clusterVecs.push(normalize(Float32Array.from(snap.vec)));
+    }
+    if (missing.size) {
+      for (const members of groupsFrom(rows, k, seed)) {
+        const id = Math.min(...members.map((m) => m.id));
+        if (!missing.has(id)) continue;
+        usedClusters += 1;
+        clusterTrackCount += members.length;
+        clusterVecs.push(normalize(meanVector(members.map((m) => m.vec), dim)));
+      }
     }
   }
 
@@ -570,9 +597,12 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistEx
   const add = (vec, weight) => {
     for (let i = 0; i < dim; i += 1) acc[i] += vec[i] * weight;
   };
-  // Веса: по одному голосу на кластер и на группу артистов (артисты чуть весомее).
-  if (clusterVecs.length) add(normalize(meanVector(clusterVecs, dim)), clusterVecs.length);
-  for (const v of artistVecs) add(v, 1.5);
+  // Доли фиксированы: сколько плиток и артистов выбрано, баланс не меняет.
+  // Жанр — широкий центр, артисты — уточнение; один блок без второго получает весь вес.
+  const hasGenres = clusterVecs.length > 0;
+  const hasArtists = artistVecs.length > 0;
+  if (hasGenres) add(normalize(meanVector(clusterVecs, dim)), hasArtists ? 0.6 : 1);
+  if (hasArtists) add(normalize(meanVector(artistVecs, dim)), hasGenres ? 0.4 : 1);
 
   const vec = normalize(acc);
 

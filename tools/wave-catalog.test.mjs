@@ -4,7 +4,7 @@ import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
-import { cosine, buildProfile, profileFromSeed, rankCatalog } from './wave-catalog.mjs';
+import { blendProfiles, cosine, buildProfile, profileFromSeed, rankCatalog } from './wave-catalog.mjs';
 
 function freshDb(name) {
   const path = join(tmpdir(), `mango-wave-test-${name}-${process.pid}.db`);
@@ -77,4 +77,16 @@ test('profileFromSeed uses the seed track vector', () => {
   const p = profileFromSeed(db, id);
   assert.ok(p.vec instanceof Float32Array);
   assert.ok(cosine(p.vec, [1, 0, 0]) > 0.99);
+});
+
+test('blendProfiles: prior доминирует без истории, поведение вытесняет с evidence', () => {
+  const prior = { vec: Float32Array.from([1, 0]), evidence: 5 };
+  const live = (evidence) => ({ vec: Float32Array.from([0, 1]), evidence });
+  const none = blendProfiles(prior, live(0));
+  assert.ok(cosine(none.vec, prior.vec) > 0.999, 'без истории остаётся prior');
+  const mid = blendProfiles(prior, live(12));
+  assert.ok(Math.abs(mid.priorShare - 0.37) < 0.02, `priorShare ${mid.priorShare}`);
+  const strong = blendProfiles(prior, live(100));
+  assert.ok(cosine(strong.vec, Float32Array.from([0, 1])) > 0.999, 'много истории — поведение');
+  assert.ok(blendProfiles(null, live(3)).evidence === 3, 'без prior остаётся live');
 });
