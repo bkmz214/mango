@@ -232,6 +232,25 @@ const server = http.createServer(async (req, res) => {
   // --- индекс артистов каталога: разбор коллабораций, история, библиотека ---
   const ARTIST_SPLIT = /\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b|\bvs\.?\b|\bx\b|\bwith\b)\s*/i
   let artistIndexCache = { at: 0, list: [] }
+  // Русское имя и латинский псевдоним — это один артист: сравниваем через транслит.
+  const RU_TRANSLIT = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' }
+  function translitRu(text) {
+    let out = ''
+    for (const ch of String(text || '').toLowerCase()) out += (RU_TRANSLIT[ch] !== undefined ? RU_TRANSLIT[ch] : ch)
+    return out.replace(/[^a-z0-9]+/g, '')
+  }
+  /** Одно и то же имя в двух алфавитах: «скриптонит» ~ «skryptonite». */
+  function sameArtist(a, b) {
+    const la = String(a || '').toLowerCase().trim()
+    const lb = String(b || '').toLowerCase().trim()
+    if (!la || !lb) return false
+    if (la === lb) return true
+    const ta = translitRu(la)
+    const tb = translitRu(lb)
+    if (!ta || !tb) return false
+    if (ta === tb) return true
+    return ta.length >= 4 && tb.length >= 4 && editDistanceAtMost(ta, tb, 2) <= 2
+  }
   function artistTokens(raw) {
     return String(raw || '').split(ARTIST_SPLIT).map((t) => t.trim()).filter((t) => t.length >= 2)
   }
@@ -326,9 +345,15 @@ const server = http.createServer(async (req, res) => {
         continue
       }
       const vecs = []
+      const pushCached = (key, song) => {
+        const hit = cache[key]
+        if (!hit || !Array.isArray(hit.vec) || !hit.vec.length) return false
+        vecs.push(Float32Array.from(hit.vec))
+        return true
+      }
       for (const song of songs) {
         if (!song || !song.id) continue
-        if (!artistTokens(song.artist).some((t) => t.toLowerCase() === want)) continue
+        if (!artistTokens(song.artist).some((t) => sameArtist(t, want))) continue
         const hit = cache[song.id]
         if (hit && Array.isArray(hit.vec) && hit.vec.length) { vecs.push(Float32Array.from(hit.vec)); continue }
         if (vecs.length >= 8 || Date.now() > deadline) break
@@ -340,6 +365,32 @@ const server = http.createServer(async (req, res) => {
           dirty = true
         } catch (e) {
           console.error('library vectors embed:', song.id, String((e && e.message) || e))
+        }
+      }
+      // Библиотека пуста или бедна — добираем превью из iTunes (онлайн), кэш тот же файл.
+      if (vecs.length < 3 && Date.now() < deadline) {
+        try {
+          const tracks = await itunesSearch(want, 10)
+          let fresh = 0
+          for (const t of tracks) {
+            if (!t || !t.preview) continue
+            if (!artistTokens(t.artist).some((x) => sameArtist(x, want))) continue
+            const key = 'it:' + t.id
+            if (pushCached(key, t)) continue
+            if (vecs.length >= 8 || fresh >= 3 || Date.now() > deadline) break
+            try {
+              // Python-эмбеддер не тянет TLS mzstatic напрямую — отдаём превью через свой /audio.
+              const vec = await embedTrackUrl('http://127.0.0.1:' + PORT + '/audio?u=' + encodeURIComponent(t.preview))
+              vecs.push(vec)
+              fresh += 1
+              cache[key] = { vec: Array.from(vec), artist: t.artist || '', title: t.title || '', src: 'itunes' }
+              dirty = true
+            } catch (e) {
+              console.error('library vectors embed itunes:', t.id, String((e && e.message) || e))
+            }
+          }
+        } catch (e) {
+          console.error('library vectors itunes search:', String((e && e.message) || e))
         }
       }
       if (vecs.length) out.set(want, { vecs })
@@ -1147,6 +1198,24 @@ if (url.pathname === '/artists') {
   for (const a of index) {
     const score = scoreArtist(a.name, q)
     if (score > 0) scored.push({ name: a.name, count: a.count, score, lib: (a.sources || []).indexOf('library') >= 0 ? 1 : 0 })
+  }
+  // Онлайн-поиск: артистов нет ни в каталоге, ни в библиотеке — всё равно предлагаем.
+  if (q.length >= 2) {
+    try {
+      const online = await itunesSearch(q, 12)
+      const have = new Set(index.map((a) => String(a.name || '').toLowerCase()))
+      let order = 0
+      for (const t of online) {
+        for (const token of artistTokens(t.artist)) {
+          const low = token.toLowerCase()
+          if (have.has(low) || index.some((a) => sameArtist(a.name, token))) continue
+          have.add(low)
+          // Чем выше трек в выдаче iTunes, тем выше подсказка; локальные всё равно впереди.
+          scored.push({ name: token, count: 0, score: Math.max(20, 55 - order * 3), lib: 0, online: 1 })
+        }
+        order += 1
+      }
+    } catch (e) { console.error('artists online:', String((e && e.message) || e)) }
   }
   scored.sort((a, b) => b.score - a.score || b.lib - a.lib || b.count - a.count || a.name.localeCompare(b.name))
   return json(res, 200, { artists: scored.slice(0, limit).map(({ name, count }) => ({ name, count })), total: index.length })

@@ -64,6 +64,28 @@
   overflow-y: auto;
   padding-right: 4px;
   scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+
+/* Сетка подборок скроллится: свой тонкий ползунок вместо белого системного. */
+.onb-grid::-webkit-scrollbar {
+  width: 8px;
+}
+
+.onb-grid::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.onb-grid::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--line-2) 70%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.onb-grid::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--txt-2) 45%, transparent);
+  background-clip: padding-box;
 }
 
 .onb-skel {
