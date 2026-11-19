@@ -272,6 +272,81 @@ const server = http.createServer(async (req, res) => {
     artistIndexCache = { at: Date.now(), list }
     return list
   }
+  // --- векторы библиотеки для профиля вкуса: эмбеддер 8090 + кэш ---
+  const LIB_VECTORS_FILE = path.join(process.cwd(), 'data', 'library-vectors.json')
+  let libVectors = null
+  function loadLibVectors() {
+    if (libVectors) return libVectors
+    try {
+      const j = JSON.parse(fs.readFileSync(LIB_VECTORS_FILE, 'utf8'))
+      libVectors = j && typeof j === 'object' ? j : {}
+    } catch { libVectors = {} }
+    return libVectors
+  }
+  function saveLibVectors() {
+    try {
+      fs.mkdirSync(path.dirname(LIB_VECTORS_FILE), { recursive: true })
+      fs.writeFileSync(LIB_VECTORS_FILE, JSON.stringify(loadLibVectors()))
+    } catch (e) { console.error('library-vectors save:', String((e && e.message) || e)) }
+  }
+  /** Один трек -> 512-мерный вектор через сервис эмбеддингов (принимает только http(s)). */
+  async function embedTrackUrl(srcUrl) {
+    const r = await fetch('http://127.0.0.1:8090/embed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: srcUrl }),
+      signal: AbortSignal.timeout(25000),
+    })
+    if (!r.ok) throw new Error('embed ' + r.status)
+    const j = await r.json()
+    if (!j || !Array.isArray(j.vec) || !j.vec.length) throw new Error('embed: пустой вектор')
+    return Float32Array.from(j.vec)
+  }
+  /**
+   * Векторы треков выбранных артистов из библиотеки Navidrome.
+   * @returns {Promise<Map<string, {vecs: Float32Array[]}>>} ключ — имя в нижнем регистре
+   */
+  async function libraryArtistVectors(names) {
+    const out = new Map()
+    const wanted = [...new Set((names || []).map((n) => String(n || '').toLowerCase().trim()).filter(Boolean))]
+    if (!wanted.length) return out
+    const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
+    const ndAuth = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+    const cache = loadLibVectors()
+    // Бюджет: онбординг ждёт ответа (Rust-прокси режет на 30 с), поэтому новые эмбеддинги ограничены.
+    const deadline = Date.now() + 20000
+    let dirty = false
+    for (const want of wanted) {
+      let songs = []
+      try {
+        const j = await ndRestJson(ndBase, ndAuth, '/search3?query=' + encodeURIComponent(want) + '&songCount=25&artistCount=0&albumCount=0')
+        songs = (((j['subsonic-response'] || {}).searchResult3 || {}).song) || []
+      } catch (e) {
+        console.error('library vectors search:', String((e && e.message) || e))
+        continue
+      }
+      const vecs = []
+      for (const song of songs) {
+        if (!song || !song.id) continue
+        if (!artistTokens(song.artist).some((t) => t.toLowerCase() === want)) continue
+        const hit = cache[song.id]
+        if (hit && Array.isArray(hit.vec) && hit.vec.length) { vecs.push(Float32Array.from(hit.vec)); continue }
+        if (vecs.length >= 8 || Date.now() > deadline) break
+        try {
+          const src = ndBase + '/stream?id=' + encodeURIComponent(song.id) + '&' + ndAuth
+          const vec = await embedTrackUrl(src)
+          vecs.push(vec)
+          cache[song.id] = { vec: Array.from(vec), artist: song.artist || '', title: song.title || '' }
+          dirty = true
+        } catch (e) {
+          console.error('library vectors embed:', song.id, String((e && e.message) || e))
+        }
+      }
+      if (vecs.length) out.set(want, { vecs })
+    }
+    if (dirty) saveLibVectors()
+    return out
+  }
   function editDistanceAtMost(a, b, max) {
     if (Math.abs(a.length - b.length) > max) return max + 1
     const prev = new Array(b.length + 1)
@@ -1080,11 +1155,19 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
   if (!originAllowed(req, url)) return json(res, 403, { error: 'forbidden' })
   let raw = ''
   req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
-  req.on('end', () => {
+  req.on('end', async () => {
     try {
       const choice = saveChoice(path.join(process.cwd(), 'data', 'onboarding.json'), JSON.parse(raw || '{}'))
       const db = getCatalog()
-      const p = db ? buildOnboardingProfile(db, choice) : { clusters: 0, artists: 0, evidence: 0 }
+      // Вкус из нескольких источников: артист может быть только в библиотеке, не в каталоге.
+      let artistExtras = null
+      try {
+        artistExtras = await libraryArtistVectors(choice && choice.artists)
+      } catch (e) {
+        console.error('onboarding extras:', String((e && e.message) || e))
+        artistExtras = new Map()
+      }
+      const p = db ? buildOnboardingProfile(db, choice, { artistExtras }) : { clusters: 0, artists: 0, evidence: 0 }
       if (p && p.vec) saveProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'), p)
       return json(res, 200, { ok: true, clusters: p.clusters, artists: p.artists, evidence: p.evidence, saved: Boolean(p && p.vec) })
     } catch (e) {

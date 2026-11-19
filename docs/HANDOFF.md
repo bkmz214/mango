@@ -211,9 +211,10 @@ cp target/release/mango-music.exe ../../MangoMusic.exe
 
 ### Где мы
 - Рабочая папка: `C:\Users\bkmz214\Desktop\deep\musichub` (git, ветка main).
-- Последние коммиты: `07ebb6e` (плитки-жанры без обложек) → `8858b96` (имена без счётчиков)
+- Последние коммиты: `3a62804` (голоса по артистам, коллаборации) → `07ebb6e` (плитки-жанры без обложек) → `8858b96` (имена без счётчиков)
   → `178393d` (подсказки: каталог+история+библиотека, нечёткий поиск) → `f6d0600`, `92e2881`.
-- `MangoMusic.exe` пересобран 22:18 и **соответствует коммиту 07ebb6e**.
+- `MangoMusic.exe` пересобран 22:18 и соответствует коммиту 07ebb6e; хаб — обычный node-скрипт,
+  поэтому правки `tools/hub-server.mjs` ехе-пересборки не требуют (exe запускает его из `tools/`).
 - Сервисы запущены: navidrome 4533, хаб 4540 (с `HUB_DEBUG=1`, лог `.tmp/hub-req.log`), эмбеддер 8090.
   Приложение может быть открыто — оно держит `MangoMusic.exe`, перед копированием нового бинарника
   закрыть: `taskkill /IM MangoMusic.exe /F`.
@@ -234,20 +235,24 @@ cp target/release/mango-music.exe ../../MangoMusic.exe
   `lowercaseName -> { vecs: Float32Array[] }`, добавляет векторы из библиотеки.
 - Тесты: 25/25.
 
-Осталось сделать в хабе (`tools/hub-server.mjs`, внутри `http.createServer`, там же где артист-индекс):
-1. `embedTrackUrl(url)` → `POST http://127.0.0.1:8090/embed {"url": ...}` → `Float32Array.from(j.vec)`.
-   Эмбеддер принимает **url**, локальный файл отдаём через свой же хаб:
-   `http://127.0.0.1:4540/audio?u=<encodeURIComponent(path)>` (роут `/audio` понимает только http(s)
-   URL, поэтому нужен Navidrome `path`, а не file://).
-2. `libraryArtistVectors(names)` → для каждого имени `ndRestJson(ndBase, ndAuth, '/search3?query=…&songCount=25&artistCount=0&albumCount=0')`,
-   фильтр по `artistNameParts(song.artist)` (как в onboarding.mjs), затем embed каждого трека.
-   Кэш: `data/library-vectors.json` — `{ [songId]: { vec: number[], artist, title } }`, чтобы не считать дважды.
-3. В роуте `/onboarding/choice`: `const extras = await libraryArtistVectors(choice.artists)`,
-   затем `buildOnboardingProfile(db, choice, { artistExtras: extras })`. Эмбеддер лежит/таймаут →
-   просто пустой Map, профиль строится как раньше (graceful).
-4. Проверить: выбрать в онбординге «АДЛИН» (есть только в библиотеке) → `data/taste-onboarding.json`
-   `evidence` должен вырасти, а `artists` в ответе — 1. Кэш эмбеддера: `.tmp/embed-cache`.
-5. Мелочь на потом: в шаге 2 помечать выбранных артистов, которых нет ни в каталоге, ни в библиотеке.
+**СДЕЛАНО 2026-11-19 22:45** в `tools/hub-server.mjs` (внутри `http.createServer`, рядом с артист-индексом):
+1. `embedTrackUrl(url)` → `POST http://127.0.0.1:8090/embed {"url": ...}` → `Float32Array.from(j.vec)`,
+   таймаут 90 с. Источник трека — Navidrome `/rest/stream?id=…&<auth>`, а **не** `/audio?u=<path>`:
+   эмбеддер принимает только http(s), а `/audio` сам ходит только по http(s) и локальный путь не отдаст.
+2. `libraryArtistVectors(names)` → `ndRestJson('/search3?query=…&songCount=25&artistCount=0&albumCount=0')`,
+   фильтр по `artistTokens(song.artist)` (сплит коллабораций, как в onboarding.mjs), затем embed.
+   Кэш: `data/library-vectors.json` = `{ [songId]: { vec: number[], artist, title } }`.
+3. `/onboarding/choice`: `const artistExtras = await libraryArtistVectors(choice.artists)` →
+   `buildOnboardingProfile(db, choice, { artistExtras })`. Поиск/эмбеддер упал → пустой Map,
+   профиль строится как раньше (graceful).
+4. Проверено вживую: «АДЛИН» → evidence 1 → 2, artists=1; артист только из библиотеки
+   («случайность») → без extras 0/0, с extras evidence=2, artists=1; несуществующий артист →
+   `ok:true`, artists=0, saved:false, без падения. Кэш: 3 трека, повторный вызов считает только новое.
+   Тестовые `onboarding.json`/`taste-onboarding.json` после проверки удалены (до теста их не было),
+   копии — `.tmp/verify-*.json`.
+5. Каталог вырос до 1800 треков: «АДЛИН» теперь есть и в каталоге («Dead Inside»). Библиотечных
+   артистов без каталога — 43 из 46, для проверок брать их.
+6. На потом: помечать выбранных артистов, которых нет ни в каталоге, ни в библиотеке.
 
 ### После этого — Фаза 3 (дизайн), решено не начинать без референс-пака владельца
 `App.tsx` (1802 строки) + 8 CSS-файлов живут рядом с `mango/`; план: `mango/tokens.css` —
