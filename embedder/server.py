@@ -26,6 +26,10 @@ UA = "MangoMusic/1.0 (+local personal music app)"
 HERE = pathlib.Path(__file__).resolve().parent
 CACHE_DIR = pathlib.Path(os.environ.get("EMBEDDER_CACHE", HERE.parent / ".tmp" / "embed-cache"))
 
+# Веса модели (~2,5 ГБ) храним в проекте: запись в %USERPROFILE%\.cache блокируется песочницей.
+os.environ.setdefault("HF_HOME", os.environ.get("EMBEDDER_HF_HOME", str(HERE.parent / ".hf")))
+os.environ.setdefault("HF_HUB_CACHE", str(pathlib.Path(os.environ["HF_HOME"]) / "hub"))
+
 
 class EmbedRequest(BaseModel):
     url: str
@@ -40,6 +44,29 @@ def download_audio(url: str) -> bytes:
     if not data:
         raise ValueError("пустой ответ")
     return data
+
+
+def decode_audio(audio: bytes, sample_rate: int = SAMPLE_RATE):
+    """Декодирует mp3/m4a/ogg в моно float32 через ffmpeg.
+
+    iTunes отдаёт m4a, а libsndfile его не читает — поэтому всегда ffmpeg.
+    """
+    import shutil
+    import subprocess
+
+    import numpy as np
+
+    ffmpeg = os.environ.get("FFMPEG") or shutil.which("ffmpeg") or r"C:\ffmpeg\bin\ffmpeg.exe"
+    proc = subprocess.run(
+        [ffmpeg, "-v", "error", "-i", "pipe:0", "-f", "f32le", "-ac", "1", "-ar", str(sample_rate), "pipe:1"],
+        input=audio,
+        capture_output=True,
+        timeout=90,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        err = proc.stderr.decode("utf-8", "replace")[:200] or "ffmpeg вернул пустой поток"
+        raise ValueError(err)
+    return np.frombuffer(proc.stdout, dtype="<f4")
 
 
 class MuqEmbedder:
@@ -61,17 +88,12 @@ class MuqEmbedder:
             print(f"embedder: {torch.cuda.get_device_name(0)}", flush=True)
 
     def embed(self, audio: bytes) -> list[float]:
-        import librosa
-        import numpy as np
         import torch
 
         if self.model is None:
             self.load()
-        with tempfile.TemporaryDirectory() as tmp:
-            path = pathlib.Path(tmp) / "audio.bin"
-            path.write_bytes(audio)
-            wav, _ = librosa.load(str(path), sr=SAMPLE_RATE, mono=True)
-        wavs = torch.tensor(np.asarray(wav, dtype="float32")).unsqueeze(0).to(self.device)
+        wav = decode_audio(audio)
+        wavs = torch.from_numpy(wav.copy()).unsqueeze(0).to(self.device)
         with torch.no_grad():
             emb = self.model(wavs=wavs)
         return emb.squeeze(0).detach().cpu().float().tolist()

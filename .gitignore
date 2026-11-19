@@ -54,4 +54,4 @@ __pycache__/
 pip-*
 .cache/
 embedder/.muq.tar.gz
-embedder/_muq_src/*.tar.gz
+.hf/
