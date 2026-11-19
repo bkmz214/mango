@@ -91,3 +91,36 @@ cp target/release/mango-music.exe ../../MangoMusic.exe
 - `embedder/server.py` — HTTP-сервис векторов
 - `web/src/mango/Onboarding.tsx` + `App2.tsx` — фронт
 - `docs/notes-2026-11-19.md` — полный журнал грабель этого дня
+
+## Обновление 2026-11-19 20:50 (перед новым чатом)
+
+Состояние на момент передачи:
+
+- **Векторы: 1800/1800**, 0 ошибок. Каталог полный, волна считает по всему пулу.
+- **Онбординг — плитки стилей.** 24 плитки по поджанровому тегу (поле `tag` = поисковый запрос
+  сидинга), подписи на русском («Фонк», «Хардстайл», «Аптемп»). k-means остался фолбэком.
+- **Вектор вкуса сохраняется** в `data/taste-onboarding.json` — переживает рост каталога.
+  Онбординг гейтится `GET /onboarding/status`, а не localStorage; сброс = удалить
+  `data/taste-onboarding.json` и `data/onboarding.json`.
+- **Плейлисты из каталога без скачивания** — готово, коммит 5c6d93b:
+  - `tools/catalog-playlists.mjs` — JSON-хранилище `data/catalog-playlists.json`;
+  - ключ плейлиста = id Navidrome: локальные треки в Navidrome, каталожные здесь;
+  - роуты: `GET /catalog-playlists`, `POST /catalog-playlists/register`,
+    `POST /catalog-playlists/<id>/tracks`, `GET /catalog-playlists/<id>`,
+    `POST /catalog-playlists/track-delete`, `POST /catalog-playlists/delete`;
+  - фронт: `playlists()` и `playlistSongs()` в `api.ts` склеивают оба списка,
+    `addTo` и `addToChosen` в `App2.tsx` кладут каталожный трек ссылкой без скачивания.
+- `MangoMusic.exe` **не пересобран** после последних правок — нужен
+  `npm --prefix web run build` и `cargo build --release`, затем копирование exe.
+
+### Что делать в новом чате
+
+1. Прочитать этот файл и `docs/notes-2026-11-19.md`.
+2. Пересобрать exe и проверить в живом приложении: онбординг (плитки-стили), волна
+   (треки с бейджем «не в библиотеке»), «Радио от трека», добавление каталожного трека
+   в плейлист без скачивания.
+3. Дальше — Фаза 3: дизайн. Удалить дубли CSS (`App.tsx` и 8 css-файлов),
+   `mango/tokens.css` единственный источник. Саб-агенты по экранам, у каждого свой файл,
+   референс-пак от владельца.
+4. Не забыть: удаление каталожного трека из плейлиста в контекстном меню ещё не подключено
+   (роут `track-delete` готов, фронт нет).
