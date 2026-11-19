@@ -229,6 +229,81 @@ const server = http.createServer(async (req, res) => {
     })
     return res.end()
   }
+  // --- индекс артистов каталога: разбор коллабораций, история, библиотека ---
+  const ARTIST_SPLIT = /\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b|\bvs\.?\b|\bx\b|\bwith\b)\s*/i
+  let artistIndexCache = { at: 0, list: [] }
+  function artistTokens(raw) {
+    return String(raw || '').split(ARTIST_SPLIT).map((t) => t.trim()).filter((t) => t.length >= 2)
+  }
+  /** Индекс артистов: каталог + история прослушиваний + библиотека Navidrome (там русские). */
+  async function buildArtistIndex() {
+    const cached = artistIndexCache
+    if (cached.at && Date.now() - cached.at < 5 * 60 * 1000) return cached.list
+    const counts = new Map()
+    const bump = (raw, delta, source) => {
+      for (const token of artistTokens(raw)) {
+        const key = token.toLowerCase()
+        const cur = counts.get(key)
+        if (cur) { cur.count += delta; if (source && cur.sources.indexOf(source) < 0) cur.sources.push(source) }
+        else counts.set(key, { name: token, count: delta, sources: source ? [source] : [] })
+      }
+    }
+    try {
+      const db = getCatalog()
+      if (db) {
+        const rows = db.prepare('select artist from tracks').all()
+        for (const row of rows) bump(row.artist, 1, 'catalog')
+      }
+    } catch (e) { console.error('artists catalog:', String(e && e.message || e)) }
+    try {
+      const hist = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'data', 'history.json'), 'utf8'))
+      if (Array.isArray(hist)) for (const h of hist) bump(h && h.artist, 1, 'history')
+    } catch (e) { console.error('artists history:', String(e && e.message || e)) }
+    try {
+      const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
+      const ndAuth = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+      const j = await ndRestJson(ndBase, ndAuth, '/getArtists?')
+      const idx = (((j['subsonic-response'] || {}).artists || {}).index) || []
+      for (const group of idx) {
+        for (const a of (group.artist || [])) bump(a && a.name, Math.max(1, Number(a.albumCount) || 1), 'library')
+      }
+    } catch (e) { console.error('artists library:', String(e && e.message || e)) }
+    const list = [...counts.values()]
+    artistIndexCache = { at: Date.now(), list }
+    return list
+  }
+  function editDistanceAtMost(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return max + 1
+    const prev = new Array(b.length + 1)
+    const cur = new Array(b.length + 1)
+    for (let j = 0; j <= b.length; j++) prev[j] = j
+    for (let i = 1; i <= a.length; i++) {
+      cur[0] = i
+      let best = cur[0]
+      for (let j = 1; j <= b.length; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+        if (cur[j] < best) best = cur[j]
+      }
+      if (best > max) return max + 1
+      for (let j = 0; j <= b.length; j++) prev[j] = cur[j]
+    }
+    return prev[b.length]
+  }
+  /** 120 — точное, 100 — префикс, 85 — начало слова, 65 — подстрока, 45.. — опечатка. */
+  function scoreArtist(name, q) {
+    const low = String(name || "").toLowerCase()
+    if (!low || !q) return 0
+    if (low === q) return 120
+    if (low.startsWith(q)) return 100
+    if (low.split(/[\s\-_.]+/).some((w) => w.startsWith(q))) return 85
+    if (low.includes(q)) return 65
+    if (q.length >= 4) {
+      const d = editDistanceAtMost(low.slice(0, q.length), q, 2)
+      if (d <= 2) return 46 - d * 5
+    }
+    return 0
+  }
   // --- обложка плейлиста: последний добавленный трек (или любимые) ---
   if (url.pathname === '/playlist-cover') {
     const plCoverCache = (globalThis.plCoverCache = globalThis.plCoverCache || new Map())
@@ -978,21 +1053,28 @@ if (url.pathname === '/onboarding/clusters') {
 }
 
 if (url.pathname === '/artists') {
-  const db = getCatalog()
-  if (!db) return json(res, 503, { error: 'каталог недоступен' })
   const q = (url.searchParams.get('q') || '').trim().toLowerCase()
   const limit = Math.min(20, Math.max(1, Number(url.searchParams.get('limit')) || 8))
-  try {
-    const rows = db.prepare('select artist, count(*) as c from tracks group by artist').all()
-    const list = rows
-      .filter((r) => r.artist && (!q || String(r.artist).toLowerCase().includes(q)))
-      .sort((a, b) => b.c - a.c || String(a.artist).localeCompare(String(b.artist)))
+  const index = await buildArtistIndex()
+  if (!index.length) return json(res, 503, { error: 'каталог недоступен' })
+  if (!q) {
+    const top = index.slice()
+      .sort((a, b) => {
+        const la = (a.sources || []).indexOf('library') >= 0 ? 1 : 0
+        const lb = (b.sources || []).indexOf('library') >= 0 ? 1 : 0
+        return lb - la || b.count - a.count || a.name.localeCompare(b.name)
+      })
       .slice(0, limit)
-      .map((r) => ({ name: r.artist, count: r.c }))
-    return json(res, 200, { artists: list })
-  } catch (e) {
-    return json(res, 500, { error: String((e && e.message) || e).slice(0, 200) })
+      .map(({ name, count }) => ({ name, count }))
+    return json(res, 200, { artists: top, total: index.length })
   }
+  const scored = []
+  for (const a of index) {
+    const score = scoreArtist(a.name, q)
+    if (score > 0) scored.push({ name: a.name, count: a.count, score, lib: (a.sources || []).indexOf('library') >= 0 ? 1 : 0 })
+  }
+  scored.sort((a, b) => b.score - a.score || b.lib - a.lib || b.count - a.count || a.name.localeCompare(b.name))
+  return json(res, 200, { artists: scored.slice(0, limit).map(({ name, count }) => ({ name, count })), total: index.length })
 }
 if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
   if (!originAllowed(req, url)) return json(res, 403, { error: 'forbidden' })
