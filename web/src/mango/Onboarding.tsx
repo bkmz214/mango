@@ -80,6 +80,7 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
   const [suggOpen, setSuggOpen] = useState(false);
   const [suggTried, setSuggTried] = useState(false);
   const [suggIdx, setSuggIdx] = useState(-1);
+  const [build, setBuild] = useState<{ done: number; total: number; running: boolean } | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -189,11 +190,23 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
       setBusy(true);
       setError(null);
       setPending(null);
+      setBuild({ done: 0, total: artistList.length, running: true });
       try {
         // Через Rust-прокси: webview не пропускает cross-origin POST на хаб.
         const raw = await hubCall('/onboarding/choice', JSON.stringify(choice));
         const parsed = JSON.parse(raw) as { ok?: boolean; error?: string };
         if (!parsed || parsed.ok !== true) throw new Error(parsed?.error || 'save failed');
+        // Выбор уже сохранён; ждём, пока фон досчитает векторы, и показываем прогресс.
+        for (let i = 0; i < 60; i += 1) {
+          await new Promise((r) => setTimeout(r, 700));
+          try {
+            const pRaw = JSON.parse(await hubCall('/onboarding/progress')) as { done?: number; total?: number; running?: boolean };
+            setBuild({ done: Number(pRaw.done) || 0, total: Number(pRaw.total) || artistList.length, running: Boolean(pRaw.running) });
+            if (!pRaw.running) break;
+          } catch {
+            break;
+          }
+        }
         onDone(choice);
       } catch {
         setError('Не удалось сохранить выбор. Проверьте, что плеер запущен.');
@@ -412,6 +425,20 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
                 <p className="onb-hint">Пока никого нет. Пропустите шаг, если не хотите перечислять.</p>
               )}
             </div>
+
+            {busy && build && build.total > 0 && (
+              <div className="onb-build" role="status" aria-live="polite">
+                <p className="onb-hint">
+                  Изучаю вкус: {Math.min(build.done, build.total)} из {build.total} артистов
+                </p>
+                <div className="onb-build-track">
+                  <div
+                    className="onb-build-fill"
+                    style={{ width: Math.round((Math.min(build.done, build.total) / Math.max(1, build.total)) * 100) + '%' }}
+                  />
+                </div>
+              </div>
+            )}
 
             {error && (
               <div className="onb-error" role="alert">

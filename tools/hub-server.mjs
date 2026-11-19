@@ -232,6 +232,10 @@ const server = http.createServer(async (req, res) => {
   // --- индекс артистов каталога: разбор коллабораций, история, библиотека ---
   const ARTIST_SPLIT = /\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b|\bvs\.?\b|\bx\b|\bwith\b)\s*/i
   let artistIndexCache = { at: 0, list: [] }
+  // Фоновая сборка профиля: онбординг не ждёт эмбеддинги.
+  // Состояние фоновой сборки — в globalThis: тело обработчика выполняется заново на каждый
+  // запрос, локальные let умирают вместе с ним, а фон живёт дольше.
+  const onbJobEmpty = () => ({ running: false, done: 0, total: 0, artists: 0, evidence: 0, saved: false, error: '', ts: 0 })
   // Русское имя и латинский псевдоним — это один артист: сравниваем через транслит.
   const RU_TRANSLIT = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya' }
   function translitRu(text) {
@@ -325,7 +329,7 @@ const server = http.createServer(async (req, res) => {
    * Векторы треков выбранных артистов из библиотеки Navidrome.
    * @returns {Promise<Map<string, {vecs: Float32Array[]}>>} ключ — имя в нижнем регистре
    */
-  async function libraryArtistVectors(names) {
+  async function libraryArtistVectors(names, onStep = null) {
     const out = new Map()
     const wanted = [...new Set((names || []).map((n) => String(n || '').toLowerCase().trim()).filter(Boolean))]
     if (!wanted.length) return out
@@ -335,7 +339,9 @@ const server = http.createServer(async (req, res) => {
     // Бюджет: онбординг ждёт ответа (Rust-прокси режет на 30 с), поэтому новые эмбеддинги ограничены.
     const deadline = Date.now() + 20000
     let dirty = false
-    for (const want of wanted) {
+    for (let wi = 0; wi < wanted.length; wi += 1) {
+      const want = wanted[wi]
+      if (onStep) onStep(wi, wanted.length)
       let songs = []
       try {
         const j = await ndRestJson(ndBase, ndAuth, '/search3?query=' + encodeURIComponent(want) + '&songCount=25&artistCount=0&albumCount=0')
@@ -395,8 +401,29 @@ const server = http.createServer(async (req, res) => {
       }
       if (vecs.length) out.set(want, { vecs })
     }
+    if (onStep) onStep(wanted.length, wanted.length)
     if (dirty) saveLibVectors()
     return out
+  }
+  /** Сборка профиля онбординга в фоне: ответ отдаём сразу, векторы — по прогрессу. */
+  function startOnboardingProfile(db, choice) {
+    const job = { running: true, done: 0, total: (choice.artists || []).length, artists: 0, evidence: 0, saved: false, error: '', ts: Date.now() }
+    globalThis.__onbJob = job
+    ;(async () => {
+      try {
+        const extras = await libraryArtistVectors(choice.artists, (n) => { job.done = n })
+        const p = db ? buildOnboardingProfile(db, choice, { artistExtras: extras }) : { clusters: 0, artists: 0, evidence: 0 }
+        if (p && p.vec) saveProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'), p)
+        job.artists = p.artists || 0
+        job.evidence = p.evidence || 0
+        job.saved = Boolean(p && p.vec)
+      } catch (e) {
+        job.error = String((e && e.message) || e).slice(0, 200)
+      } finally {
+        job.running = false
+        job.ts = Date.now()
+      }
+    })()
   }
   function editDistanceAtMost(a, b, max) {
     if (Math.abs(a.length - b.length) > max) return max + 1
@@ -1170,6 +1197,10 @@ if (url.pathname === '/onboarding/status') {
   return json(res, 200, { done: Boolean(prof), evidence: prof ? prof.evidence : 0, ts: prof ? prof.ts : 0 })
 }
 
+if (url.pathname === '/onboarding/progress') {
+  return json(res, 200, globalThis.__onbJob || onbJobEmpty())
+}
+
 if (url.pathname === '/onboarding/clusters') {
   const db = getCatalog()
   if (!db) return json(res, 503, { error: 'каталог недоступен' })
@@ -1231,7 +1262,7 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
   if (!originAllowed(req, url)) return json(res, 403, { error: 'forbidden' })
   let raw = ''
   req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
-  req.on('end', async () => {
+  req.on('end', () => {
     try {
       const input = JSON.parse(raw || '{}')
       const db = getCatalog()
@@ -1247,17 +1278,10 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
         } catch (e) { console.error('onboarding cluster snapshot:', String((e && e.message) || e)) }
       }
       const choice = saveChoice(path.join(process.cwd(), 'data', 'onboarding.json'), choiceInput)
-      // Вкус из нескольких источников: артист может быть только в библиотеке, не в каталоге.
-      let artistExtras = null
-      try {
-        artistExtras = await libraryArtistVectors(choice && choice.artists)
-      } catch (e) {
-        console.error('onboarding extras:', String((e && e.message) || e))
-        artistExtras = new Map()
-      }
-      const p = db ? buildOnboardingProfile(db, choice, { artistExtras }) : { clusters: 0, artists: 0, evidence: 0 }
-      if (p && p.vec) saveProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'), p)
-      return json(res, 200, { ok: true, clusters: p.clusters, artists: p.artists, evidence: p.evidence, saved: Boolean(p && p.vec) })
+      // Вкус из нескольких источников: артист может быть только в библиотеке/онлайне.
+      // Эмбеддинги не держим в запросе — считаем фоном, интерфейс показывает прогресс.
+      startOnboardingProfile(db, choice)
+      return json(res, 200, { ok: true, pending: true, artists: 0, evidence: 0, saved: false })
     } catch (e) {
       return json(res, 400, { error: String((e && e.message) || e).slice(0, 200) })
     }
