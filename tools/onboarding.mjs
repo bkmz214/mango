@@ -367,6 +367,9 @@ function tagLabel(tag) {
  * Плитки стилей: группируем по тегу сидинга, а не по k-means.
  * Так плитка называется «Фонк», а не «Avicii».
  */
+/** Обычные, «широкие» жанры — идут первыми, дальше ниша по объёму. */
+const BASE_TAGS = ['hip hop', 'russian rap', 'trap', 'house', 'techno', 'edm', 'drum and bass', 'dubstep', 'alt rock', 'indie rock', 'phonk', 'lo-fi beats', 'chillout', 'ambient', 'trance', 'trip hop']
+const BASE_INDEX = new Map(BASE_TAGS.map((t, i) => [t, i]))
 export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
   const rows = listWithVectors(db);
   const groups = new Map();
@@ -390,7 +393,8 @@ export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
       samples: members.slice(0, 6).map((m) => ({ id: m.id, artist: m.artist, title: m.title })),
     });
   }
-  return tiles.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)).slice(0, limit);
+  const rank = (t) => (BASE_INDEX.has(t) ? BASE_INDEX.get(t) : BASE_TAGS.length + 100)
+  return tiles.sort((a, b) => rank(a.tag) - rank(b.tag) || b.count - a.count || a.label.localeCompare(b.label)).slice(0, limit);
 }
 
 /** Средний вектор треков выбранных стилей. */

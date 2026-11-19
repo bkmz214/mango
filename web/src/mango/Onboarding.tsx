@@ -72,7 +72,6 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<OnboardingChoice | null>(null);
-  const [broken, setBroken] = useState<number[]>([]);
   const [sugg, setSugg] = useState<{ name: string; count: number }[]>([]);
   const [popular, setPopular] = useState<{ name: string; count: number }[]>([]);
   const [suggOpen, setSuggOpen] = useState(false);
@@ -269,23 +268,8 @@ export default function Onboarding({ onDone }: { onDone: (choice: OnboardingChoi
                     disabled={disabled}
                     onClick={() => toggle(c.id)}
                   >
-                    <span className="onb-art">
-                      {c.cover_url && !broken.includes(c.id) ? (
-                        <img
-                          src={c.cover_url}
-                          alt=""
-                          loading="lazy"
-                          onError={() => setBroken((prev) => [...prev, c.id])}
-                        />
-                      ) : (
-                        <span className="onb-mono" aria-hidden="true">
-                          {c.label.slice(0, 1).toUpperCase()}
-                        </span>
-                      )}
-                      {on && <span className="onb-tick" aria-hidden="true" />}
-                    </span>
+                    {on && <span className="onb-tick" aria-hidden="true" />}
                     <span className="onb-tile-label">{c.label}</span>
-                    <span className="onb-tile-meta">{c.count} треков</span>
                   </button>
                 );
               })}
