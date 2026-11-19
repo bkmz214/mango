@@ -12,6 +12,7 @@ import {
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubAudioUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
 } from './../api'
+import Onboarding, { type OnboardingChoice } from './Onboarding'
 
 type Tab = 'wave' | 'search' | 'library' | 'playlists' | 'import'
 type Item = {
@@ -252,6 +253,7 @@ export default function App2() {
   const [plPick, setPlPick] = useState<PickItem | null>(null)
   const [plPickAt, setPlPickAt] = useState({ x: 0, y: 0 })
   const [ctxMenu, setCtxMenu] = useState<CtxState | null>(null)
+  const [onbDone, setOnbDone] = useState<boolean>(() => { try { return Boolean(localStorage.getItem('onb-choice')) } catch { return true } })
   const [stars, setStars] = useState<Record<string, boolean>>({})
   const [likedList, setLikedList] = useState<Song[]>([])
   const [weekly, setWeekly] = useState<{ artist: string; title: string; score: number }[]>([])
@@ -956,6 +958,15 @@ export default function App2() {
 
   return (
     <div className="shell">
+      {!onbDone && (
+        <Onboarding
+          onDone={(c: OnboardingChoice) => {
+            try { localStorage.setItem('onb-choice', JSON.stringify(c)) } catch { /* ignore */ }
+            setOnbDone(true)
+            setNote('Вкус собран — волна учитывает твой выбор')
+          }}
+        />
+      )}
       <aside className="side">
         <div className="brand">
           <div className="brand-orb">🥭</div>

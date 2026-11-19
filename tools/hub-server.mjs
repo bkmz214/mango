@@ -9,6 +9,7 @@ import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
 import { openCatalog, countWithVectors } from './catalog.mjs'
 import { buildProfile, rankCatalog, profileFromSeed, exclusionSet } from './wave-catalog.mjs'
+import { buildClusters, buildOnboardingProfile, saveChoice, readChoice } from './onboarding.mjs'
 
 const PORT = 4540
 const AUDIO_CACHE = 'C:/Users/bkmz214/Desktop/deep/musichub/.tmp/audio'
@@ -866,6 +867,36 @@ const CATALOG_MIN = Math.max(1, Number(process.env.WAVE_CATALOG_MIN || 100))
 let catalogDb = null
 let catalogChecked = 0
 
+// Онбординг: кластеры каталога и выбор пользователя (холодный старт).
+if (url.pathname === '/onboarding/clusters') {
+  const db = getCatalog()
+  if (!db) return json(res, 503, { error: 'каталог недоступен' })
+  try {
+    return json(res, 200, buildClusters(db, { k: 12, perCluster: 40 }))
+  } catch (e) {
+    return json(res, 500, { error: String((e && e.message) || e).slice(0, 200) })
+  }
+}
+
+if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
+  if (!originAllowed(req, url)) return json(res, 403, { error: 'forbidden' })
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
+  req.on('end', () => {
+    try {
+      const choice = saveChoice(path.join(process.cwd(), 'data', 'onboarding.json'), JSON.parse(raw || '{}'))
+      const db = getCatalog()
+      const p = db ? buildOnboardingProfile(db, choice) : { clusters: 0, artists: 0, evidence: 0 }
+      return json(res, 200, { ok: true, clusters: p.clusters, artists: p.artists, evidence: p.evidence })
+    } catch (e) {
+      return json(res, 400, { error: String((e && e.message) || e).slice(0, 200) })
+    }
+  })
+  return
+}
+
+// Каталог открывается ниже; объявления вынесены вверх, чтобы /onboarding/* не ловил TDZ.
+
 function getCatalog() {
   if (catalogDb) return catalogDb
   if (Date.now() - catalogChecked < 60000) return null
@@ -901,7 +932,17 @@ function catalogWave(events, limit, seedParam) {
   const withVectors = countWithVectors(db)
   if (withVectors < CATALOG_MIN) return null
   const seedId = Number(seedParam || 0)
-  const profile = seedId ? profileFromSeed(db, seedId) : buildProfile(db, events)
+  let profile = seedId ? profileFromSeed(db, seedId) : buildProfile(db, events)
+  // Нет истории? Берём профиль онбординга: волна не должна быть случайной с первого запуска.
+  if (!seedId && !(profile && profile.vec)) {
+    try {
+      const choice = readChoice(path.join(process.cwd(), 'data', 'onboarding.json'))
+      if (choice && ((choice.clusterIds && choice.clusterIds.length) || (choice.artists && choice.artists.length))) {
+        const onb = buildOnboardingProfile(db, choice)
+        if (onb && onb.vec) profile = onb
+      }
+    } catch { /* нет онбординга — обычный путь */ }
+  }
   const rows = rankCatalog(db, { profile, limit, excludeIds: exclusionSet(events) })
   if (!rows.length) return null
   return {
