@@ -581,3 +581,11 @@ button:focus:not(:focus-visible) { outline: none; }
   .rail-wrap, .rail-wrap.closed { transition: none !important; }
 }
 
+
+/* Переключатель источника волны: активный режим видно сразу. */
+.wave-scope { display: inline-flex; gap: 6px; margin-left: 4px; }
+.wave-scope .btn.on {
+  border-color: var(--accent, #ff7a3d);
+  color: var(--accent, #ff7a3d);
+  background: rgba(255, 122, 61, .14);
+}

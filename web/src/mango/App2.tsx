@@ -597,11 +597,15 @@ export default function App2() {
     }
   }, [pos, lyrics.length])
 
+  // Источник волны: свой контур или свой + фонд. Выбор переживает перезапуск.
+  const [waveScope, setWaveScope] = useState<'all' | 'own'>(() => (localStorage.getItem('mango.waveScope') === 'own' ? 'own' : 'all'))
+  useEffect(() => { localStorage.setItem('mango.waveScope', waveScope) }, [waveScope])
+
   // --- wave ---
-  async function startWave(seed?: string) {
+  async function startWave(seed?: string, scopeArg?: 'all' | 'own') {
     setWaveLoading(true)
     try {
-      const r = await hubWave(24, seed)
+      const r = await hubWave(24, seed, scopeArg || waveScope)
       if (!r.length) { setNote('Волна пуста — в библиотеке нет треков с векторами'); return }
       const items = r.map(hubToItem)
       const fresh = items.filter((x) => !recentRef.current.includes(x.key))
@@ -1094,6 +1098,24 @@ export default function App2() {
                       <PlayGlyph />
                     </button>
                     <button className="btn" onClick={() => startWave()}>Обновить</button>
+                    <span className="wave-scope" role="group" aria-label="Источник волны">
+                      <button
+                        className={'btn' + (waveScope === 'all' ? ' on' : '')}
+                        aria-pressed={waveScope === 'all'}
+                        data-tip="Свои треки и новое из фонда"
+                        onClick={() => { setWaveScope('all'); startWave(undefined, 'all') }}
+                      >
+                        С новым
+                      </button>
+                      <button
+                        className={'btn' + (waveScope === 'own' ? ' on' : '')}
+                        aria-pressed={waveScope === 'own'}
+                        data-tip="Только библиотека и история"
+                        onClick={() => { setWaveScope('own'); startWave(undefined, 'own') }}
+                      >
+                        Только моё
+                      </button>
+                    </span>
                     <button className="btn" onClick={() => setBig(true)}>Большой экран</button>
                   </div>
                 </div>

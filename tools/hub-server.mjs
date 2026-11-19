@@ -1358,7 +1358,9 @@ if (url.pathname === '/wave') {
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
   try {
     const { events } = readListen()
-    const fromCatalog = catalogWave(events, limit, url.searchParams.get('seed'))
+    // scope=own — «только моё»: фонд не участвует, волна целиком из библиотеки и истории.
+    const scope = url.searchParams.get('scope') === 'own' ? 'own' : 'all'
+    const fromCatalog = scope === 'own' ? null : catalogWave(events, limit, url.searchParams.get('seed'))
     if (fromCatalog) return json(res, 200, fromCatalog)
     let feats = {}
     try { feats = JSON.parse(fs.readFileSync(FEATURES, 'utf8')) } catch { feats = {} }
