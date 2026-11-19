@@ -103,7 +103,7 @@ export function listMissingVectors(db, limit = 50) {
 export function listWithVectors(db) {
   const rows = db
     .prepare(
-      `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.deezer_id, v.dim, v.vec
+      `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.deezer_id, t.popularity, v.dim, v.vec
        FROM tracks t JOIN vectors v ON v.track_id = t.id`,
     )
     .all();

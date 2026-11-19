@@ -1,0 +1,131 @@
+import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog.mjs';
+
+const WEIGHTS = { finish: 1, like: 2, start: 0.15, skip: -0.5, dislike: -2 };
+const DAY = 86400000;
+
+export function cosine(a, b) {
+  if (!a || !b) return 0;
+  const n = Math.min(a.length, b.length);
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < n; i += 1) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  if (na === 0 || nb === 0) return 0;
+  return dot / Math.sqrt(na * nb);
+}
+
+function normalize(vec) {
+  let n = 0;
+  for (const v of vec) n += v * v;
+  n = Math.sqrt(n);
+  if (n === 0) return vec;
+  for (let i = 0; i < vec.length; i += 1) vec[i] /= n;
+  return vec;
+}
+
+/**
+ * Профиль вкуса: взвешенная сумма векторов прослушанного, с затуханием по времени.
+ * Прослушивание локального трека засчитывается, если такой же трек есть в каталоге
+ * (совпадение по нормализованному artist+title).
+ */
+export function buildProfile(db, events, { decayDays = 21, now = Date.now() } = {}) {
+  const byKey = new Map();
+  for (const row of listWithVectors(db)) byKey.set(normalizeKey(row.artist, row.title), row.vec);
+
+  let acc = null;
+  let evidence = 0;
+  const artists = new Map();
+
+  for (const ev of events || []) {
+    const type = ev.type || ev.kind;
+    const weight = WEIGHTS[type];
+    if (!weight) continue;
+    const vec = ev.catalogId ? getVector(db, ev.catalogId) : byKey.get(normalizeKey(ev.artist, ev.title));
+    if (!vec) continue;
+    if (!acc) acc = new Float32Array(vec.length);
+    if (vec.length !== acc.length) continue;
+    const ageDays = Math.max(0, (now - (ev.ts || now)) / DAY);
+    const decay = Math.exp(-ageDays / decayDays);
+    if (type === 'dislike') artists.set(ev.artist, (artists.get(ev.artist) || 0) - 1);
+    if (type === 'like') artists.set(ev.artist, (artists.get(ev.artist) || 0) + 1);
+    for (let i = 0; i < acc.length; i += 1) acc[i] += vec[i] * weight * decay;
+    evidence += Math.abs(weight) * decay;
+  }
+
+  const topArtists = [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name);
+  return { vec: acc ? normalize(acc) : null, evidence: Math.round(evidence * 100) / 100, topArtists };
+}
+
+/** Радио от трека: вектор одного трека вместо профиля. */
+export function profileFromSeed(db, trackId) {
+  const vec = getVector(db, trackId);
+  return vec ? { vec: normalize(Float32Array.from(vec)), evidence: 1, topArtists: [] } : null;
+}
+
+/**
+ * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
+ * не больше perArtist треков на исполнителя.
+ */
+export function rankCatalog(db, { profile, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт' }) {
+  const rows = listWithVectors(db).filter((r) => !excludeIds.has(r.id));
+  if (!profile) {
+    return rows
+      .sort((a, b) => (b.popularity || 0) - (a.popularity || 0))
+      .slice(0, limit)
+      .map((r) => ({ ...r, score: 0, reason: reasonWhenEmpty }));
+  }
+
+  const scored = rows.map((r) => ({ ...r, base: cosine(profile, r.vec) }));
+  scored.sort((a, b) => b.base - a.base);
+
+  const chosen = [];
+  const artistCount = new Map();
+  const pool = [...scored];
+
+  while (chosen.length < limit && pool.length > 0) {
+    let bestIdx = -1;
+    let bestScore = -Infinity;
+    for (let i = 0; i < pool.length; i += 1) {
+      const cand = pool[i];
+      if ((artistCount.get(cand.artist) || 0) >= perArtist) continue;
+      const maxSim = chosen.length === 0 ? 0 : Math.max(...chosen.map((c) => cosine(c.vec, cand.vec)));
+      const score = 0.75 * cand.base + 0.25 * (1 - maxSim);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) break;
+    const picked = pool.splice(bestIdx, 1)[0];
+    artistCount.set(picked.artist, (artistCount.get(picked.artist) || 0) + 1);
+    chosen.push({
+      id: picked.id,
+      deezer_id: picked.deezer_id,
+      artist: picked.artist,
+      title: picked.title,
+      album: picked.album,
+      preview_url: picked.preview_url,
+      score: Math.round(bestScore * 1000) / 1000,
+      reason: picked.base > 0.6 ? 'похоже на твой вкус' : 'новое для тебя',
+      vec: picked.vec,
+    });
+  }
+
+  return chosen.map(({ vec, ...rest }) => rest);
+}
+
+/** Слушанное за последние N дней и дизлайкнутое — не повторять. */
+export function exclusionSet(events, { days = 14, now = Date.now() } = {}) {
+  const set = new Set();
+  for (const ev of events || []) {
+    const isRecent = now - (ev.ts || 0) < days * DAY;
+    const disliked = ev.type === 'dislike' || ev.kind === 'dislike';
+    if (!isRecent && !disliked) continue;
+    if (ev.catalogId) set.add(ev.catalogId);
+  }
+  return set;
+}
