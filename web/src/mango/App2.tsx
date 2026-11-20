@@ -8,7 +8,7 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import type { Album, HubMedia, Playlist, Song } from './../api'
 import {
-  addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover,
+  addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubAudioUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
 } from './../api'
@@ -254,6 +254,12 @@ export default function App2() {
   const [pls, setPls] = useState<Playlist[]>([])
   const [plOpen, setPlOpen] = useState<Playlist | null>(null)
   const [coverVer, setCoverVer] = useState(0)
+  const [coverMap, setCoverMap] = useState<Record<string, string>>({})
+  const coverPickRef = useRef<HTMLInputElement | null>(null)
+  const coverTargetRef = useRef<{ artist: string; title: string } | null>(null)
+
+  const coverKeyOf = (artist?: string, title?: string) => normWords(artist || '') + '|' + normWords(title || '')
+  useEffect(() => { trackCovers().then(setCoverMap).catch(() => {}) }, [])
   const [plSongs, setPlSongs] = useState<Song[]>([])
   const [plPick, setPlPick] = useState<PickItem | null>(null)
   const [plPickAt, setPlPickAt] = useState({ x: 0, y: 0 })
@@ -986,7 +992,11 @@ export default function App2() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const libItems = useMemo(() => lib.map(songToItem), [lib])
+  const libItems = useMemo(() => lib.map((s) => {
+    const it = songToItem(s)
+    const own = coverMap[coverKeyOf(it.artist, it.title)]
+    return own ? { ...it, cover: own } : it
+  }), [lib, coverMap])
   const mixItems = useMemo<(Item & { reason?: string })[]>(
     () => (mix?.results ?? []).map((m) => ({
       key: 'mx:' + (m.songId || (m.artist || '') + '|' + (m.title || '')),
@@ -1644,6 +1654,13 @@ export default function App2() {
           <div className="pick-back" onClick={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); setCtxMenu(null) }} />
           <div className="ctx-menu" style={{ left: Math.min(ctxMenu.x, Math.max(16, window.innerWidth - 240)), top: Math.min(ctxMenu.y, Math.max(16, window.innerHeight - 200)) }}>
             <button className="ctx-row" onClick={() => { const c = ctxMenu; if (c) openPick({ ...c.item }, c.x, c.y) }}>В плейлист…</button>
+            <button className="ctx-row" onClick={() => {
+              const c = ctxMenu
+              if (!c) return
+              coverTargetRef.current = { artist: c.item.artist || '', title: c.item.title || '' }
+              setCtxMenu(null)
+              coverPickRef.current?.click()
+            }}>Своя обложка…</button>
             {String(ctxMenu.item.key || '').startsWith('cat:') && (
               <button className="ctx-row" onClick={() => { const c = ctxMenu; if (!c) return; const id = String(c.item.key || '').slice(4); setCtxMenu(null); startWave(id) }}>Радио от трека</button>
             )}
@@ -1733,6 +1750,32 @@ export default function App2() {
           </div>
         </div>
       )}
+
+      <input
+        ref={coverPickRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        hidden
+        onChange={async (e) => {
+          const f = e.target.files && e.target.files[0]
+          e.target.value = ''
+          const t = coverTargetRef.current
+          if (!f || !t) return
+          if (f.size > 4 * 1024 * 1024) { setNote('Картинка больше 4 МБ'); return }
+          try {
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const fr = new FileReader()
+              fr.onload = () => resolve(String(fr.result || ''))
+              fr.onerror = () => reject(new Error('не прочитал файл'))
+              fr.readAsDataURL(f)
+            })
+            const url = await setTrackCover(t.artist, t.title, dataUrl)
+            setCoverMap(await trackCovers())
+            setQueue((q) => q.map((x) => (x.artist === t.artist && x.title === t.title ? { ...x, cover: url } : x)))
+            setNote('Обложка трека обновлена')
+          } catch (err) { setNote(String(err)) }
+        }}
+      />
 
       <input
         ref={fileRef}

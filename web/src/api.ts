@@ -177,6 +177,29 @@ export async function searchSongsDeep(q: string): Promise<Song[]> {
   return rankByTitle([...seen.values()], q).slice(0, 150)
 }
 
+/** Свои обложки треков: ключ — нормализованные `artist|title`. */
+export async function trackCovers(): Promise<Record<string, string>> {
+  try {
+    const raw = await (await fetch('http://127.0.0.1:4540/track-cover')).text()
+    const j = JSON.parse(raw)
+    return (j && j.covers) || {}
+  } catch {
+    return {}
+  }
+}
+
+/** Поставить свою обложку треку. dataUrl пустой — сбросить. */
+export async function setTrackCover(artist: string, title: string, dataUrl: string): Promise<string> {
+  const r = await fetch('http://127.0.0.1:4540/track-cover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ artist, title, dataUrl }),
+  })
+  const j = await r.json().catch(() => ({} as any))
+  if (!r.ok) throw new Error((j && j.error) || 'не удалось сохранить обложку')
+  return (j && j.cover) || ''
+}
+
 /** Своя обложка плейлиста. Пустая строка — вернуть автоматическую (последний трек). */
 export async function setPlaylistCover(id: string, cover: string): Promise<void> {
   const r = await fetch('http://127.0.0.1:4540/playlist-cover', {

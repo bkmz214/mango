@@ -260,7 +260,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .card { text-align: left; display: flex; flex-direction: column; gap: 8px; border-radius: var(--r-md); }
 .card-art {
   width: 100%; aspect-ratio: 1/1; border-radius: var(--r-md);
-  background: var(--card-hi) center/cover no-repeat;
+  background: var(--card-hi) url("/default-cover.jpg") center/cover no-repeat;
   transition: transform var(--dur-2) var(--ease), filter var(--dur-2) var(--ease);
 }
 .card:hover .card-art { filter: brightness(1.06); }
@@ -304,7 +304,7 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 .track:hover { background: rgba(255,255,255,.055); }
 .track-num { width: 22px; font-size: 12.5px; color: var(--txt-3); text-align: right; flex: none; }
-.cover { width: 46px; height: 46px; border-radius: 10px; flex: none; background: var(--card-hi) center/cover no-repeat; }
+.cover { width: 46px; height: 46px; border-radius: 10px; flex: none; background: var(--card-hi) url("/default-cover.jpg") center/cover no-repeat; }
 .track-main { flex: 1; min-width: 0; }
 .track-title { font-size: 14.5px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .track-sub { font-size: 12.5px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -326,7 +326,7 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 .now { display: flex; align-items: center; gap: 13px; min-width: 0; }
 .now-info { min-width: 0; flex: 1; }
-.now-cover { width: 54px; height: 54px; border-radius: 12px; flex: none; background: var(--grad) center/cover no-repeat; }
+.now-cover { width: 54px; height: 54px; border-radius: 12px; flex: none; background: var(--card-hi) url("/default-cover.jpg") center/cover no-repeat; }
 .now-title { font-size: 14.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .now-sub { font-size: 12.5px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 

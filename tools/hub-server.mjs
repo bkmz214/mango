@@ -4,6 +4,7 @@ import http from 'node:http'
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
+import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
@@ -497,6 +498,80 @@ const server = http.createServer(async (req, res) => {
     } catch { /* обложка не критична */ }
   }
 
+  // --- свои обложки треков: ключ = нормализованные artist|title ---
+  const COVERS_DIR = path.join(path.dirname(FEATURES), 'covers')
+  const TRACK_COVERS_FILE = path.join(path.dirname(FEATURES), 'track-covers.json')
+  function readTrackCovers() { try { return JSON.parse(fs.readFileSync(TRACK_COVERS_FILE, 'utf8')) || {} } catch { return {} } }
+  function writeTrackCovers(map) {
+    try {
+      fs.mkdirSync(path.dirname(TRACK_COVERS_FILE), { recursive: true })
+      fs.writeFileSync(TRACK_COVERS_FILE, JSON.stringify(map, null, 1))
+    } catch { /* обложки не критичны */ }
+  }
+  function coverKey(artist, title) {
+    const norm = (x) => String(x || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/gi, ' ').trim()
+    return norm(artist) + '|' + norm(title)
+  }
+  function coverUrlOf(fileName) {
+    return 'http://127.0.0.1:' + PORT + '/track-cover/' + fileName
+  }
+  /** Накладывает свои обложки на список треков (не трогает позиции без обложки). */
+  function applyTrackCovers(items) {
+    const map = readTrackCovers()
+    if (!Object.keys(map).length) return items
+    return (items || []).map((it) => {
+      const f = map[coverKey(it.artist, it.title)]
+      return f ? { ...it, cover: coverUrlOf(f) } : it
+    })
+  }
+
+  // Отдать файл своей обложки.
+  if (url.pathname.startsWith('/track-cover/')) {
+    const name = path.basename(url.pathname.slice('/track-cover/'.length))
+    try {
+      const buf = fs.readFileSync(path.join(COVERS_DIR, name))
+      res.writeHead(200, { 'Content-Type': sniffImage(buf) || 'image/jpeg', 'Cache-Control': 'public, max-age=31536000' })
+      return res.end(buf)
+    } catch { return json(res, 404, { error: 'нет обложки' }) }
+  }
+
+  // Карта своих обложек для клиента (нужна для треков из Navidrome).
+  if (url.pathname === '/track-cover' && req.method === 'GET') {
+    const map = readTrackCovers()
+    const covers = {}
+    for (const [k, f] of Object.entries(map)) covers[k] = coverUrlOf(f)
+    return json(res, 200, { covers })
+  }
+
+  // Поставить свою обложку треку: POST {key|artist+title, dataUrl}. Без dataUrl — сброс.
+  if (url.pathname === '/track-cover' && req.method === 'POST') {
+    if (!originAllowed(req, url)) return json(res, 403, { error: 'origin запрещён' })
+    let raw = ''
+    req.on('data', (c) => { raw += c; if (raw.length > 8 * 1024 * 1024) req.destroy() })
+    req.on('end', () => {
+      try {
+        const b = JSON.parse(raw || '{}')
+        const key = b.key ? String(b.key) : coverKey(b.artist, b.title)
+        if (!key || key === '|') return json(res, 400, { error: 'нужны artist и title' })
+        const all = readTrackCovers()
+        const dataUrl = String(b.dataUrl || '')
+        if (!dataUrl) { delete all[key]; writeTrackCovers(all); return json(res, 200, { ok: true, cover: '' }) }
+        const m = /^data:(image\/(png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)
+        if (!m) return json(res, 400, { error: 'нужен png, jpeg, webp или gif' })
+        const buf = Buffer.from(m[3], 'base64')
+        if (buf.length < 256 || buf.length > 4 * 1024 * 1024) return json(res, 400, { error: 'размер 256 Б … 4 МБ' })
+        const ext = m[2] === 'jpeg' ? 'jpg' : m[2]
+        const name = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 24) + '.' + ext
+        fs.mkdirSync(COVERS_DIR, { recursive: true })
+        fs.writeFileSync(path.join(COVERS_DIR, name), buf)
+        all[key] = name
+        writeTrackCovers(all)
+        return json(res, 200, { ok: true, cover: coverUrlOf(name) })
+      } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+    })
+    return
+  }
+
   // Поставить свою обложку: POST {id, cover}. Пустой cover — сбросить, вернуть авто.
   if (url.pathname === '/playlist-cover' && req.method === 'POST') {
     if (!originAllowed(req, url)) return json(res, 403, { error: 'origin запрещён' })
@@ -847,7 +922,7 @@ if (url.pathname === '/ym-import' && req.method === 'POST') {
     const hit = cacheGet('cat:' + q)
     if (hit) return json(res, 200, { results: hit, cached: true })
     try {
-      const items = await catalogSearch(q)
+      const items = applyTrackCovers(await catalogSearch(q))
       cacheSet('cat:' + q, items)
       return json(res, 200, { results: items, total: items.length })
     } catch (e) {
@@ -1416,7 +1491,7 @@ if (url.pathname === '/history') {
       return cat && cat.cover_url ? { ...h, cover: cat.cover_url } : h
     })
     : list
-  return json(res, 200, { results })
+  return json(res, 200, { results: applyTrackCovers(results) })
 }
 
 function catalogItem(row) {
@@ -1476,7 +1551,7 @@ if (url.pathname === '/wave') {
     // scope=own — «только моё»: фонд не участвует, волна целиком из библиотеки и истории.
     const scope = url.searchParams.get('scope') === 'own' ? 'own' : 'all'
     const fromCatalog = scope === 'own' ? null : catalogWave(events, limit, url.searchParams.get('seed'))
-    if (fromCatalog) return json(res, 200, fromCatalog)
+    if (fromCatalog) return json(res, 200, { ...fromCatalog, results: applyTrackCovers(fromCatalog.results) })
     let feats = {}
     try { feats = JSON.parse(fs.readFileSync(FEATURES, 'utf8')) } catch { feats = {} }
     // rankMix сам собирает «стартовый» набор, если истории мало
@@ -1485,7 +1560,7 @@ if (url.pathname === '/wave') {
     try { map = await navidromeSongMap() } catch { map = null }
     const results = filterDisliked(mix.results.map((r) => localItem(r, map)))
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
-    return json(res, 200, { results, ready: mix.ready, evidence: mix.evidence })
+    return json(res, 200, { results: applyTrackCovers(results), ready: mix.ready, evidence: mix.evidence })
   } catch (e) {
     return json(res, 500, { error: e.message })
   }
@@ -1511,7 +1586,7 @@ if (url.pathname === '/mix') {
       return cat && cat.cover_url ? { ...it, cover: cat.cover_url } : it
     })
   }
-  return json(res, 200, { ready: mix.ready, evidence: mix.evidence, results })
+  return json(res, 200, { ready: mix.ready, evidence: mix.evidence, results: applyTrackCovers(results) })
 }
 
 if (url.pathname === '/weekly') {

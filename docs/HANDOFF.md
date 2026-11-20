@@ -78,6 +78,13 @@
   В UI кнопка «Обложка» в шапке плейлиста; пустая ссылка возвращает автоматическую.
 - `/history` тоже добирает обложку из каталога. Важно: роут с `getCatalog()` должен стоять
   НИЖЕ `let catalogDb` в теле обработчика, иначе TDZ (`Cannot access before initialization`).
+- Дефолтная обложка — `web/public/default-cover.jpg` (CSS-фон у `.cover`, `.card-art`, `.now-cover`):
+  показывается там, где раньше был пустой тёмный квадрат; градиент с инициалами (mono) остался у плиток.
+- Свои обложки треков: `/track-cover` GET (карта), POST `{artist,title,dataUrl}` (png/jpeg/webp/gif,
+  до 4 МБ, файлы в `data/covers`, карта в `data/track-covers.json`), GET `/track-cover/<файл>`.
+  Ключ — нормализованные `artist|title`; накладывается в /history, /mix, /wave, /search и на библиотеку
+  в UI. Пункт «Своя обложка…» в контекстном меню; выбор файла ограничен картинками.
+- Инпуты файлов: музыка — `accept="audio/*,..."`, картинки — `accept="image/png,image/jpeg,image/webp,image/gif"`.
 - Apple отдаёт превью как `audio/x-m4p` — Chromium такой MIME не играет, `/audio` переписывает в `audio/mp4`.
 
 ## Что уже работает
