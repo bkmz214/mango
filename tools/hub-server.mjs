@@ -10,7 +10,7 @@ import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from '.
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
 import { openCatalog, countWithVectors, findByKey, normalizeKey } from './catalog.mjs'
-import { buildProfile, rankCatalog, profileFromSeed, exclusionSet, blendProfiles } from './wave-catalog.mjs'
+import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles } from './wave-catalog.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
@@ -1619,8 +1619,16 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     }
     if (prior && prior.vec) profile = blendProfiles(prior, profile)
   }
+  // Несколько направлений вкуса: меломану один центроид даёт «среднее» по всем жанрам.
+  let multi = null
+  if (!seedId) {
+    try {
+      const built = buildProfiles(db, events, { libVectors: loadLibVectors() })
+      if (built && built.profiles && built.profiles.length > 1) multi = built.profiles
+    } catch { /* не смогли — работаем одним профилем */ }
+  }
   // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
-  const rows = rankCatalog(db, { profile, limit, excludeIds: heardIds(db, events, opts.onlyNew ? null : 14) })
+  const rows = rankCatalog(db, { profile, profiles: multi, limit, excludeIds: heardIds(db, events, opts.onlyNew ? null : 14) })
   if (!rows.length) return null
   return {
     results: rows.map(catalogItem),

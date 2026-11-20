@@ -4,7 +4,7 @@ import { rmSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
-import { blendProfiles, cosine, buildProfile, profileFromSeed, rankCatalog } from './wave-catalog.mjs';
+import { blendProfiles, cosine, buildProfile, buildProfiles, profileFromSeed, rankCatalog } from './wave-catalog.mjs';
 
 function freshDb(name) {
   const path = join(tmpdir(), `mango-wave-test-${name}-${process.pid}.db`);
@@ -140,4 +140,54 @@ test('rankCatalog: предфильтр не ломает выборку на б
   const perArtist = new Map();
   for (const r of res) perArtist.set(r.artist, (perArtist.get(r.artist) || 0) + 1);
   for (const [, n] of perArtist) assert.ok(n <= 2, 'perArtist соблюдён');
+});
+
+test('buildProfiles: два разных направления дают два профиля, а не середину', () => {
+  const db = freshDb('profiles-two');
+  const rap = [];
+  const dnb = [];
+  for (let i = 0; i < 6; i += 1) rap.push(addTrack(db, 'Rap' + i, 'r' + i, [1, 0.05 * i, 0]));
+  for (let i = 0; i < 6; i += 1) dnb.push(addTrack(db, 'Dnb' + i, 'd' + i, [0, 0.05 * i, 1]));
+  const now = Date.now();
+  const events = [
+    ...rap.map((id) => ({ type: 'like', catalogId: id, ts: now })),
+    ...dnb.map((id) => ({ type: 'like', catalogId: id, ts: now })),
+  ];
+  const { profiles, count } = buildProfiles(db, events, { maxProfiles: 5 });
+  assert.equal(count, 2, 'должно быть два направления');
+  assert.ok(profiles.every((p) => p.share > 0.3));
+  // каждый центроид ближе к своему жанру
+  const nearRap = profiles.filter((p) => cosine(p.vec, [1, 0, 0]) > cosine(p.vec, [0, 0, 1]));
+  assert.equal(nearRap.length, 1);
+});
+
+test('buildProfiles: один жанр — один профиль (поведение как раньше)', () => {
+  const db = freshDb('profiles-one');
+  const ids = [];
+  for (let i = 0; i < 8; i += 1) ids.push(addTrack(db, 'A' + i, 't' + i, [1, 0.02 * i, 0]));
+  const now = Date.now();
+  const { profiles, count } = buildProfiles(db, ids.map((id) => ({ type: 'like', catalogId: id, ts: now })));
+  assert.equal(count, 1);
+  assert.ok(cosine(profiles[0].vec, [1, 0, 0]) > 0.95);
+});
+
+test('rankCatalog с несколькими профилями: выдача содержит оба направления', () => {
+  const db = freshDb('rank-multi');
+  const now = Date.now();
+  const rapIds = [];
+  const dnbIds = [];
+  for (let i = 0; i < 5; i += 1) {
+    rapIds.push(addTrack(db, 'Rap' + i, 'r' + i, [1, 0.1 * i, 0]));
+    dnbIds.push(addTrack(db, 'Dnb' + i, 'd' + i, [0, 0.1 * i, 1]));
+  }
+  const events = [
+    ...rapIds.map((id) => ({ type: 'like', catalogId: id, ts: now })),
+    ...dnbIds.map((id) => ({ type: 'like', catalogId: id, ts: now })),
+  ];
+  const { profiles } = buildProfiles(db, events);
+  const res = rankCatalog(db, { profiles, limit: 6, perArtist: 2 });
+  assert.equal(res.length, 6);
+  const fromRap = res.filter((r) => r.id <= rapIds[rapIds.length - 1]).length;
+  const fromDnb = res.filter((r) => r.id >= dnbIds[0]).length;
+  assert.ok(fromRap >= 2 && fromDnb >= 2, `rap=${fromRap} dnb=${fromDnb}`);
 });

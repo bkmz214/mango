@@ -33,7 +33,8 @@ function normalize(vec) {
  * Прослушивание локального трека засчитывается, если такой же трек есть в каталоге
  * (совпадение по нормализованному artist+title).
  */
-export function buildProfile(db, events, { decayDays = 21, now = Date.now(), libVectors = null } = {}) {
+/** События → векторы с весами и затуханием. Общая часть для одного и для нескольких профилей. */
+function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVectors = null } = {}) {
   const byKey = new Map();
   for (const row of listWithVectors(db)) byKey.set(normalizeKey(row.artist, row.title), row.vec);
   // Локальные треки (PC-загрузки, импорт из Яндекса) в каталог не попадают — их векторы
@@ -47,10 +48,8 @@ export function buildProfile(db, events, { decayDays = 21, now = Date.now(), lib
     if (entry.artist && entry.title) libByKey.set(normalizeKey(entry.artist, entry.title), v);
   }
 
-  let acc = null;
-  let evidence = 0;
+  const rows = [];
   const artists = new Map();
-
   for (const ev of events || []) {
     const type = ev.type || ev.kind;
     const weight = WEIGHTS[type];
@@ -61,18 +60,131 @@ export function buildProfile(db, events, { decayDays = 21, now = Date.now(), lib
         || (ev.songId ? libById.get(String(ev.songId)) : null)
         || libByKey.get(normalizeKey(ev.artist, ev.title));
     if (!vec) continue;
-    if (!acc) acc = new Float32Array(vec.length);
-    if (vec.length !== acc.length) continue;
     const ageDays = Math.max(0, (now - (ev.ts || now)) / DAY);
     const decay = Math.exp(-ageDays / decayDays);
     if (type === 'dislike') artists.set(ev.artist, (artists.get(ev.artist) || 0) - 1);
     if (type === 'like') artists.set(ev.artist, (artists.get(ev.artist) || 0) + 1);
-    for (let i = 0; i < acc.length; i += 1) acc[i] += vec[i] * weight * decay;
-    evidence += Math.abs(weight) * decay;
+    rows.push({ vec, weight, decay, artist: ev.artist });
+  }
+  return { rows, artists };
+}
+
+function aggregateRows(rows, dim) {
+  let acc = null;
+  let evidence = 0;
+  for (const r of rows) {
+    if (r.vec.length !== dim) continue;
+    if (!acc) acc = new Float32Array(dim);
+    const w = r.weight * r.decay;
+    for (let i = 0; i < dim; i += 1) acc[i] += r.vec[i] * w;
+    evidence += r.weight * r.decay;
+  }
+  return { vec: acc ? normalize(acc) : null, evidence };
+}
+
+const round2 = (x) => Math.round(x * 100) / 100;
+
+export function buildProfile(db, events, opts = {}) {
+  const { rows, artists } = collectEvents(db, events, opts);
+  const dim = rows.length ? rows[0].vec.length : 0;
+  const { vec, evidence } = aggregateRows(rows, dim);
+  const topArtists = [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name);
+  return { vec, evidence: round2(evidence), topArtists };
+}
+
+/** k-means по векторам событий: инициализация «самый далёкий от уже выбранных». */
+function clusterVectors(rows, k, iters = 8) {
+  const centers = [rows[0].vec];
+  while (centers.length < k) {
+    let best = -1;
+    let bestSim = Infinity;
+    for (let i = 0; i < rows.length; i += 1) {
+      let sim = -Infinity;
+      for (const c of centers) {
+        const v = cosine(c, rows[i].vec);
+        if (v > sim) sim = v;
+      }
+      if (sim < bestSim) { bestSim = sim; best = i }
+    }
+    if (best < 0 || bestSim > 0.995) break; // направления почти совпали — лишний центроид не нужен
+    centers.push(rows[best].vec);
+  }
+  const assign = new Array(rows.length).fill(0);
+  const dim = rows[0].vec.length;
+  for (let it = 0; it < iters; it += 1) {
+    for (let i = 0; i < rows.length; i += 1) {
+      let bi = 0;
+      let bs = -Infinity;
+      for (let c = 0; c < centers.length; c += 1) {
+        const v = cosine(centers[c], rows[i].vec);
+        if (v > bs) { bs = v; bi = c }
+      }
+      assign[i] = bi;
+    }
+    for (let c = 0; c < centers.length; c += 1) {
+      const acc = new Float64Array(dim);
+      let n = 0;
+      for (let i = 0; i < rows.length; i += 1) {
+        if (assign[i] !== c) continue;
+        const w = Math.abs(rows[i].weight * rows[i].decay) || 1;
+        for (let d = 0; d < dim; d += 1) acc[d] += rows[i].vec[d] * w;
+        n += 1;
+      }
+      if (n) centers[c] = normalize(acc);
+    }
+  }
+  return { centers, assign };
+}
+
+/**
+ * Вкус как несколько направлений, а не одна средняя точка: у меlомана «среднее» по всем
+ * жанрам не значит ничего, а 3-5 центроидов дают каждому жанру своего кандидата.
+ */
+export function buildProfiles(db, events, { maxProfiles = 5, minShare = 0.08, ...opts } = {}) {
+  const { rows } = collectEvents(db, events, opts);
+  if (!rows.length) return { profiles: [], evidence: 0, count: 0 };
+  const dim = rows[0].vec.length;
+  const usable = rows.filter((r) => r.vec.length === dim);
+  if (!usable.length) return { profiles: [], evidence: 0, count: 0 };
+
+  const { assign } = clusterVectors(usable, Math.min(maxProfiles, usable.length));
+  const groups = new Map();
+  for (let i = 0; i < usable.length; i += 1) {
+    const c = assign[i];
+    if (!groups.has(c)) groups.set(c, []);
+    groups.get(c).push(usable[i]);
   }
 
-  const topArtists = [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name);
-  return { vec: acc ? normalize(acc) : null, evidence: Math.round(evidence * 100) / 100, topArtists };
+  const total = usable.reduce((a, r) => a + Math.abs(r.weight * r.decay), 0) || 1;
+  const profiles = [];
+  for (const members of groups.values()) {
+    const { vec, evidence } = aggregateRows(members, dim);
+    if (!vec) continue;
+    const artists = new Map();
+    for (const m of members) {
+      if (!m.artist || m.weight <= 0) continue;
+      artists.set(m.artist, (artists.get(m.artist) || 0) + m.weight * m.decay);
+    }
+    profiles.push({
+      vec,
+      evidence: round2(evidence),
+      share: round2(Math.abs(evidence) / total),
+      topArtists: [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n]) => n),
+    });
+  }
+
+  // Склеиваем направления, которые смотрят почти в одну сторону.
+  const merged = [];
+  for (const p of profiles.sort((a, b) => b.share - a.share)) {
+    const twin = merged.find((m) => cosine(m.vec, p.vec) > 0.97);
+    if (twin) {
+      twin.share = round2(twin.share + p.share);
+      twin.evidence = round2(twin.evidence + p.evidence);
+    } else merged.push(p);
+  }
+
+  const kept = merged.filter((p) => p.share >= minShare);
+  return { profiles: kept.length ? kept : merged.slice(0, 1), evidence: round2(total), count: kept.length };
 }
 
 /** Радио от трека: вектор одного трека вместо профиля. */
@@ -104,7 +216,28 @@ export function blendProfiles(prior, live, { half = 12 } = {}) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт' }) {
+export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт' }) {
+  // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
+  if (Array.isArray(profiles) && profiles.length > 1) {
+    const out = [];
+    const seen = new Set();
+    const per = Math.max(1, Math.ceil(limit / profiles.length));
+    const sorted = [...profiles].sort((a, b) => (b.share || 0) - (a.share || 0));
+    for (const p of sorted) {
+      if (out.length >= limit) break;
+      const take = Math.min(per, limit - out.length);
+      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty });
+      let added = 0;
+      for (const item of part) {
+        if (out.length >= limit || added >= take) break;
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        out.push(item);
+        added += 1;
+      }
+    }
+    return out;
+  }
   const profileVec = profile && profile.vec ? profile.vec : profile
   // Одна плоская матрица на каталог вместо чтения всех строк на каждый запрос:
   // раньше это давало 571 МБ RSS и 518 мс на 50k.
