@@ -124,3 +124,20 @@ test('rankCatalog: метки идут по месту в выдаче, а не 
   // оценки по-прежнему убывают
   for (let i = 1; i < res.length; i += 1) assert.ok(res[i].score <= res[i - 1].score + 1e-9);
 });
+
+test('rankCatalog: предфильтр не ломает выборку на большом каталоге', () => {
+  const db = freshDb('rank-shortlist');
+  const seeded = [];
+  for (let i = 0; i < 700; i += 1) {
+    // Нормированные векторы: чем меньше i, тем ближе к профилю [1,0,0].
+    const x = 1 - i / 800;
+    seeded.push(addTrack(db, 'Artist' + (i % 60), 'track' + i, [x, Math.sqrt(1 - x * x), 0]));
+  }
+  const res = rankCatalog(db, { profile: Float32Array.from([1, 0, 0]), limit: 20, perArtist: 2 });
+  assert.equal(res.length, 20);
+  assert.equal(res[0].id, seeded[0]); // ближайший по косинусу остаётся первым
+  assert.equal(new Set(res.map((r) => r.id)).size, 20); // без дублей
+  const perArtist = new Map();
+  for (const r of res) perArtist.set(r.artist, (perArtist.get(r.artist) || 0) + 1);
+  for (const [, n] of perArtist) assert.ok(n <= 2, 'perArtist соблюдён');
+});

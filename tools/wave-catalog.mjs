@@ -119,9 +119,13 @@ export function rankCatalog(db, { profile, limit = 20, perArtist = 2, excludeIds
   const scored = rows.map((r) => ({ ...r, base: cosine(profileVec, r.vec) }));
   scored.sort((a, b) => b.base - a.base);
 
+  // Предфильтр: MMR по всему каталогу — O(N · limit² · 512), на 50k это ~12 с (замер Фазы A).
+  // Косинус по всем стоит дёшево, а MMR гоняем только по верхушке — время перестаёт
+  // зависеть от размера каталога.
+  const shortlist = Math.max(limit * 25, 500);
   const chosen = [];
   const artistCount = new Map();
-  const pool = [...scored];
+  const pool = scored.length > shortlist ? scored.slice(0, shortlist) : [...scored];
 
   while (chosen.length < limit && pool.length > 0) {
     let bestIdx = -1;
