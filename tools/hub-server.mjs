@@ -937,7 +937,8 @@ if (url.pathname === '/ym-import' && req.method === 'POST') {
   }
 
 
-const ytUrlCache = new Map()
+// Тело обработчика выполняется заново на каждый запрос: кэш живёт только на globalThis.
+const ytUrlCache = (globalThis.__ytUrlCache ||= new Map())
 let sslCertFile = process.env.SSL_CERT_FILE || ''
 if (!sslCertFile) {
   // Синхронно: асинхронный вариант оставлял пустой SSL_CERT_FILE первому запросу,
@@ -1258,7 +1259,7 @@ async function navidromeSongMap() {
 
 // --- локальные станции: k-means по 28 мерам звука, без Яндекса ---
 const STATIONS_TTL = 10 * 60 * 1000
-const stationsCache = { at: 0, list: null, clusters: null }
+const stationsCache = (globalThis.__stationsCache ||= { at: 0, list: null, clusters: null })
 const STATION_NAMES = ['Ночное', 'Спокойное', 'Медленное', 'Разное', 'Танцевальное', 'Энергичное', 'Быстрое', 'Тяжёлое']
 
 function ndCoverUrl(coverArt) {
@@ -1728,6 +1729,28 @@ if (url.pathname === '/yt-warm') {
   return json(res, 200, { queued: true })
 }
 
+if (url.pathname === '/yt-prepare') {
+  // Предзагрузка «на будущее»: добываем прямой URL и открываем коннект к CDN, но файл не качаем.
+  // Нужна потому, что холодный старт упирается в 2.5 с yt-dlp + 2.5 с рукопожатия с CDN.
+  const artist = (url.searchParams.get('artist') || '').trim()
+  const title = (url.searchParams.get('title') || '').trim()
+  if (!title) return json(res, 400, { error: 'no title' })
+  const ckey = (artist + '|' + title).toLowerCase()
+  const cached = ytUrlCache.get(ckey)
+  if (cached && Date.now() - cached.at < 3 * 3600 * 1000) return json(res, 200, { ready: true, cached: true })
+  try {
+    const t0 = Date.now()
+    const direct = await ytDirect(artist, title)
+    if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
+    ytUrlCache.set(ckey, { url: direct, at: Date.now() })
+    // Лёгкий Range-запрос: поднимаем TLS/TCP к CDN, чтобы play не ждал рукопожатие.
+    try { const warm = await fetch(direct, { headers: { Range: 'bytes=0-1' }, signal: AbortSignal.timeout(8000) }); await warm.arrayBuffer() } catch { /* коннект не критичен */ }
+    return json(res, 200, { ready: true, ms: Date.now() - t0 })
+  } catch (e) {
+    return json(res, 502, { error: String((e && e.message) || e).slice(0, 140) })
+  }
+}
+
 if (url.pathname === '/yt-stream') {
   // Быстрый старт: не качаем файл целиком, а отдаём редирект на прокси с прямым URL.
   // Файловый /yt-audio остаётся фолбэком (и источником офлайн-кэша).
@@ -1735,7 +1758,16 @@ if (url.pathname === '/yt-stream') {
   const title = (url.searchParams.get('title') || '').trim()
   if (!title) return json(res, 400, { error: 'no title' })
   try {
+    // Тот же кэш, что у /yt-url: повторное включение и перемотка не ходят в yt-dlp.
+    const ckey = (artist + '|' + title).toLowerCase()
+    const cached = ytUrlCache.get(ckey)
+    if (cached && Date.now() - cached.at < 3 * 3600 * 1000) {
+      res.writeHead(302, { Location: '/audio?u=' + encodeURIComponent(cached.url), 'Cache-Control': 'no-store' })
+      return res.end()
+    }
     const direct = await ytDirect(artist, title)
+    if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
+    ytUrlCache.set(ckey, { url: direct, at: Date.now() })
     res.writeHead(302, { Location: '/audio?u=' + encodeURIComponent(direct), 'Cache-Control': 'no-store' })
     return res.end()
   } catch (e) {

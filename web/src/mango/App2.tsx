@@ -10,7 +10,7 @@ import type { Album, HubMedia, Playlist, Song } from './../api'
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
-  deleteLocalFile, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubAudioUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
+  deleteLocalFile, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
 
@@ -294,10 +294,11 @@ export default function App2() {
   // прогреваем звук следующих треков, чтобы play не ждал yt-dlp
   useEffect(() => {
     if (!queue.length) return
-    for (let i = idx; i < Math.min(idx + 4, queue.length); i++) {
+    // Готовим два трека вперёд: добываем ссылку и открываем коннект к CDN заранее.
+    for (let i = idx + 1; i < Math.min(idx + 3, queue.length); i++) {
       const it = queue[i]
       if (it?.songId || !it?.title) continue
-      fetch('http://127.0.0.1:4540/yt-warm?artist=' + encodeURIComponent(it.artist || '') + '&title=' + encodeURIComponent(it.title)).catch(() => {})
+      hubPrepare(it.artist || '', it.title).catch(() => {})
     }
   }, [queue, idx])
 
@@ -529,7 +530,15 @@ export default function App2() {
           try { url = await hubStreamUrl(current.ymId) } catch { url = '' }
           if (cancel) return
         }
-        if (!url && current.artist && current.title) url = hubAudioUrl(current.artist, current.title, quality)
+        // Стрим первым: файл /yt-audio качался целиком (5-7 с). Файл остаётся фолбэком.
+        if (!url && current.artist && current.title) {
+          const direct = await hubYtUrl(current.artist, current.title).catch(() => '')
+          if (cancel) return
+          url = direct ? 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(direct) : ''
+          if (!url) url = hubAudioUrl(current.artist, current.title, quality)
+          // Дисковый кэш пополняем в фоне: он же офлайн-копия.
+          fetch('http://127.0.0.1:4540/yt-warm?artist=' + encodeURIComponent(current.artist) + '&title=' + encodeURIComponent(current.title)).catch(() => {})
+        }
         if (!url && current.preview) url = current.preview
         if (cancel || !url || !audio.current) return
         srcKeyRef.current = current.key

@@ -623,6 +623,19 @@ export function hubAudioUrl(artist: string, title: string, quality: 'high' | 'ec
   return HUB_BASE + '/yt-audio?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title) + '&q=' + quality
 }
 
+/** Готовый к проигрыванию URL: стрим через хаб с кэшем ссылок, без скачивания файла. */
+export function hubPlayUrl(artist: string, title: string): string {
+  return HUB_BASE + '/yt-stream?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title)
+}
+
+/** Прогрев следующего трека: URL в кэш хаба + открыть коннект к CDN. */
+export async function hubPrepare(artist: string, title: string): Promise<boolean> {
+  try {
+    const j = JSON.parse(await hubCall('/yt-prepare?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title)))
+    return !!j.ready
+  } catch { return false }
+}
+
 /** Прямой аудио-URL с YouTube (yt-dlp на стороне хаба) — чтобы не зависеть от подписки Яндекса. */
 export async function hubYtUrl(artist: string, title: string): Promise<string> {
   try {
