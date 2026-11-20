@@ -5,6 +5,7 @@
 import fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { openCatalog, upsertTrack, countTracks } from './catalog.mjs'
+import { artistKey, catalogArtists, readGraph } from './catalog-graph.mjs'
 
 const UA = 'MangoMusic/1.0 (+local personal music app)'
 
@@ -199,10 +200,12 @@ async function libraryArtists() {
 }
 
 function parseArgs(argv) {
-  const out = { artists: [], perArtist: 8, apply: false, clean: false, limit: 0, fromLibrary: false }
+  const out = { artists: [], perArtist: 8, apply: false, clean: false, limit: 0, fromLibrary: false, fromGraph: false, minTracks: 2 }
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i]
     if (a === '--from-library') out.fromLibrary = true
+    else if (a === '--from-graph') out.fromGraph = true
+    else if (a === '--min-tracks') out.minTracks = Number(argv[(i += 1)] || 2)
     else if (a === '--apply') out.apply = true
     else if (a === '--clean') out.clean = true
     else if (a === '--artists') out.artists.push(...String(argv[(i += 1)] || '').split(',').map((s) => s.trim()).filter(Boolean))
@@ -225,6 +228,22 @@ async function main() {
 
   let artists = [...opts.artists]
   if (opts.fromLibrary) artists = artists.concat(await libraryArtists())
+  if (opts.fromGraph) {
+    // Артисты из графа, которых в каталоге нет или почти нет: они и расширяют охват.
+    const graph = readGraph()
+    const have = new Map(catalogArtists(db).map((a) => [a.key, a.tracks]))
+    // Входящие связи = сколько артистов каталога назвали его похожим. Сидимся от самых связанных.
+    const indeg = new Map()
+    for (const node of Object.values(graph.nodes || {})) {
+      for (const toKey of Object.keys(node.related || {})) indeg.set(toKey, (indeg.get(toKey) || 0) + 1)
+    }
+    const fresh = Object.entries(graph.nodes || {})
+      .filter(([, n]) => (have.get(artistKey(n.name)) || 0) < opts.minTracks)
+      .sort((a, b) => (indeg.get(b[0]) || 0) - (indeg.get(a[0]) || 0))
+      .map(([, n]) => n.name)
+    console.log('из графа: артистов ' + Object.keys(graph.nodes || {}).length + ', новых для каталога ' + fresh.length)
+    artists = artists.concat(fresh)
+  }
   artists = [...new Set(artists.map((a) => a.trim()).filter(Boolean))]
   if (opts.limit) artists = artists.slice(0, opts.limit)
 
