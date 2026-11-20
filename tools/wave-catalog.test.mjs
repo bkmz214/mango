@@ -248,3 +248,41 @@ test('buildProfiles кэшируется: тот же журнал — тот ж
   const c = buildProfiles(db, more);
   assert.notEqual(c, b, 'журнал изменился — нужен пересчёт');
 });
+
+test('умный подбор: цельное свежее окно перевешивает историю', () => {
+  const db = freshDb('recent-coherent');
+  const now = Date.now();
+  const rap = [];
+  const jazz = [];
+  for (let i = 0; i < 10; i += 1) rap.push(addTrack(db, 'Rap' + i, 'r' + i, [1, 0.02 * i, 0]));
+  for (let i = 0; i < 10; i += 1) jazz.push(addTrack(db, 'Jazz' + i, 'j' + i, [0, 0.02 * i, 1]));
+  const events = [];
+  // история: давно только рэп
+  for (let i = 0; i < 10; i += 1) events.push({ type: 'like', catalogId: rap[i], ts: now - 40 * 86400000 });
+  // свежее окно: только джаз, цельно
+  for (let i = 0; i < 6; i += 1) events.push({ type: 'like', catalogId: jazz[i], ts: now - i * 60000 });
+  const { profiles } = buildProfiles(db, events, { recentWindow: 6 });
+  assert.equal(profiles.length, 2);
+  const jazzProfile = profiles.find((x) => cosine(x.vec, [0, 0, 1]) > cosine(x.vec, [1, 0, 0]));
+  const rapProfile = profiles.find((x) => x !== jazzProfile);
+  assert.ok(jazzProfile.share > rapProfile.share, 'свежий цельный джаз должен весить больше');
+});
+
+test('умный подбор: разбросанное свежее окно не перекашивает профиль', () => {
+  const db = freshDb('recent-scattered');
+  const now = Date.now();
+  const rap = [];
+  const jazz = [];
+  for (let i = 0; i < 8; i += 1) rap.push(addTrack(db, 'Rap' + i, 'r' + i, [1, 0.02 * i, 0]));
+  for (let i = 0; i < 8; i += 1) jazz.push(addTrack(db, 'Jazz' + i, 'j' + i, [0, 0.02 * i, 1]));
+  const events = [];
+  for (let i = 0; i < 8; i += 1) events.push({ type: 'like', catalogId: rap[i], ts: now - 30 * 86400000 });
+  for (let i = 0; i < 8; i += 1) events.push({ type: 'like', catalogId: jazz[i], ts: now - 30 * 86400000 });
+  // свежее окно: вперемешку рэп и джаз
+  for (let i = 0; i < 6; i += 1) {
+    events.push({ type: 'like', catalogId: i % 2 ? jazz[i] : rap[i], ts: now - i * 60000 });
+  }
+  const { profiles } = buildProfiles(db, events, { recentWindow: 6 });
+  const shares = profiles.map((x) => x.share).sort((a, b) => b - a);
+  assert.ok(shares[0] - shares[1] < 0.25, `при разбросе доли должны быть близки: ${shares.join('/')}`);
+});

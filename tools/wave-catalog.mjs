@@ -142,7 +142,7 @@ function clusterVectors(rows, k, iters = 8) {
  */
 const profilesMemo = new WeakMap(); // db -> { key, at, value }
 
-export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, ...opts } = {}) {
+export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, recentWindow = 30, ...opts } = {}) {
   // k-means пересчитывается на каждый запрос волны: на 81 событии это 47 мс, а на пределе
   // истории (5000 событий) выросло бы до секунд. Кэш по отпечатку журнала событий, TTL 60 с.
   const list = events || [];
@@ -160,6 +160,11 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, ..
   const usable = rows.filter((r) => r.vec.length === dim);
   if (!usable.length) return { profiles: [], evidence: 0, count: 0 };
 
+  // «Последнее» — не переключатель, а вес: если свежие прослушивания цельные (одно
+  // настроение), они перевешивают; если разбросаны по всему — профиль остаётся широким.
+  const recentStart = Math.max(0, usable.length - recentWindow);
+  for (let i = 0; i < usable.length; i += 1) usable[i].recent = i >= recentStart;
+
   const { assign } = clusterVectors(usable, Math.min(maxProfiles, usable.length));
   const groups = new Map();
   for (let i = 0; i < usable.length; i += 1) {
@@ -173,6 +178,13 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, ..
   for (const members of groups.values()) {
     const { vec, evidence } = aggregateRows(members, dim);
     if (!vec) continue;
+    let clusterEvidence = 0;
+    let clusterRecent = 0;
+    for (const m of members) {
+      const w = Math.abs(m.weight * m.decay);
+      clusterEvidence += w;
+      if (m.recent) clusterRecent += w;
+    }
     const artists = new Map();
     for (const m of members) {
       if (!m.artist || m.weight <= 0) continue;
@@ -182,6 +194,7 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, ..
       vec,
       evidence: round2(evidence),
       share: round2(Math.abs(evidence) / total),
+      recentShare: round2(clusterRecent / (clusterEvidence || 1)),
       topArtists: [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n]) => n),
     });
   }
@@ -193,7 +206,36 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, ..
     if (twin) {
       twin.share = round2(twin.share + p.share);
       twin.evidence = round2(twin.evidence + p.evidence);
+      twin.recentShare = round2((twin.recentShare + p.recentShare) / 2);
     } else merged.push(p);
+  }
+
+  // Цельность свежего окна: средний косинус к его собственному центроиду.
+  const recentRows = usable.filter((r) => r.recent);
+  let coherence = 0;
+  if (recentRows.length >= 2) {
+    const dim0 = recentRows[0].vec.length;
+    const acc = new Float64Array(dim0);
+    for (const r of recentRows) {
+      const w = Math.abs(r.weight * r.decay) || 1;
+      for (let d = 0; d < dim0; d += 1) acc[d] += r.vec[d] * w;
+    }
+    const center = normalize(acc);
+    let sum = 0;
+    for (const r of recentRows) sum += cosine(center, r.vec);
+    coherence = sum / recentRows.length;
+  }
+  // coherence 1 (одно настроение) -> множитель 1.4, coherence 0 (всё вперемешку) -> 0.6
+  const boost = 0.6 + 0.8 * Math.max(0, Math.min(1, coherence));
+  if (merged.length > 1) {
+    const sumBefore = merged.reduce((acc, p) => acc + p.share, 0) || 1;
+    for (const p of merged) {
+      const recent = Math.max(0, Math.min(1, p.recentShare || 0));
+      p.share = (p.share / sumBefore) * ((1 - recent) + recent * boost);
+    }
+    const sumAfter = merged.reduce((acc, p) => acc + p.share, 0) || 1;
+    for (const p of merged) p.share = round2(p.share / sumAfter);
+    merged.sort((x, y) => y.share - x.share);
   }
 
   const kept = merged.filter((p) => p.share >= minShare);

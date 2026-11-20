@@ -9,7 +9,7 @@ import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSea
 import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
-import { openCatalog, countWithVectors, findByKey, normalizeKey } from './catalog.mjs'
+import { openCatalog, countWithVectors, findByKey, getVector, normalizeKey } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles } from './wave-catalog.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
@@ -942,6 +942,17 @@ if (url.pathname === '/ym-import' && req.method === 'POST') {
 
 // Тело обработчика выполняется заново на каждый запрос: кэш живёт только на globalThis.
 const ytUrlCache = (globalThis.__ytUrlCache ||= new Map())
+
+// Векторы треков, которых нет в каталоге (онлайн-результаты поиска): считаем один раз и помним.
+const SEED_VEC_FILE = path.join(process.cwd(), 'data', 'seed-vectors.json')
+const seedVecs = (globalThis.__seedVectors ||= (() => {
+  try { return JSON.parse(fs.readFileSync(SEED_VEC_FILE, 'utf8')) } catch { return {} }
+})())
+let seedFlush = null
+function rememberSeedVec(key, vec, model, source) {
+  seedVecs[key] = { vec, model, source, at: Date.now() }
+  if (!seedFlush) seedFlush = setTimeout(() => { seedFlush = null; try { fs.writeFileSync(SEED_VEC_FILE, JSON.stringify(seedVecs)) } catch { /* не критично */ } }, 2000)
+}
 const perf = (globalThis.__perf ||= makeTimings(300))
 function timeIt(name, fn) {
   const t0 = Date.now()
@@ -1627,8 +1638,9 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   const withVectors = countWithVectors(db)
   if (withVectors < CATALOG_MIN) return null
   const seedId = Number(seedParam || 0)
-  let profile = seedId ? profileFromSeed(db, seedId) : buildProfile(db, events, { libVectors: loadLibVectors() })
-  if (!seedId) {
+  // Готовый вектор затравки (онлайн-трек) важнее id каталога.
+  let profile = opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : seedId ? profileFromSeed(db, seedId) : buildProfile(db, events, { libVectors: loadLibVectors() })
+  if (!seedId && !opts.seedVec) {
     // Онбординг — prior, поведение вытесняет его по мере evidence (3 трека не перебивают выбор).
     let prior = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
     if (!(prior && prior.vec)) {
@@ -1644,7 +1656,7 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   }
   // Несколько направлений вкуса: меломану один центроид даёт «среднее» по всем жанрам.
   let multi = null
-  if (!seedId) {
+  if (!seedId && !opts.seedVec) {
     try {
       const built = buildProfiles(db, events, { libVectors: loadLibVectors() })
       if (built && built.profiles && built.profiles.length > 1) multi = built.profiles
@@ -1694,6 +1706,63 @@ if (url.pathname === '/perf') {
   })
 }
 
+/** Вектор трека «по требованию»: каталог -> кэш -> превью Deezer/iTunes -> эмбеддер. */
+async function resolveSeedVector(artist, title) {
+  const key = normalizeKey(artist, title);
+  const db = getCatalog()
+  const row = db ? findByKey(db, artist, title) : null
+  if (row) {
+    const vec = getVector(db, row.id)
+    if (vec) return { vec: Array.from(vec), source: 'catalog', cached: false }
+  }
+  const memo = seedVecs[key]
+  if (memo && memo.vec) return { vec: memo.vec, source: memo.source, cached: true }
+
+  let preview = ''
+  let src = ''
+  try {
+    const dz = await deezerSearch((artist + ' ' + title).trim(), 3)
+    const hit = (dz || []).find((x) => x.preview)
+    if (hit) { preview = hit.preview; src = 'deezer' }
+  } catch { /* нет Deezer — пробуем iTunes */ }
+  if (!preview) {
+    const it = await itunesSearch((artist + ' ' + title).trim(), 3)
+    const hit = (it || []).find((x) => x.preview)
+    if (hit) { preview = hit.preview; src = 'itunes' }
+  }
+  if (!preview) return null
+
+  // Это действие пользователя, а не фон: снимаем паузу, иначе /embed ответит 503.
+  try { await fetch('http://127.0.0.1:8090/resume', { method: 'POST', signal: AbortSignal.timeout(3000) }); __embedderPaused = false } catch { /* эмбеддер не поднят */ }
+  // Эмбеддер не ходит по TLS к CDN напрямую: превью отдаём через собственный прокси.
+  const proxied = 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(preview)
+  const er = await fetch('http://127.0.0.1:8090/embed', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: proxied }),
+    signal: AbortSignal.timeout(120000),
+  })
+  if (!er.ok) throw new Error('эмбеддер: ' + er.status)
+  const body = await er.json()
+  if (!Array.isArray(body.vec) || !body.vec.length) throw new Error('пустой вектор')
+  rememberSeedVec(key, body.vec, body.model || 'unknown', src)
+  return { vec: body.vec, source: src, cached: false }
+}
+
+if (url.pathname === '/seed-vector') {
+  // «Волна по треку» для любого трека: каталог -> превью iTunes/Deezer -> эмбеддер.
+  const artist = (url.searchParams.get('artist') || '').trim()
+  const title = (url.searchParams.get('title') || '').trim()
+  if (!title) return json(res, 400, { error: 'no title' })
+  try {
+    const hit = await resolveSeedVector(artist, title)
+    if (!hit) return json(res, 404, { error: 'нет превью — нечего эмбеддить' })
+    return json(res, 200, hit)
+  } catch (e) {
+    return json(res, 502, { error: String((e && e.message) || e).slice(0, 160) })
+  }
+}
+
 if (url.pathname === '/wave') {
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
   markPlayback() // пользователь активно листает: фон уступает дорогу
@@ -1703,7 +1772,17 @@ if (url.pathname === '/wave') {
     // scope=own — «только моё»: фонд не участвует, волна целиком из библиотеки и истории.
     const scopeRaw = url.searchParams.get('scope')
     const scope = scopeRaw === 'own' ? 'own' : scopeRaw === 'new' ? 'new' : 'all'
-    const fromCatalog = scope === 'own' ? null : catalogWave(events, limit, url.searchParams.get('seed'), { onlyNew: scope === 'new' })
+    // Радио от любого трека: если пришёл artist+title, достаём вектор (каталог/превью/эмбеддер).
+    const seedArtist = (url.searchParams.get('seedArtist') || '').trim()
+    const seedTitle = (url.searchParams.get('seedTitle') || '').trim()
+    let seedVec = null
+    if (!url.searchParams.get('seed') && seedArtist && seedTitle) {
+      try {
+        const hit = await resolveSeedVector(seedArtist, seedTitle)
+        if (hit && hit.vec) seedVec = Float32Array.from(hit.vec)
+      } catch { seedVec = null }
+    }
+    const fromCatalog = scope === 'own' ? null : catalogWave(events, limit, url.searchParams.get('seed'), { onlyNew: scope === 'new', seedVec })
     if (fromCatalog) {
       perf.record('wave', Date.now() - tWave)
       perf.record('wave:' + scope, Date.now() - tWave)
