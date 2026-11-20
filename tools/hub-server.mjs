@@ -993,6 +993,9 @@ function rememberResolve(artist, title, hit) {
   }
 }
 
+// Мёртвые и геоблокированные ролики: запоминаем, чтобы не пробовать их снова.
+const deadVideos = (globalThis.__deadVideos ||= new Set())
+
 function ytPick(artist, title) {
   const cached = resolveCache[(artist + '|' + title).toLowerCase()]
   if (cached && cached.id) return Promise.resolve(cached)
@@ -1003,12 +1006,16 @@ function ytPick(artist, title) {
       { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err, stdout) => {
         if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
-        const list = parseCandidates(stdout)
-        // Лучший по оценке; если всё забраковано — первый кандидат: лучше сыграть, чем пропустить.
+        const list = parseCandidates(stdout).filter((c) => !deadVideos.has(c.id))
+        // Лучший по оценке; если всё забраковано — первый живой: лучше сыграть, чем пропустить.
         const best = pickBest(list, artist, title) || list[0]
-        if (!best) return reject(new Error('yt-dlp: не нашёл ролик'))
+        if (!best) return reject(new Error('yt-dlp: не нашёл живой ролик'))
+        const rest = list.filter((c) => c.id !== best.id).map((c) => c.id)
         rememberResolve(artist, title, best)
-        resolve(best)
+        // Альтернативы храним рядом: при отказе пробуем их, не повторяя поиск.
+        const key = (artist + '|' + title).toLowerCase()
+        if (resolveCache[key]) resolveCache[key].alt = rest
+        resolve({ ...best, alt: rest })
       })
   })
 }
@@ -1017,17 +1024,48 @@ function ytWatch(id) {
   return 'https://www.youtube.com/watch?v=' + id
 }
 
+/** Пробует id по очереди: удалённый/геоблокированный ролик не должен ронять воспроизведение. */
+function tryIds(ids, run) {
+  const queue = ids.filter(Boolean)
+  return new Promise((resolve, reject) => {
+    const next = (i) => {
+      if (i >= queue.length) return reject(new Error('все кандидаты недоступны'))
+      run(queue[i], (err, value) => {
+        if (err) {
+          deadVideos.add(queue[i])
+          return next(i + 1)
+        }
+        resolve(value)
+      })
+    }
+    next(0)
+  })
+}
+
+/** Если кэш знал только один ролик и он умер — один раз переискиваем, уже без мёртвых. */
+async function withFallback(artist, title, run) {
+  const hit = await ytPick(artist, title)
+  try {
+    return await tryIds([hit.id, ...(hit.alt || [])], run)
+  } catch (e) {
+    if (hit.alt && hit.alt.length) throw e
+    delete resolveCache[(artist + '|' + title).toLowerCase()]
+    const fresh = await ytPick(artist, title)
+    return tryIds([fresh.id, ...(fresh.alt || [])], run)
+  }
+}
+
 function ytDirect(artist, title) {
-  return ytPick(artist, title).then((hit) => new Promise((resolve, reject) => {
-    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-g', ytWatch(hit.id)],
+  return withFallback(artist, title, (id, done) => {
+    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-g', ytWatch(id)],
       { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err, stdout) => {
-        if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
-        const u = String(stdout).split('\n').map((s) => s.trim()).filter(Boolean)[0]
-        if (!u) return reject(new Error('yt-dlp: пусто'))
-        resolve(u)
+        if (err) return done(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
+        const u = String(stdout).split('\n').map((x) => x.trim()).filter(Boolean)[0]
+        if (!u) return done(new Error('yt-dlp: пусто'))
+        done(null, u)
       })
-  }))
+  })
 }
 
 function ytFormat(quality) {
@@ -1054,16 +1092,16 @@ function evictYtCache(dir) {
 }
 
 function ytDownload(artist, title, out, quality) {
-  return ytPick(artist, title).then((hit) => new Promise((resolve, reject) => {
-    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', ytFormat(quality), '-o', out, ytWatch(hit.id)],
+  return withFallback(artist, title, (id, done) => {
+    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', ytFormat(quality), '-o', out, ytWatch(id)],
       { timeout: 180000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err) => {
-        if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 140)))
-        if (!fs.existsSync(out)) return reject(new Error('yt-dlp: файл не создан'))
+        if (err) return done(new Error(String(err.message || 'yt-dlp').slice(0, 140)))
+        if (!fs.existsSync(out)) return done(new Error('yt-dlp: файл не создан'))
         evictYtCache(path.dirname(out))
-        resolve(out)
+        done(null, out)
       })
-  }))
+  })
 }
 
 const DISLIKES_FILE = path.join(path.dirname(FEATURES), 'dislikes.json')
