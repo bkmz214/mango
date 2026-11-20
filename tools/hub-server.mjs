@@ -828,7 +828,12 @@ if (url.pathname === '/audio') {
   try {
     const upHeaders = {}
     if (req.headers.range) upHeaders.Range = req.headers.range
-    const up = await fetch(target, { headers: upHeaders, signal: AbortSignal.timeout(20000) })
+    // Это поток на всю длину трека, а не короткий запрос: 20 с обрывали всё,
+    // что длиннее превью. Обрыв клиента гасим через res.on('close').
+    const ctrl = new AbortController()
+    const kill = setTimeout(() => ctrl.abort(), 30 * 60 * 1000)
+    res.on('close', () => { clearTimeout(kill); try { ctrl.abort() } catch { /* уже закрыт */ } })
+    const up = await fetch(target, { headers: upHeaders, signal: ctrl.signal })
     const upType = (up.headers.get('content-type') || '').toLowerCase();
     // audio/x-m4p (защищённый AAC от Apple) Chromium не играет: отдаём как audio/mp4.
     const mime = upType.includes('m4p') || upType.includes('m4a') ? 'audio/mp4' : upType || 'audio/mpeg';
@@ -1721,6 +1726,21 @@ if (url.pathname === '/yt-warm') {
   ytWarming.set(key, warm)
   warm.catch(() => {}).finally(() => ytWarming.delete(key))
   return json(res, 200, { queued: true })
+}
+
+if (url.pathname === '/yt-stream') {
+  // Быстрый старт: не качаем файл целиком, а отдаём редирект на прокси с прямым URL.
+  // Файловый /yt-audio остаётся фолбэком (и источником офлайн-кэша).
+  const artist = (url.searchParams.get('artist') || '').trim()
+  const title = (url.searchParams.get('title') || '').trim()
+  if (!title) return json(res, 400, { error: 'no title' })
+  try {
+    const direct = await ytDirect(artist, title)
+    res.writeHead(302, { Location: '/audio?u=' + encodeURIComponent(direct), 'Cache-Control': 'no-store' })
+    return res.end()
+  } catch (e) {
+    return json(res, 502, { error: String((e && e.message) || e).slice(0, 140) })
+  }
 }
 
 if (url.pathname === '/yt-audio') {
