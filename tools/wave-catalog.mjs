@@ -140,7 +140,7 @@ function clusterVectors(rows, k, iters = 8) {
  * Вкус как несколько направлений, а не одна средняя точка: у меlомана «среднее» по всем
  * жанрам не значит ничего, а 3-5 центроидов дают каждому жанру своего кандидата.
  */
-export function buildProfiles(db, events, { maxProfiles = 5, minShare = 0.08, ...opts } = {}) {
+export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, ...opts } = {}) {
   const { rows } = collectEvents(db, events, opts);
   if (!rows.length) return { profiles: [], evidence: 0, count: 0 };
   const dim = rows[0].vec.length;
@@ -221,11 +221,22 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
     const seen = new Set();
-    const per = Math.max(1, Math.ceil(limit / profiles.length));
     const sorted = [...profiles].sort((a, b) => (b.share || 0) - (a.share || 0));
-    for (const p of sorted) {
+    // Доля направления важнее равенства: 70% рэпа и 30% техно — это 14 и 6 треков, не 10 и 10.
+    const shareSum = sorted.reduce((a, p) => a + (p.share || 0), 0) || 1;
+    const quotas = sorted.map((p) => Math.max(2, Math.floor((limit * (p.share || 0)) / shareSum)));
+    let left = limit - quotas.reduce((a, b) => a + b, 0);
+    for (let i = 0; left > 0; i = (i + 1) % quotas.length) { quotas[i] += 1; left -= 1; }
+    while (left < 0) {
+      const big = quotas.indexOf(Math.max(...quotas));
+      if (quotas[big] <= 2) break;
+      quotas[big] -= 1;
+      left += 1;
+    }
+    for (let pi = 0; pi < sorted.length; pi += 1) {
+      const p = sorted[pi];
       if (out.length >= limit) break;
-      const take = Math.min(per, limit - out.length);
+      const take = Math.min(quotas[pi], limit - out.length);
       const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty });
       let added = 0;
       for (const item of part) {

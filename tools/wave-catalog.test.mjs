@@ -191,3 +191,46 @@ test('rankCatalog с несколькими профилями: выдача с�
   const fromDnb = res.filter((r) => r.id >= dnbIds[0]).length;
   assert.ok(fromRap >= 2 && fromDnb >= 2, `rap=${fromRap} dnb=${fromDnb}`);
 });
+
+test('buildProfiles: четыре жанра дают четыре направления', () => {
+  const db = freshDb('profiles-four');
+  const now = Date.now();
+  const dirs = [
+    [[1, 0, 0, 0], 'Rap'],
+    [[0, 1, 0, 0], 'Techno'],
+    [[0, 0, 1, 0], 'Jazz'],
+    [[0, 0, 0, 1], 'Ambient'],
+  ];
+  const events = [];
+  for (const [vec, name] of dirs) {
+    for (let i = 0; i < 4; i += 1) {
+      const id = addTrack(db, name + i, 't' + i, [vec[0], vec[1] + 0.01 * i, vec[2] + 0.01 * i, vec[3]]);
+      events.push({ type: 'like', catalogId: id, ts: now });
+    }
+  }
+  const { profiles, count } = buildProfiles(db, events);
+  assert.equal(count, 4, 'четыре жанра — четыре центроида');
+  // каждое направление видно в выдаче
+  const res = rankCatalog(db, { profiles, limit: 12, perArtist: 1 });
+  const artists = new Set(res.map((r) => r.artist.replace(/\d+$/, '')));
+  for (const [, name] of dirs) assert.ok(artists.has(name), 'нет ' + name);
+});
+
+test('выдача делится по доле направления, а не поровну', () => {
+  const db = freshDb('profiles-share');
+  const now = Date.now();
+  const heavy = [];
+  const light = [];
+  for (let i = 0; i < 9; i += 1) heavy.push(addTrack(db, 'H' + i, 'h' + i, [1, 0.01 * i, 0]));
+  for (let i = 0; i < 3; i += 1) light.push(addTrack(db, 'L' + i, 'l' + i, [0, 0.01 * i, 1]));
+  const events = [
+    ...heavy.map((id) => ({ type: 'like', catalogId: id, ts: now })),
+    ...light.map((id) => ({ type: 'like', catalogId: id, ts: now })),
+  ];
+  const { profiles } = buildProfiles(db, events);
+  assert.equal(profiles.length, 2);
+  const res = rankCatalog(db, { profiles, limit: 10, perArtist: 4 });
+  const fromHeavy = res.filter((r) => r.artist.startsWith('H')).length;
+  const fromLight = res.filter((r) => r.artist.startsWith('L')).length;
+  assert.ok(fromHeavy > fromLight, `heavy=${fromHeavy} light=${fromLight}`);
+});
