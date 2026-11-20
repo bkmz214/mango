@@ -58,6 +58,70 @@ fn port_up(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok()
 }
 
+/// Файл для stdout/stderr сервиса: иначе причина падения не видна.
+fn service_log(name: &str) -> Option<std::fs::File> {
+    let dir = project_dir()?.join(".tmp");
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(format!("{name}-app.log")))
+        .ok()
+}
+
+fn wait_port(port: u16, secs: u64) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    while std::time::Instant::now() < deadline {
+        if port_up(port) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    false
+}
+
+/// Запускает сервис с сохранением вывода и проверяет, что порт реально открылся.
+/// Две попытки: одиночный спавн на гонке старта молча терялся.
+fn spawn_logged<F>(port: u16, name: &str, make: F)
+where
+    F: Fn() -> std::process::Command,
+{
+    for attempt in 1..=2u32 {
+        let mut cmd = make();
+        if let Some(f) = service_log(name) {
+            if let Ok(f2) = f.try_clone() {
+                cmd.stdout(std::process::Stdio::from(f));
+                cmd.stderr(std::process::Stdio::from(f2));
+            }
+        }
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(0x08000000);
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let pid = child.id();
+                log(&format!("{name}: spawned pid {pid} (try {attempt})"));
+                if wait_port(port, 15) {
+                    log(&format!("{name}: up on {port}"));
+                    return;
+                }
+                match child.try_wait() {
+                    Ok(Some(st)) => {
+                        log(&format!("{name}: exited before listening, code {:?}", st.code()))
+                    }
+                    Ok(None) => log(&format!("{name}: alive but port {port} not listening")),
+                    Err(e) => log(&format!("{name}: try_wait ERR {e}")),
+                }
+            }
+            Err(e) => log(&format!("{name}: spawn ERR {e}")),
+        }
+        if attempt == 1 {
+            log(&format!("{name}: retry once"));
+            std::thread::sleep(Duration::from_millis(900));
+        }
+    }
+    log(&format!("{name}: FAILED to start on port {port}"));
+}
+
 /// Navidrome: поднимаем, если 4533 закрыт.
 fn ensure_server() {
     if port_up(4533) {
@@ -68,8 +132,7 @@ fn ensure_server() {
         log("server: project dir not found");
         return;
     };
-    let tmp = dir.join("data").join("tmp");
-    let _ = std::fs::create_dir_all(&tmp);
+    let _ = std::fs::create_dir_all(dir.join("data").join("tmp"));
     // Запуск из нейтральной папки: из папки проекта Navidrome не открывает базу.
     let runtime = std::env::var("LOCALAPPDATA")
         .map(|p| PathBuf::from(p).join("MangoMusic").join("runtime"))
@@ -81,20 +144,14 @@ fn ensure_server() {
         log("server: navidrome.exe missing");
         return;
     }
-    #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new(&exe);
-    cmd.arg("--configfile")
-        .arg(dir.join("navidrome.toml"))
-        .current_dir(&runtime)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
-    match cmd.spawn()
-    {
-        Ok(child) => log(&format!("server: spawned pid {}", child.id())),
-        Err(e) => log(&format!("server: spawn ERR {e}")),
-    }
+    let cfg = dir.join("navidrome.toml");
+    std::thread::spawn(move || {
+        spawn_logged(4533, "navidrome", || {
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.arg("--configfile").arg(&cfg).current_dir(&runtime);
+            cmd
+        });
+    });
 }
 
 /// Hub (поиск/скачивание): node tools/hub-server.mjs, порт 4540.
@@ -109,19 +166,13 @@ fn ensure_hub() {
         log("hub: script missing");
         return;
     }
-    #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new("node");
-    cmd.arg(&script)
-        .current_dir(&dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
-    match cmd.spawn()
-    {
-        Ok(child) => log(&format!("hub: spawned pid {}", child.id())),
-        Err(e) => log(&format!("hub: spawn ERR {e}")),
-    }
+    std::thread::spawn(move || {
+        spawn_logged(4540, "hub", || {
+            let mut cmd = std::process::Command::new("node");
+            cmd.arg(&script).current_dir(&dir);
+            cmd
+        });
+    });
 }
 
 /// Эмбеддер: uvicorn на 8090 из embedder/.venv. Без него онбординг и векторы не считаются.
@@ -139,20 +190,27 @@ fn ensure_embedder() {
         log("embedder: python.exe missing");
         return;
     }
-    #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new(&py);
-    cmd.args(["-u", "-m", "uvicorn", "server:app", "--app-dir", "embedder", "--host", "127.0.0.1", "--port", "8090"])
-        .current_dir(&dir)
-        // Веса кладём внутрь проекта: запись в %USERPROFILE%\.cache блокируется песочницей.
-        .env("HF_HOME", dir.join(".hf"))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(0x08000000);
-    match cmd.spawn() {
-        Ok(child) => log(&format!("embedder: spawned pid {}", child.id())),
-        Err(e) => log(&format!("embedder: spawn ERR {e}")),
-    }
+    std::thread::spawn(move || {
+        spawn_logged(8090, "embedder", || {
+            let mut cmd = std::process::Command::new(&py);
+            cmd.args([
+                "-u",
+                "-m",
+                "uvicorn",
+                "server:app",
+                "--app-dir",
+                "embedder",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8090",
+            ])
+            .current_dir(&dir)
+            // Веса кладём внутрь проекта: запись в %USERPROFILE%\.cache блокируется песочницей.
+            .env("HF_HOME", dir.join(".hf"));
+            cmd
+        });
+    });
 }
 
 fn http_get(url: String) -> Result<String, String> {
