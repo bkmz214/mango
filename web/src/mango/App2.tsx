@@ -724,6 +724,12 @@ export default function App2() {
     setPos(el.currentTime)
   }
   /** Поток умер или завис: сбрасываем play, объясняем причину и идём дальше. */
+  /** Пустая очередь + play = запустить волну: иначе кнопка только щёлкает флагом и молчит. */
+  function togglePlayOrStart() {
+    if (!current) { void startWave(); return }
+    setPlaying((p) => !p)
+  }
+
   function failAudio(msg: string) {
     if (stallRef.current) clearTimeout(stallRef.current)
     const key = current?.key || ''
@@ -1094,7 +1100,7 @@ export default function App2() {
                   <h1 className="hero-title">{current ? current.title : 'Моя волна'}</h1>
                   <p className="hero-sub">{current ? shortArtists(current.artist) : 'Волна по твоему вкусу — из твоей библиотеки и истории'}</p>
                   <div className="hero-actions" style={{ marginTop: 18 }}>
-                    <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={() => setPlaying((p) => !p)}>
+                    <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}>
                       <PlayGlyph />
                     </button>
                     <button className="btn" onClick={() => startWave()}>Обновить</button>
@@ -1447,7 +1453,7 @@ export default function App2() {
               <Shuffle size={18} strokeWidth={STROKE} />
             </button>
             <button className="round icon-btn" data-tip="Предыдущий" aria-label="Предыдущий трек" onClick={() => prev(true)}><SkipBack size={20} strokeWidth={STROKE} /></button>
-            <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={() => setPlaying((p) => !p)}><PlayGlyph /></button>
+            <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}><PlayGlyph /></button>
             <button className="round icon-btn" data-tip="Следующий" aria-label="Следующий трек" onClick={() => next(true)}><SkipForward size={20} strokeWidth={STROKE} /></button>
             <button className={'round icon-btn' + (repeat !== 'off' ? ' on' : '')} data-tip={repeat === 'one' ? 'Повтор трека' : repeat === 'all' ? 'Повтор очереди' : 'Повтор выкл'} aria-label={repeat === 'one' ? 'Повтор трека' : repeat === 'all' ? 'Повтор очереди' : 'Повтор выключен'} aria-pressed={repeat !== 'off'} onClick={() => setRepeat((v) => (v === 'off' ? 'all' : v === 'all' ? 'one' : 'off'))}>
               {repeat === 'one' ? <Repeat1 size={18} strokeWidth={STROKE} /> : <Repeat size={18} strokeWidth={STROKE} />}
@@ -1705,7 +1711,7 @@ export default function App2() {
               <div className="big-artist">{current?.artist || '—'}</div>
               <div className="controls">
                 <button className="round icon-btn" data-tip="Предыдущий" aria-label="Предыдущий трек" onClick={() => prev(true)}><SkipBack size={20} strokeWidth={STROKE} /></button>
-                <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={() => setPlaying((p) => !p)}><PlayGlyph size={24} /></button>
+                <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}><PlayGlyph size={24} /></button>
                 <button className="round icon-btn" data-tip="Следующий" aria-label="Следующий трек" onClick={() => next(true)}><SkipForward size={20} strokeWidth={STROKE} /></button>
               </div>
             </div>
