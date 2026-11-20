@@ -140,9 +140,22 @@ function clusterVectors(rows, k, iters = 8) {
  * Вкус как несколько направлений, а не одна средняя точка: у меlомана «среднее» по всем
  * жанрам не значит ничего, а 3-5 центроидов дают каждому жанру своего кандидата.
  */
+const profilesMemo = new WeakMap(); // db -> { key, at, value }
+
 export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, ...opts } = {}) {
+  // k-means пересчитывается на каждый запрос волны: на 81 событии это 47 мс, а на пределе
+  // истории (5000 событий) выросло бы до секунд. Кэш по отпечатку журнала событий, TTL 60 с.
+  const list = events || [];
+  const memoKey = `${list.length}:${(list[list.length - 1] || {}).ts || 0}:${maxProfiles}:${minShare}:${opts.decayDays || 21}`;
+  const memoHit = profilesMemo.get(db);
+  if (memoHit && memoHit.key === memoKey && Date.now() - memoHit.at < 60000) return memoHit.value;
+
   const { rows } = collectEvents(db, events, opts);
-  if (!rows.length) return { profiles: [], evidence: 0, count: 0 };
+  if (!rows.length) {
+    const empty = { profiles: [], evidence: 0, count: 0 };
+    profilesMemo.set(db, { key: memoKey, at: Date.now(), value: empty });
+    return empty;
+  }
   const dim = rows[0].vec.length;
   const usable = rows.filter((r) => r.vec.length === dim);
   if (!usable.length) return { profiles: [], evidence: 0, count: 0 };
@@ -184,7 +197,9 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, ..
   }
 
   const kept = merged.filter((p) => p.share >= minShare);
-  return { profiles: kept.length ? kept : merged.slice(0, 1), evidence: round2(total), count: kept.length };
+  const value = { profiles: kept.length ? kept : merged.slice(0, 1), evidence: round2(total), count: kept.length };
+  profilesMemo.set(db, { key: memoKey, at: Date.now(), value });
+  return value;
 }
 
 /** Радио от трека: вектор одного трека вместо профиля. */

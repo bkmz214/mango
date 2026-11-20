@@ -234,3 +234,17 @@ test('выдача делится по доле направления, а не 
   const fromLight = res.filter((r) => r.artist.startsWith('L')).length;
   assert.ok(fromHeavy > fromLight, `heavy=${fromHeavy} light=${fromLight}`);
 });
+
+test('buildProfiles кэшируется: тот же журнал — тот же объект, новый журнал — пересчёт', () => {
+  const db = freshDb('profiles-memo');
+  const now = Date.now();
+  const ids = [];
+  for (let i = 0; i < 6; i += 1) ids.push(addTrack(db, 'A' + i, 't' + i, [1, 0.05 * i, 0]));
+  const events = ids.map((id) => ({ type: 'like', catalogId: id, ts: now }));
+  const a = buildProfiles(db, events);
+  const b = buildProfiles(db, events);
+  assert.equal(a, b, 'на том же журнале должен вернуться тот же объект');
+  const more = [...events, { type: 'like', catalogId: ids[0], ts: now + 1000 }];
+  const c = buildProfiles(db, more);
+  assert.notEqual(c, b, 'журнал изменился — нужен пересчёт');
+});
