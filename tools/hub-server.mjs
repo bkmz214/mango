@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
-import { openCatalog, countWithVectors } from './catalog.mjs'
+import { openCatalog, countWithVectors, findByKey } from './catalog.mjs'
 import { buildProfile, rankCatalog, profileFromSeed, exclusionSet, blendProfiles } from './wave-catalog.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
@@ -487,7 +487,39 @@ const server = http.createServer(async (req, res) => {
     }
     return 0
   }
-  // --- обложка плейлиста: последний добавленный трек (или любимые) ---
+  // --- обложки плейлистов: своя от пользователя или последний добавленный трек ---
+  const PL_COVERS_FILE = path.join(path.dirname(FEATURES), 'playlist-covers.json')
+  function readPlCovers() { try { return JSON.parse(fs.readFileSync(PL_COVERS_FILE, 'utf8')) || {} } catch { return {} } }
+  function writePlCovers(map) {
+    try {
+      fs.mkdirSync(path.dirname(PL_COVERS_FILE), { recursive: true })
+      fs.writeFileSync(PL_COVERS_FILE, JSON.stringify(map, null, 1))
+    } catch { /* обложка не критична */ }
+  }
+
+  // Поставить свою обложку: POST {id, cover}. Пустой cover — сбросить, вернуть авто.
+  if (url.pathname === '/playlist-cover' && req.method === 'POST') {
+    if (!originAllowed(req, url)) return json(res, 403, { error: 'origin запрещён' })
+    let raw = ''
+    req.on('data', (c) => { raw += c; if (raw.length > 32768) req.destroy() })
+    req.on('end', () => {
+      try {
+        const b = JSON.parse(raw || '{}')
+        const id = String(b.id || '').trim()
+        const cover = String(b.cover || '').trim()
+        if (!id) return json(res, 400, { error: 'id обязателен' })
+        if (cover && !/^https?:\/\//.test(cover)) return json(res, 400, { error: 'нужен http(s) URL' })
+        const all = readPlCovers()
+        if (cover) all[id] = cover
+        else delete all[id]
+        writePlCovers(all)
+        try { globalThis.plCoverCache?.delete(id) } catch { /* ignore */ }
+        return json(res, 200, { ok: true, cover: all[id] || '' })
+      } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+    })
+    return
+  }
+
   if (url.pathname === '/playlist-cover') {
     const plCoverCache = (globalThis.plCoverCache = globalThis.plCoverCache || new Map())
     const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
@@ -499,20 +531,43 @@ const server = http.createServer(async (req, res) => {
       return res.end(plCached.buf)
     }
     try {
-      let coverId = ''
-      if (plKey === 'liked') {
-        const j = await ndRestJson(ndBase, ndAuth, '/getStarred2?')
-        const songs = ((j['subsonic-response'] || {}).starred2 || {}).song || []
-        coverId = (songs[0] && songs[0].coverArt) || ''
-      } else if (plKey) {
-        const j = await ndRestJson(ndBase, ndAuth, '/getPlaylist?id=' + encodeURIComponent(plKey))
-        const pl = (j['subsonic-response'] || {}).playlist || {}
-        const entries = pl.entry || []
-        const last = entries[entries.length - 1]
-        coverId = (last && last.coverArt) || pl.coverArt || ''
+      // 1) обложка, которую поставил пользователь
+      let target = readPlCovers()[plKey] || ''
+      // 2) последний добавленный трек в Navidrome-плейлисте (или первый любимый)
+      if (!target) {
+        let coverId = ''
+        if (plKey === 'liked') {
+          const j = await ndRestJson(ndBase, ndAuth, '/getStarred2?')
+          const songs = ((j['subsonic-response'] || {}).starred2 || {}).song || []
+          coverId = (songs[0] && songs[0].coverArt) || ''
+        } else if (plKey) {
+          try {
+            const j = await ndRestJson(ndBase, ndAuth, '/getPlaylist?id=' + encodeURIComponent(plKey))
+            const pl = (j['subsonic-response'] || {}).playlist || {}
+            const entries = pl.entry || []
+            const last = entries[entries.length - 1]
+            coverId = (last && last.coverArt) || pl.coverArt || ''
+          } catch { /* плейлиста нет в Navidrome — он чисто каталожный */ }
+        }
+        if (coverId) target = ndBase + '/getCoverArt?size=200&id=' + encodeURIComponent(coverId) + '&' + ndAuth
       }
-      if (!coverId) return json(res, 404, { error: 'no cover' })
-      const got = await curlImage(ndBase + '/getCoverArt?size=200&id=' + encodeURIComponent(coverId) + '&' + ndAuth)
+      // 3) чисто каталожный плейлист: обложка последнего добавленного трека
+      if (!target && plKey && plKey !== 'liked') {
+        const cp = getCatalogPlaylist(plKey)
+        const last = cp && Array.isArray(cp.tracks) && cp.tracks.length ? cp.tracks[cp.tracks.length - 1] : null
+        target = (last && (last.cover || last.cover_url)) || ''
+        if (!target && last && last.id) {
+          // Старые записи хранят пустой cover: спрашиваем каталог по id трека.
+          try {
+            const cd = getCatalog()
+            const numId = Number(String(last.id).replace(/^cat:/, ''))
+            const row = cd && Number.isFinite(numId) ? cd.prepare('SELECT cover_url FROM tracks WHERE id = ?').get(numId) : null
+            if (row && row.cover_url) target = row.cover_url
+          } catch { /* останется градиент с инициалами */ }
+        }
+      }
+      if (!target) return json(res, 404, { error: 'no cover' })
+      const got = await curlImage(target)
       if (!got) return json(res, 502, { error: 'upstream' })
       if (plCoverCache.size > 200) plCoverCache.delete(plCoverCache.keys().next().value)
       plCoverCache.set(plKey, { t: Date.now(), type: got.type, buf: got.buf })
@@ -586,7 +641,20 @@ async function ndRestJson(base, auth, q) {
       req.on('end', () => {
         try {
           const body = JSON.parse(raw || '{}')
-          const pl = addCatalogTrack(plId, body.track || body, undefined, body.name || '')
+          const track = body.track || body
+          // Обложку и превью добираем из каталога: из поиска они могли прийти пустыми.
+          if (track && track.id && !track.cover) {
+            try {
+              const cd = getCatalog()
+              const numId = Number(String(track.id).replace(/^cat:/, ''))
+              const row = cd && Number.isFinite(numId) ? cd.prepare('SELECT cover_url, preview_url FROM tracks WHERE id = ?').get(numId) : null
+              if (row) {
+                if (row.cover_url) track.cover = row.cover_url
+                if (!track.preview && row.preview_url) track.preview = row.preview_url
+              }
+            } catch { /* без обложки тоже работает */ }
+          }
+          const pl = addCatalogTrack(plId, track, undefined, body.name || '')
           return pl ? json(res, 200, { ok: true, count: (pl.tracks || []).length }) : json(res, 404, { error: 'нет такого плейлиста' })
         } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
       })
@@ -1100,6 +1168,11 @@ function localItem(row, map) {
   if (songId) item.songId = songId
   const cover = ndCoverUrl(hit && hit.cover)
   if (cover) item.cover = cover
+  else {
+    // Локальный трек без обложки в Navidrome: берём её из каталога по artist+title.
+    const cat = findByKey(getCatalog(), row.artist, row.title)
+    if (cat && cat.cover_url) item.cover = cat.cover_url
+  }
   return item
 }
 
@@ -1419,6 +1492,15 @@ if (url.pathname === '/mix') {
     const map = await navidromeSongMap()
     if (map && map.size) results = resolveSongIds(results, map)
   } catch { /* тихая деградация: отдаём без songId */ }
+  // У трека без обложки в библиотеке спрашиваем каталог: у 1911 треков cover_url есть.
+  const catDb = getCatalog()
+  if (catDb) {
+    results = results.map((it) => {
+      if (it.cover) return it
+      const cat = findByKey(catDb, it.artist, it.title)
+      return cat && cat.cover_url ? { ...it, cover: cat.cover_url } : it
+    })
+  }
   return json(res, 200, { ready: mix.ready, evidence: mix.evidence, results })
 }
 

@@ -8,7 +8,7 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import type { Album, HubMedia, Playlist, Song } from './../api'
 import {
-  addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics,
+  addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubAudioUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
 } from './../api'
@@ -253,6 +253,7 @@ export default function App2() {
   const [albums, setAlbums] = useState<Album[]>([])
   const [pls, setPls] = useState<Playlist[]>([])
   const [plOpen, setPlOpen] = useState<Playlist | null>(null)
+  const [coverVer, setCoverVer] = useState(0)
   const [plSongs, setPlSongs] = useState<Song[]>([])
   const [plPick, setPlPick] = useState<PickItem | null>(null)
   const [plPickAt, setPlPickAt] = useState({ x: 0, y: 0 })
@@ -1356,7 +1357,7 @@ export default function App2() {
                 <>
                   <div className="rail-head">
                     <div className="pl-head">
-                      <div className="pl-head-art pl-art" style={{ ['--pl-cover' as any]: "url('http://127.0.0.1:4540/playlist-cover?id=" + encodeURIComponent(plOpen.id) + "')" }}>
+                      <div className="pl-head-art pl-art" style={{ ['--pl-cover' as any]: "url('http://127.0.0.1:4540/playlist-cover?id=" + encodeURIComponent(plOpen.id) + "&v=" + coverVer + "')" }}>
                         <span className="pl-mono">{monoOf(plOpen.name)}</span>
                       </div>
                       <div className="rail-title">{plOpen.name}</div>
@@ -1366,6 +1367,15 @@ export default function App2() {
                   <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
                     <button className="btn btn-primary" onClick={() => plItems.length && playItem(plItems, 0)}>Слушать</button>
                     <button className="btn" data-tip="Добавить файлы с компьютера в этот плейлист" onClick={() => { pendingPl.current = plOpen.id; fileRef.current?.click() }}>Загрузить с ПК</button>
+                    <button className="btn" data-tip="Своя обложка: ссылка на картинку. Пусто — автоматическая (последний трек)" onClick={async () => {
+                      const url = window.prompt('Ссылка на обложку (пусто — вернуть автоматическую)', '')
+                      if (url === null) return
+                      try {
+                        await setPlaylistCover(plOpen.id, url.trim())
+                        setCoverVer((v) => v + 1)
+                        setNote(url.trim() ? 'Обложка обновлена' : 'Вернул автоматическую обложку')
+                      } catch (e) { setNote(String(e)) }
+                    }}>Обложка</button>
                     <button className="btn" onClick={() => { setPlOpen(null); setPlSongs([]) }}>← Все плейлисты</button>
                   </div>
                   {plItems.map((it, i) => (
@@ -1396,7 +1406,7 @@ export default function App2() {
                     </button>
                     {pls.map((p) => (
                       <button key={p.id} className="card" aria-label={p.name} onClick={() => openPlaylist(p)}>
-                        <div className="card-art pl-art" style={{ ['--pl-cover' as any]: "url('http://127.0.0.1:4540/playlist-cover?id=" + encodeURIComponent(p.id) + "')", ...monoGrad(p.name) }}>
+                        <div className="card-art pl-art" style={{ ['--pl-cover' as any]: "url('http://127.0.0.1:4540/playlist-cover?id=" + encodeURIComponent(p.id) + "&v=" + coverVer + "')", ...monoGrad(p.name) }}>
                           <span className="pl-mono">{monoOf(p.name)}</span>
                         </div>
                         <div className="card-title">{p.name}</div>

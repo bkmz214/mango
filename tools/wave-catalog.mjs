@@ -146,6 +146,7 @@ export function rankCatalog(db, { profile, limit = 20, perArtist = 2, excludeIds
       title: picked.title,
       album: picked.album,
       preview_url: picked.preview_url,
+      cover_url: picked.cover_url,
       score: Math.round(bestScore * 1000) / 1000,
       vec: picked.vec,
     });

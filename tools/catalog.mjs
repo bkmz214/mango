@@ -105,6 +105,17 @@ export function listMissingVectors(db, limit = 50) {
     .all(limit);
 }
 
+/** Трек по нормализованному ключу artist+title: нужен для обложек локальных треков. */
+export function findByKey(db, artist, title) {
+  if (!db) return null;
+  try {
+    const key = normalizeKey(artist, title);
+    return db.prepare('SELECT id, artist, title, album, cover_url, preview_url FROM tracks WHERE key = ?').get(key) || null;
+  } catch {
+    return null;
+  }
+}
+
 /** Все треки с векторами: id, artist, title, album, preview_url, vec. */
 export function listWithVectors(db) {
   const rows = db

@@ -177,6 +177,16 @@ export async function searchSongsDeep(q: string): Promise<Song[]> {
   return rankByTitle([...seen.values()], q).slice(0, 150)
 }
 
+/** Своя обложка плейлиста. Пустая строка — вернуть автоматическую (последний трек). */
+export async function setPlaylistCover(id: string, cover: string): Promise<void> {
+  const r = await fetch('http://127.0.0.1:4540/playlist-cover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, cover }),
+  })
+  if (!r.ok) throw new Error('не удалось сохранить обложку')
+}
+
 export async function playlists(): Promise<Playlist[]> {
   const r = await nd('getPlaylists')
   const local: Playlist[] = r?.playlists?.playlist ?? []
