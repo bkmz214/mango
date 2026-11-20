@@ -46,7 +46,7 @@ function sniffImage(buf) {
   return ''
 }
 // состояние yt-кэша должно жить между запросами, а не создаваться на каждый
-const ytWarming = new Set()
+const ytWarming = new Map() // key -> promise: /yt-audio ждёт прогрев, а не отвечает 503
 const ytDownloading = new Map()
 let seq = 0
 let indexing = null
@@ -685,8 +685,11 @@ if (url.pathname === '/audio') {
     const upHeaders = {}
     if (req.headers.range) upHeaders.Range = req.headers.range
     const up = await fetch(target, { headers: upHeaders, signal: AbortSignal.timeout(20000) })
+    const upType = (up.headers.get('content-type') || '').toLowerCase();
+    // audio/x-m4p (защищённый AAC от Apple) Chromium не играет: отдаём как audio/mp4.
+    const mime = upType.includes('m4p') || upType.includes('m4a') ? 'audio/mp4' : upType || 'audio/mpeg';
     const h = {
-      'Content-Type': up.headers.get('content-type') || 'audio/mpeg',
+      'Content-Type': mime,
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
       'Accept-Ranges': 'bytes',
@@ -1463,8 +1466,9 @@ if (url.pathname === '/yt-warm') {
   const file = path.join(audioDir, key + '.m4a')
   if (fs.existsSync(file)) return json(res, 200, { ready: true })
   if (ytWarming.has(key) || ytDownloading.has(key)) return json(res, 200, { queued: true })
-  ytWarming.add(key)
-  ytDownload(artist, title, file, url.searchParams.get('q') || 'high').catch(() => {}).finally(() => ytWarming.delete(key))
+  const warm = ytDownload(artist, title, file, url.searchParams.get('q') || 'high')
+  ytWarming.set(key, warm)
+  warm.catch(() => {}).finally(() => ytWarming.delete(key))
   return json(res, 200, { queued: true })
 }
 
@@ -1477,19 +1481,19 @@ if (url.pathname === '/yt-audio') {
   const key = Buffer.from((artist + '|' + title).toLowerCase()).toString('base64url').slice(0, 60)
   const file = path.join(audioDir, key + '.m4a')
   if (!fs.existsSync(file)) {
-    // in-flight lock: второй yt-dlp на тот же ключ не запускаем
-    if (ytDownloading.has(key) || ytWarming.has(key)) {
-      res.setHeader('Retry-After', '5')
-      return json(res, 503, { error: 'busy', retry: 5 })
+    // Трек может уже качаться: прогревом (/yt-warm) или вторым запросом браузера.
+    // Ждём тот же промис — второй yt-dlp не запускаем, но и не отвечаем 503:
+    // на 503 <audio> кидает MEDIA_ERR_SRC_NOT_SUPPORTED и трек молча пропускается.
+    let pending = ytDownloading.get(key) || ytWarming.get(key)
+    if (!pending) {
+      pending = ytDownload(artist, title, file, url.searchParams.get('q') || 'high')
+      ytDownloading.set(key, pending)
+      pending.catch(() => {}).finally(() => ytDownloading.delete(key))
     }
-    const pending = ytDownload(artist, title, file, url.searchParams.get('q') || 'high')
-    ytDownloading.set(key, pending)
     try {
       await pending
     } catch (e) {
       return json(res, 502, { error: String(e.message || e).slice(0, 160) })
-    } finally {
-      ytDownloading.delete(key)
     }
   }
   let stat
