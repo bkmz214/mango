@@ -1,4 +1,5 @@
 import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog.mjs';
+import { matrixFor, cosineAt, cosinePair } from './vector-cache.mjs'
 
 const WEIGHTS = { finish: 1, like: 2, start: 0.15, skip: -0.5, dislike: -2 };
 const DAY = 86400000;
@@ -105,66 +106,79 @@ export function blendProfiles(prior, live, { half = 12 } = {}) {
  */
 export function rankCatalog(db, { profile, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт' }) {
   const profileVec = profile && profile.vec ? profile.vec : profile
-  const rows = listWithVectors(db).filter((r) => !excludeIds.has(r.id))
+  // Одна плоская матрица на каталог вместо чтения всех строк на каждый запрос:
+  // раньше это давало 571 МБ RSS и 518 мс на 50k.
+  const m = matrixFor(db)
+  const n = m.count
+  if (!n) return []
+
   if (!profile) {
     // Без профиля порядка нет: отдаём детерминированную выборку, а не «популярность»,
     // которой в каталоге на самом деле нет.
-    return rows
-      .map((r) => ({ r, h: (r.id * 2654435761) % 4294967296 }))
+    return m.meta
+      .map((row, i) => ({ row, h: (row.id * 2654435761) % 4294967296, i }))
       .sort((a, b) => a.h - b.h)
       .slice(0, limit)
-      .map(({ r }) => ({ ...r, score: 0, reason: reasonWhenEmpty }));
+      .map(({ row }) => ({ ...row, score: 0, reason: reasonWhenEmpty }))
   }
 
-  const scored = rows.map((r) => ({ ...r, base: cosine(profileVec, r.vec) }));
-  scored.sort((a, b) => b.base - a.base);
+  const base = new Float32Array(n)
+  const order = []
+  for (let i = 0; i < n; i += 1) {
+    if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
+    base[i] = cosineAt(m, i, profileVec)
+    order.push(i)
+  }
+  order.sort((a, b) => base[b] - base[a])
 
   // Предфильтр: MMR по всему каталогу — O(N · limit² · 512), на 50k это ~12 с (замер Фазы A).
-  // Косинус по всем стоит дёшево, а MMR гоняем только по верхушке — время перестаёт
-  // зависеть от размера каталога.
-  const shortlist = Math.max(limit * 25, 500);
-  const chosen = [];
-  const artistCount = new Map();
-  const pool = scored.length > shortlist ? scored.slice(0, shortlist) : [...scored];
+  const shortlist = Math.max(limit * 25, 500)
+  const pool = order.length > shortlist ? order.slice(0, shortlist) : order
+
+  const chosen = []
+  const artistCount = new Map()
 
   while (chosen.length < limit && pool.length > 0) {
-    let bestIdx = -1;
-    let bestScore = -Infinity;
-    for (let i = 0; i < pool.length; i += 1) {
-      const cand = pool[i];
-      if ((artistCount.get(cand.artist) || 0) >= perArtist) continue;
-      const maxSim = chosen.length === 0 ? 0 : Math.max(...chosen.map((c) => cosine(c.vec, cand.vec)));
-      const score = 0.75 * cand.base + 0.25 * (1 - maxSim);
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
+    let bestPos = -1
+    let bestScore = -Infinity
+    for (let p = 0; p < pool.length; p += 1) {
+      const i = pool[p]
+      const cand = m.meta[i]
+      if ((artistCount.get(cand.artist) || 0) >= perArtist) continue
+      let maxSim = 0
+      for (let c = 0; c < chosen.length; c += 1) {
+        const sim = cosinePair(m, i, chosen[c].i)
+        if (sim > maxSim) maxSim = sim
       }
+      const score = 0.75 * base[i] + 0.25 * (1 - maxSim)
+      if (score > bestScore) { bestScore = score; bestPos = p }
     }
-    if (bestIdx === -1) break;
-    const picked = pool.splice(bestIdx, 1)[0];
-    artistCount.set(picked.artist, (artistCount.get(picked.artist) || 0) + 1);
+    if (bestPos === -1) break
+    const picked = pool.splice(bestPos, 1)[0]
+    const row = m.meta[picked]
+    artistCount.set(row.artist, (artistCount.get(row.artist) || 0) + 1)
     chosen.push({
-      id: picked.id,
-      deezer_id: picked.deezer_id,
-      artist: picked.artist,
-      title: picked.title,
-      album: picked.album,
-      preview_url: picked.preview_url,
-      cover_url: picked.cover_url,
-      score: Math.round(bestScore * 1000) / 1000,
-      vec: picked.vec,
-    });
+      i: picked,
+      item: {
+        id: row.id,
+        deezer_id: row.deezer_id,
+        artist: row.artist,
+        title: row.title,
+        album: row.album,
+        preview_url: row.preview_url,
+        cover_url: row.cover_url,
+        score: Math.round(bestScore * 1000) / 1000,
+      },
+    })
   }
 
   // Метка — по месту в выдаче, а не по абсолютному косинусу: у MuQ значения сжаты,
   // и порог 0.6 срабатывал у двух третей каталога.
-  const total = chosen.length;
-  chosen.forEach((c, i) => {
-    const share = total > 1 ? i / (total - 1) : 0;
-    c.reason = share <= 1 / 3 ? 'похоже на твой вкус' : share <= 2 / 3 ? 'рядом с твоим вкусом' : 'новое для тебя';
-  });
-
-  return chosen.map(({ vec, ...rest }) => rest);
+  const total = chosen.length
+  return chosen.map(({ item }, i) => {
+    const share = total > 1 ? i / (total - 1) : 0
+    return { ...item, reason: share <= 1 / 3 ? 'похоже на твой вкус' : share <= 2 / 3 ? 'рядом с твоим вкусом' : 'новое для тебя' }
+  })
 }
 
 /** Слушанное за последние N дней и дизлайкнутое — не повторять. */

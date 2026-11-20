@@ -100,7 +100,9 @@ function rankBench({ n, limit }) {
 
   const db = new DatabaseSync(benchDb);
   const base = db.prepare('SELECT COUNT(*) AS n FROM tracks').get().n;
-  const copies = Math.ceil(n / base);
+  // Дублируем только строки С векторами: без них синтетика не наберёт n треков.
+  const withVec = Number(db.prepare('SELECT COUNT(*) AS n FROM vectors').get().n);
+  const copies = Math.ceil(n / Math.max(1, withVec)) + 1;
   const src = db
     .prepare(
       `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.cover_url, t.genre, t.tag, t.popularity, t.key, t.added_at, v.dim, v.vec
@@ -135,7 +137,10 @@ function rankBench({ n, limit }) {
   const loadMs = Date.now() - t1;
   const t2 = Date.now();
   const picked = rankCatalog(db, { profile: { vec: profileVec }, limit });
-  const rankMs = Date.now() - t2;
+  const rankMs = Date.now() - t2; // первый вызов: сюда входит построение матрицы
+  const t3 = Date.now();
+  rankCatalog(db, { profile: { vec: profileVec }, limit });
+  const rankWarmMs = Date.now() - t3; // повторный: матрица уже в памяти
   db.close();
 
   console.log(
@@ -149,6 +154,7 @@ function rankBench({ n, limit }) {
         loadRows: loaded.length,
         loadMs,
         rankMs,
+        rankWarmMs,
         limit,
         picked: picked.length,
         rssMb: rssMb(),
