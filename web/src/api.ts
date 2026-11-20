@@ -603,8 +603,8 @@ export async function hubOnbStatus(): Promise<{ done: boolean; evidence?: number
   try { return JSON.parse(await hubCall('/onboarding/status')) } catch { return { done: true } }
 }
 
-export async function hubWave(limit = 20, seed?: string | number, scope: 'all' | 'own' = 'all'): Promise<HubMedia[]> {
-  const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope === 'own' ? '&scope=own' : '')
+export async function hubWave(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all'): Promise<HubMedia[]> {
+  const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '')
   try { return (JSON.parse(await hubCall(q)).results ?? []) } catch { return [] }
 }
 

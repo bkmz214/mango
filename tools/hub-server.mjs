@@ -8,7 +8,7 @@ import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
-import { openCatalog, countWithVectors, findByKey } from './catalog.mjs'
+import { openCatalog, countWithVectors, findByKey, normalizeKey } from './catalog.mjs'
 import { buildProfile, rankCatalog, profileFromSeed, exclusionSet, blendProfiles } from './wave-catalog.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
@@ -1111,6 +1111,7 @@ if (url.pathname === '/listen' && req.method === 'POST') {
         key: String(b.key || '').trim() || trackKey(b.artist, b.title),
         artist: String(b.artist || '').slice(0, 200),
         title: String(b.title || '').slice(0, 300),
+        catalogId: /^cat:\d+$/.test(String(b.key || '')) ? Number(String(b.key).slice(4)) : null,
         songId: normalizeSongId(b.songId),
         ymId: normalizeYmId(b.ymId),
         pos: num(b.pos),
@@ -1494,6 +1495,31 @@ if (url.pathname === '/history') {
   return json(res, 200, { results: applyTrackCovers(results) })
 }
 
+/** id услышанного: по catalogId, по ключу cat:NNN и по нормализованному artist|title. */
+function heardIds(db, events, days = 14) {
+  const out = new Set()
+  const now = Date.now()
+  let byKey = null
+  for (const ev of events || []) {
+    const disliked = ev.type === 'dislike' || ev.kind === 'dislike'
+    if (!disliked && days != null && now - (ev.ts || 0) >= days * 86400000) continue
+    const cid = Number(ev.catalogId)
+    if (Number.isFinite(cid) && cid > 0) { out.add(cid); continue }
+    const k = String(ev.key || '')
+    if (k.startsWith('cat:')) {
+      const n = Number(k.slice(4))
+      if (Number.isFinite(n) && n > 0) { out.add(n); continue }
+    }
+    if (!byKey) {
+      byKey = new Map()
+      try { for (const row of db.prepare('SELECT id, key FROM tracks').all()) byKey.set(row.key, row.id) } catch { byKey = new Map() }
+    }
+    const hit = byKey.get(normalizeKey(ev.artist, ev.title))
+    if (hit) out.add(hit)
+  }
+  return out
+}
+
 function catalogItem(row) {
   const item = {
     id: 'cat:' + row.id,
@@ -1510,7 +1536,7 @@ function catalogItem(row) {
 }
 
 /** Ответ волны из каталога или null, если каталога мало. */
-function catalogWave(events, limit, seedParam) {
+function catalogWave(events, limit, seedParam, opts = {}) {
   const db = getCatalog()
   if (!db) return null
   const withVectors = countWithVectors(db)
@@ -1531,7 +1557,8 @@ function catalogWave(events, limit, seedParam) {
     }
     if (prior && prior.vec) profile = blendProfiles(prior, profile)
   }
-  const rows = rankCatalog(db, { profile, limit, excludeIds: exclusionSet(events) })
+  // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
+  const rows = rankCatalog(db, { profile, limit, excludeIds: heardIds(db, events, opts.onlyNew ? null : 14) })
   if (!rows.length) return null
   return {
     results: rows.map(catalogItem),
@@ -1549,8 +1576,9 @@ if (url.pathname === '/wave') {
   try {
     const { events } = readListen()
     // scope=own — «только моё»: фонд не участвует, волна целиком из библиотеки и истории.
-    const scope = url.searchParams.get('scope') === 'own' ? 'own' : 'all'
-    const fromCatalog = scope === 'own' ? null : catalogWave(events, limit, url.searchParams.get('seed'))
+    const scopeRaw = url.searchParams.get('scope')
+    const scope = scopeRaw === 'own' ? 'own' : scopeRaw === 'new' ? 'new' : 'all'
+    const fromCatalog = scope === 'own' ? null : catalogWave(events, limit, url.searchParams.get('seed'), { onlyNew: scope === 'new' })
     if (fromCatalog) return json(res, 200, { ...fromCatalog, results: applyTrackCovers(fromCatalog.results) })
     let feats = {}
     try { feats = JSON.parse(fs.readFileSync(FEATURES, 'utf8')) } catch { feats = {} }

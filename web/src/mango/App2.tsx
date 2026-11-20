@@ -605,15 +605,21 @@ export default function App2() {
   }, [pos, lyrics.length])
 
   // Источник волны: свой контур или свой + фонд. Выбор переживает перезапуск.
-  const [waveScope, setWaveScope] = useState<'all' | 'own'>(() => (localStorage.getItem('mango.waveScope') === 'own' ? 'own' : 'all'))
+  const [waveScope, setWaveScope] = useState<'all' | 'own' | 'new'>(() => {
+    const v = localStorage.getItem('mango.waveScope')
+    return v === 'own' || v === 'new' ? v : 'all'
+  })
   useEffect(() => { localStorage.setItem('mango.waveScope', waveScope) }, [waveScope])
 
   // --- wave ---
-  async function startWave(seed?: string, scopeArg?: 'all' | 'own') {
+  async function startWave(seed?: string, scopeArg?: 'all' | 'own' | 'new') {
     setWaveLoading(true)
     try {
       const r = await hubWave(24, seed, scopeArg || waveScope)
-      if (!r.length) { setNote('Волна пуста — в библиотеке нет треков с векторами'); return }
+      if (!r.length) {
+        setNote(scopeArg === 'new' || waveScope === 'new' ? 'Новых треков не осталось — всё уже слушал' : 'Волна пуста — нет треков с векторами')
+        return
+      }
       const items = r.map(hubToItem)
       const fresh = items.filter((x) => !recentRef.current.includes(x.key))
       setQueue(fresh.length >= 8 ? fresh : items)
@@ -1131,6 +1137,14 @@ export default function App2() {
                         onClick={() => { setWaveScope('own'); startWave(undefined, 'own') }}
                       >
                         Только моё
+                      </button>
+                      <button
+                        className={'btn' + (waveScope === 'new' ? ' on' : '')}
+                        aria-pressed={waveScope === 'new'}
+                        data-tip="Только то, что ты ещё ни разу не слушал"
+                        onClick={() => { setWaveScope('new'); startWave(undefined, 'new') }}
+                      >
+                        Только новое
                       </button>
                     </span>
                     <button className="btn" onClick={() => setBig(true)}>Большой экран</button>
