@@ -92,6 +92,30 @@ export function buildProfile(db, events, opts = {}) {
   return { vec, evidence: round2(evidence), topArtists };
 }
 
+/** Выборка событий с равномерным шагом: кластеры не нужно считать по всей истории. */
+function sampleRows(rows, max) {
+  if (rows.length <= max) return rows;
+  const step = rows.length / max;
+  const out = [];
+  for (let i = 0; i < max; i += 1) out.push(rows[Math.floor(i * step)]);
+  return out;
+}
+
+/** Раздать все события ближайшему центру: один проход, O(N·k). */
+function assignToCenters(rows, centers) {
+  const assign = new Array(rows.length).fill(0);
+  for (let i = 0; i < rows.length; i += 1) {
+    let bi = 0;
+    let bs = -Infinity;
+    for (let c = 0; c < centers.length; c += 1) {
+      const v = cosine(centers[c], rows[i].vec);
+      if (v > bs) { bs = v; bi = c }
+    }
+    assign[i] = bi;
+  }
+  return assign;
+}
+
 /** k-means по векторам событий: инициализация «самый далёкий от уже выбранных». */
 function clusterVectors(rows, k, iters = 8) {
   const centers = [rows[0].vec];
@@ -165,7 +189,11 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
   const recentStart = Math.max(0, usable.length - recentWindow);
   for (let i = 0; i < usable.length; i += 1) usable[i].recent = i >= recentStart;
 
-  const { assign } = clusterVectors(usable, Math.min(maxProfiles, usable.length));
+  // Кластеры считаем по выборке (до 400 событий), раздачу делаем по всем: иначе на пределе
+  // истории (5000 событий) каждая новая волна стоила бы секунды.
+  const sample = sampleRows(usable, 400);
+  const { centers } = clusterVectors(sample, Math.min(maxProfiles, sample.length));
+  const assign = assignToCenters(usable, centers);
   const groups = new Map();
   for (let i = 0; i < usable.length; i += 1) {
     const c = assign[i];
