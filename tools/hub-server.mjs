@@ -986,11 +986,6 @@ if (url.pathname === '/history' && req.method === 'POST') {
   return
 }
 
-if (url.pathname === '/history') {
-  const limit = Number(url.searchParams.get('limit') || 12)
-  return json(res, 200, { results: readHistory().slice(0, limit) })
-}
-
 if (url.pathname === '/taste') {
   const hist = readHistory()
   const counts = new Map()
@@ -1407,6 +1402,21 @@ function getCatalog() {
     catalogDb = null
     return null
   }
+}
+
+if (url.pathname === '/history') {
+  const limit = Number(url.searchParams.get('limit') || 12)
+  const list = readHistory().slice(0, limit)
+  // История хранит обложку на момент прослушивания: пустую добираем из каталога.
+  const db = getCatalog()
+  const results = db
+    ? list.map((h) => {
+      if (h.cover) return h
+      const cat = findByKey(db, h.artist, h.title)
+      return cat && cat.cover_url ? { ...h, cover: cat.cover_url } : h
+    })
+    : list
+  return json(res, 200, { results })
 }
 
 function catalogItem(row) {

@@ -76,6 +76,8 @@
 - Обложка плейлиста: `/playlist-cover` берёт свою (POST `{id,cover}`, хранится в
   `data/playlist-covers.json`) → последний трек Navidrome → последний добавленный каталожный трек.
   В UI кнопка «Обложка» в шапке плейлиста; пустая ссылка возвращает автоматическую.
+- `/history` тоже добирает обложку из каталога. Важно: роут с `getCatalog()` должен стоять
+  НИЖЕ `let catalogDb` в теле обработчика, иначе TDZ (`Cannot access before initialization`).
 - Apple отдаёт превью как `audio/x-m4p` — Chromium такой MIME не играет, `/audio` переписывает в `audio/mp4`.
 
 ## Что уже работает
