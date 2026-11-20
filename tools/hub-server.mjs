@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // HTTP-обёртка над Hub для приложения. Порт 4540.
 import http from 'node:http'
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
 import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
+import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
 import { openCatalog, countWithVectors, findByKey, normalizeKey } from './catalog.mjs'
@@ -934,15 +935,51 @@ if (url.pathname === '/ym-import' && req.method === 'POST') {
 const ytUrlCache = new Map()
 let sslCertFile = process.env.SSL_CERT_FILE || ''
 if (!sslCertFile) {
-  execFile('C:/Python313/python.exe', ['-c', 'import certifi;print(certifi.where())'], { timeout: 20000, windowsHide: true }, (e, so) => {
-    if (!e) sslCertFile = String(so || '').trim()
+  // Синхронно: асинхронный вариант оставлял пустой SSL_CERT_FILE первому запросу,
+  // и yt-dlp падал на TLS ("Command failed") — воспроизводилось сразу после рестарта хаба.
+  try {
+    sslCertFile = String(execFileSync('C:/Python313/python.exe', ['-c', 'import certifi;print(certifi.where())'], { timeout: 20000, windowsHide: true }) || '').trim()
+  } catch { sslCertFile = '' }
+}
+
+// --- Резолв трека в конкретный ролик (кэш + выбор, без «первого попавшегося») ---
+const RESOLVE_FILE = path.join(path.dirname(FEATURES), 'yt-resolve.json')
+const resolveCache = loadResolveCache(RESOLVE_FILE)
+let resolveFlush = null
+function rememberResolve(artist, title, hit) {
+  resolveCache[(artist + '|' + title).toLowerCase()] = { id: hit.id, dur: hit.duration, title: hit.title, at: Date.now() }
+  if (!resolveFlush) {
+    resolveFlush = setTimeout(() => { resolveFlush = null; saveResolveCache(RESOLVE_FILE, resolveCache) }, 2000)
+  }
+}
+
+function ytPick(artist, title) {
+  const cached = resolveCache[(artist + '|' + title).toLowerCase()]
+  if (cached && cached.id) return Promise.resolve(cached)
+  return new Promise((resolve, reject) => {
+    const q = 'ytsearch8:' + ((artist + ' ' + title).trim() || title)
+    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--skip-download', '--flat-playlist',
+      '--print', '%(id)s\t%(duration)s\t%(title)s\t%(channel)s', q],
+      { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
+      (err, stdout) => {
+        if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
+        const list = parseCandidates(stdout)
+        // Лучший по оценке; если всё забраковано — первый кандидат: лучше сыграть, чем пропустить.
+        const best = pickBest(list, artist, title) || list[0]
+        if (!best) return reject(new Error('yt-dlp: не нашёл ролик'))
+        rememberResolve(artist, title, best)
+        resolve(best)
+      })
   })
 }
 
+function ytWatch(id) {
+  return 'https://www.youtube.com/watch?v=' + id
+}
+
 function ytDirect(artist, title) {
-  return new Promise((resolve, reject) => {
-    const q = 'ytsearch1:' + ((artist + ' ' + title + ' audio').trim())
-    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-g', q],
+  return ytPick(artist, title).then((hit) => new Promise((resolve, reject) => {
+    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-g', ytWatch(hit.id)],
       { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err, stdout) => {
         if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
@@ -950,24 +987,43 @@ function ytDirect(artist, title) {
         if (!u) return reject(new Error('yt-dlp: пусто'))
         resolve(u)
       })
-  })
+  }))
 }
 
 function ytFormat(quality) {
   return quality === 'eco' ? 'bestaudio[abr<=128]/bestaudio[ext=m4a]/bestaudio' : 'bestaudio[ext=m4a]/bestaudio'
 }
 
+// Кэш скачанного не растёт бесконечно: LRU по mtime, потолок из MANGO_YT_CACHE_MB.
+const YT_CACHE_CAP = Number(process.env.MANGO_YT_CACHE_MB || 4000) * 1024 * 1024
+function evictYtCache(dir) {
+  try {
+    const files = fs.readdirSync(dir).map((f) => {
+      const p = path.join(dir, f)
+      const s = fs.statSync(p)
+      return { p, size: s.size, mtime: s.mtimeMs }
+    })
+    let total = files.reduce((a, b) => a + b.size, 0)
+    if (total <= YT_CACHE_CAP) return
+    files.sort((a, b) => a.mtime - b.mtime)
+    for (const f of files) {
+      if (total <= YT_CACHE_CAP * 0.85) break
+      try { fs.rmSync(f.p); total -= f.size } catch { /* файл занят — пропускаем */ }
+    }
+  } catch { /* без чистки кэш просто больше */ }
+}
+
 function ytDownload(artist, title, out, quality) {
-  return new Promise((resolve, reject) => {
-    const q = 'ytsearch1:' + ((artist + ' ' + title + ' audio').trim())
-    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', ytFormat(quality), '-o', out, q],
+  return ytPick(artist, title).then((hit) => new Promise((resolve, reject) => {
+    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', ytFormat(quality), '-o', out, ytWatch(hit.id)],
       { timeout: 180000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err) => {
         if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 140)))
         if (!fs.existsSync(out)) return reject(new Error('yt-dlp: файл не создан'))
+        evictYtCache(path.dirname(out))
         resolve(out)
       })
-  })
+  }))
 }
 
 const DISLIKES_FILE = path.join(path.dirname(FEATURES), 'dislikes.json')
