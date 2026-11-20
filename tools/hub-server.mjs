@@ -10,6 +10,7 @@ import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from '.
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
 import { openCatalog, countWithVectors, findByKey, normalizeKey } from './catalog.mjs'
+import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles } from './wave-catalog.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
@@ -924,6 +925,7 @@ if (url.pathname === '/ym-import' && req.method === 'POST') {
 }
 
   if (url.pathname === '/search') {
+  markPlayback()
     const q = (url.searchParams.get('q') || '').trim()
     if (!q) return json(res, 200, { results: [] })
     const hit = cacheGet('cat:' + q)
@@ -940,6 +942,11 @@ if (url.pathname === '/ym-import' && req.method === 'POST') {
 
 // Тело обработчика выполняется заново на каждый запрос: кэш живёт только на globalThis.
 const ytUrlCache = (globalThis.__ytUrlCache ||= new Map())
+const perf = (globalThis.__perf ||= makeTimings(300))
+function timeIt(name, fn) {
+  const t0 = Date.now()
+  try { return fn() } finally { perf.record(name, Date.now() - t0) }
+}
 
 // Воспроизведение = «не жарь»: пока звук идёт, фоновый эмбеддер на паузе.
 function markPlayback() { globalThis.__playbackAt = Date.now() }
@@ -1657,15 +1664,51 @@ function catalogWave(events, limit, seedParam, opts = {}) {
 
 // Wave по локальным векторам и истории: Яндекс в рекомендациях больше не участвует.
 // Роут стоит после Navidrome-хелперов: localItem берёт songId/обложку из карты библиотеки.
+if (url.pathname === '/perf') {
+  const db = getCatalog()
+  const tracks = db ? Number(db.prepare('SELECT COUNT(*) AS n FROM tracks').get().n) : 0
+  const vectors = db ? Number(db.prepare('SELECT COUNT(*) AS n FROM vectors').get().n) : 0
+  const resolveEntries = Object.keys((() => { try { return JSON.parse(fs.readFileSync(path.join(process.cwd(), 'data', 'yt-resolve.json'), 'utf8')) } catch { return {} } })()).length
+  let audioFiles = 0
+  let audioBytes = 0
+  try {
+    for (const f of fs.readdirSync(path.join(AUDIO_CACHE, 'yt'))) {
+      try { audioFiles += 1; audioBytes += fs.statSync(path.join(AUDIO_CACHE, 'yt', f)).size } catch { /* файл занят */ }
+    }
+  } catch { /* кэша ещё нет */ }
+  const mem = process.memoryUsage()
+  return json(res, 200, {
+    timings: perf.snapshot(),
+    catalog: { tracks, vectors },
+    vectorsInMemory: humanBytes(matrixBytes(vectors)),
+    caches: {
+      search: typeof searchCache !== 'undefined' ? searchCache.size : null,
+      ytUrls: ytUrlCache.size,
+      ytResolves: resolveEntries,
+      audioFiles,
+      audioSize: humanBytes(audioBytes),
+    },
+    memory: { rss: humanBytes(mem.rss), heap: humanBytes(mem.heapUsed) },
+    embedderPaused: __embedderPaused,
+    uptimeSec: Math.round(process.uptime()),
+  })
+}
+
 if (url.pathname === '/wave') {
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
+  markPlayback() // пользователь активно листает: фон уступает дорогу
+  const tWave = Date.now()
   try {
     const { events } = readListen()
     // scope=own — «только моё»: фонд не участвует, волна целиком из библиотеки и истории.
     const scopeRaw = url.searchParams.get('scope')
     const scope = scopeRaw === 'own' ? 'own' : scopeRaw === 'new' ? 'new' : 'all'
     const fromCatalog = scope === 'own' ? null : catalogWave(events, limit, url.searchParams.get('seed'), { onlyNew: scope === 'new' })
-    if (fromCatalog) return json(res, 200, { ...fromCatalog, results: applyTrackCovers(fromCatalog.results) })
+    if (fromCatalog) {
+      perf.record('wave', Date.now() - tWave)
+      perf.record('wave:' + scope, Date.now() - tWave)
+      return json(res, 200, { ...fromCatalog, results: applyTrackCovers(fromCatalog.results) })
+    }
     let feats = {}
     try { feats = JSON.parse(fs.readFileSync(FEATURES, 'utf8')) } catch { feats = {} }
     // rankMix сам собирает «стартовый» набор, если истории мало

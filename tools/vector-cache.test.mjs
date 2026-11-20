@@ -21,8 +21,8 @@ function add(db, artist, title, vec) {
 test('matrixFor: повторный вызов отдаёт тот же объект (ничего не читает)', () => {
   const db = freshDb('cache');
   add(db, 'A', 'one', [1, 0, 0]);
-  const a = matrixFor(db);
-  const b = matrixFor(db);
+  const a = matrixFor(db, { maxAgeMs: 0 });
+  const b = matrixFor(db, { maxAgeMs: 0 });
   assert.equal(a, b);
   assert.equal(a.count, 1);
 });
@@ -30,10 +30,10 @@ test('matrixFor: повторный вызов отдаёт тот же объе
 test('matrixFor: новый вектор виден без перезапуска (инвалидация по отпечатку)', () => {
   const db = freshDb('invalidate');
   add(db, 'A', 'one', [1, 0, 0]);
-  const before = matrixFor(db);
+  const before = matrixFor(db, { maxAgeMs: 0 });
   assert.equal(before.count, 1);
   add(db, 'B', 'two', [0, 1, 0]);
-  const after = matrixFor(db);
+  const after = matrixFor(db, { maxAgeMs: 0 });
   assert.notEqual(after, before);
   assert.equal(after.count, 2);
 });

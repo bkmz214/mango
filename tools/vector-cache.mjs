@@ -9,11 +9,14 @@ const memo = new WeakMap(); // db -> { stamp, ids, dim, mat, invNorms, meta }
  * таблицы vectors (количество + максимальный track_id), поэтому новый трек виден
  * без перезапуска, а повторные запросы ничего не читают из БД.
  */
-export function matrixFor(db) {
+export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
   const info = db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(track_id), 0) AS mx FROM vectors').get();
   const stamp = `${info.n}:${info.mx}`;
   const cached = memo.get(db);
-  if (cached && cached.stamp === stamp) return cached;
+  // Пока идёт досчёт векторов, отпечаток меняется после каждого трека. Перестраивать
+  // матрицу на каждый запрос — это +800 мс к каждой волне (поймано /perf). Поэтому
+  // изменения подхватываем не чаще раза в maxAgeMs.
+  if (cached && (cached.stamp === stamp || Date.now() - cached.at < maxAgeMs)) return cached;
 
   const rows = db
     .prepare(
@@ -57,7 +60,7 @@ export function matrixFor(db) {
     };
   }
 
-  const data = { stamp, ids, dim, mat, invNorms, meta, count: n };
+  const data = { stamp, ids, dim, mat, invNorms, meta, count: n, at: Date.now() };
   memo.set(db, data);
   return data;
 }

@@ -11,10 +11,23 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $logs = "$root\.tmp"
 if (-not (Test-Path $logs)) { New-Item -ItemType Directory -Path $logs | Out-Null }
+Get-ChildItem $logs -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { Rotate-Log $_.FullName }
 
 $rt = "$env:LOCALAPPDATA\MangoMusic\runtime"
 if (-not (Test-Path $rt)) { New-Item -ItemType Directory -Path $rt | Out-Null }
 if (-not (Test-Path "$rt\navidrome.exe")) { Copy-Item "$root\navidrome.exe" "$rt\navidrome.exe" }
+
+function Rotate-Log([string]$Path) {
+    # 10 МБ на файл, 3 предыдущих: логи не должны расти бесконечно.
+    if (-not (Test-Path $Path)) { return }
+    $item = Get-Item $Path
+    if ($item.Length -lt 10MB) { return }
+    for ($i = 3; $i -ge 1; $i--) {
+        $src = if ($i -eq 1) { $Path } else { "$Path.$($i - 1)" }
+        $dst = "$Path.$i"
+        if (Test-Path $src) { Move-Item -Force $src $dst }
+    }
+}
 
 function Wait-Http([string]$Url, [int]$Seconds = 60) {
     for ($i = 0; $i -lt $Seconds; $i++) {
