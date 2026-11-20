@@ -68,3 +68,21 @@ def test_healthz_reports_model():
         r = client.get("/healthz")
         assert r.status_code == 200
         assert r.json()["model"] == "fake"
+
+
+def test_pause_blocks_embed_and_batch():
+    """На паузе эмбеддер не берёт новую работу (идёт воспроизведение)."""
+    from fastapi.testclient import TestClient
+
+    import server
+
+    client = TestClient(server.app)
+    server.app.state.model = server.FakeEmbedder()
+    client.post("/pause")
+    assert client.get("/state").json()["paused"] is True
+    r = client.post("/embed", json={"url": "http://127.0.0.1:1/x.mp3"})
+    assert r.status_code == 503
+    r = client.post("/embed-batch", json={"urls": ["http://127.0.0.1:1/x.mp3"]})
+    assert r.status_code == 503
+    client.post("/resume")
+    assert client.get("/state").json()["paused"] is False

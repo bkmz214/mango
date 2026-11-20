@@ -1,5 +1,37 @@
+import fs from 'node:fs';
 import { openCatalog, listMissingVectors, setVector, countWithVectors, countTracks } from './catalog.mjs';
 import { pathToFileURL } from 'node:url';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Свободное место на диске, ГБ. Без проверки фон может забить диск под ноль. */
+function freeGb() {
+  try {
+    const st = fs.statfsSync('.');
+    return (st.bavail * st.bsize) / (1024 ** 3);
+  } catch { return Infinity }
+}
+
+/** Состояние эмбеддера: на паузе (идёт воспроизведение) не берём новую работу. */
+async function embedderState(serviceUrl) {
+  try {
+    const r = await fetch(serviceUrl + '/state', { signal: AbortSignal.timeout(5000) });
+    return await r.json();
+  } catch { return { paused: false } }
+}
+
+/** Пачка URL одним запросом: инференс под замком, скачивание в потоках. */
+async function embedBatch(urls, serviceUrl) {
+  const r = await fetch(serviceUrl + '/embed-batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ urls, workers: 4 }),
+    signal: AbortSignal.timeout(600000),
+  });
+  if (r.status === 503) return { paused: true, ok: [], failed: [] };
+  if (!r.ok) throw new Error('embed-batch ' + r.status);
+  return r.json();
+}
 
 async function defaultEmbed(previewUrl, serviceUrl, model) {
   const res = await fetch(`${serviceUrl}/embed`, {
@@ -22,30 +54,83 @@ export async function embedMissing(db, { batch = 50, concurrency = 2, serviceUrl
   let done = 0;
   let failed = 0;
 
+  // Тесты подставляют свой embed: тогда идём поштучно, без HTTP-батча.
+  const useBatch = embed === defaultEmbed;
+  if (!useBatch) {
+    for (;;) {
+      const rows = listMissingVectors(db, batch);
+      if (rows.length === 0) break;
+      let cursor = 0;
+      await Promise.all(Array.from({ length: Math.min(concurrency, rows.length) }, async () => {
+        for (;;) {
+          const idx = cursor++;
+          if (idx >= rows.length) return;
+          const row = rows[idx];
+          try {
+            const body = await embed(row.preview_url, serviceUrl, model);
+            setVector(db, row.id, body.vec, model === 'unknown' ? body.model || 'unknown' : model);
+            done += 1;
+          } catch (err) {
+            failed += 1;
+            if (/\b422\b/.test(String(err.message))) db.prepare('UPDATE tracks SET preview_url = NULL WHERE id = ?').run(row.id);
+            log(`skip ${row.artist} — ${row.title}: ${err.message}`);
+          }
+        }
+      }));
+    }
+    const rest = Number(db.prepare('SELECT COUNT(*) AS n FROM tracks WHERE preview_url IS NOT NULL AND id NOT IN (SELECT track_id FROM vectors)').get().n);
+    return { done, failed, remaining: rest };
+  }
+
+  const t0 = Date.now();
   for (;;) {
     const rows = listMissingVectors(db, batch);
     if (rows.length === 0) break;
 
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(concurrency, rows.length) }, async () => {
-      for (;;) {
-        const idx = cursor++;
-        if (idx >= rows.length) return;
-        const row = rows[idx];
-        try {
-          const body = await embed(row.preview_url, serviceUrl, model);
-          setVector(db, row.id, body.vec, model === 'unknown' ? body.model || 'unknown' : model);
-          done += 1;
-        } catch (err) {
-          failed += 1;
-          // Mrtvoe prevo (422) gasim navsegda, a vremennyj taymaut ostavlyaem na retry.
-          if (/\b422\b/.test(String(err.message))) db.prepare('UPDATE tracks SET preview_url = NULL WHERE id = ?').run(row.id);
-          log(`skip ${row.artist} — ${row.title}: ${err.message}`);
-        }
-        if ((done + failed) % 25 === 0) log(`обработано ${done + failed}`);
+    const free = freeGb();
+    if (free < 2) {
+      log(`мало места на диске: ${free.toFixed(1)} ГБ — останавливаюсь`);
+      break;
+    }
+
+    const st = await embedderState(serviceUrl);
+    if (st.paused) {
+      // Идёт воспроизведение: уступаем дорогу, не жарим GPU и сеть.
+      await sleep(15000);
+      continue;
+    }
+
+    const urls = rows.map((r) => r.preview_url).filter(Boolean);
+    let body;
+    try {
+      body = await embedBatch(urls, serviceUrl);
+    } catch (err) {
+      failed += rows.length;
+      log('батч не прошёл: ' + String(err.message).slice(0, 80));
+      await sleep(5000);
+      continue;
+    }
+    if (body.paused) { await sleep(15000); continue; }
+
+    const byUrl = new Map();
+    for (const item of body.ok || []) byUrl.set(item.url, item);
+    for (const row of rows) {
+      const item = byUrl.get(row.preview_url);
+      if (item && Array.isArray(item.vec) && item.vec.length) {
+        setVector(db, row.id, item.vec, model === 'unknown' ? item.model || 'unknown' : model);
+        done += 1;
+      } else {
+        failed += 1;
+        const errText = (body.failed || []).find((f) => f.url === row.preview_url)?.error || 'нет вектора';
+        // Мёртвое превью гасим навсегда, временный таймаут оставляем на retry.
+        if (/\b422\b/.test(errText)) db.prepare('UPDATE tracks SET preview_url = NULL WHERE id = ?').run(row.id);
+        log(`skip ${row.artist} — ${row.title}: ${errText}`);
       }
-    });
-    await Promise.all(workers);
+    }
+    if ((done + failed) % 25 === 0) {
+      const rate = (done + failed) / Math.max(1, (Date.now() - t0) / 60000);
+      log(`обработано ${done + failed}, ${rate.toFixed(1)} треков/мин`);
+    }
   }
 
   const remaining = Number(db.prepare('SELECT COUNT(*) AS n FROM tracks WHERE preview_url IS NOT NULL AND id NOT IN (SELECT track_id FROM vectors)').get().n);

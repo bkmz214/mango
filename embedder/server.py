@@ -117,7 +117,27 @@ app = FastAPI(title="Mango embedder")
 app.state.model = None
 app.state.state = "idle"
 app.state.cache_hits = 0
+app.state.paused = False
 _lock = threading.Lock()
+# GPU не любит параллельный вызов модели из потоков: инференс только по одному.
+_infer_lock = threading.Lock()
+
+
+def lower_priority() -> None:
+    """Ниже обычного: фоновая работа не должна отбирать CPU у игры и плеера."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+        handle = ctypes.windll.kernel32.GetCurrentProcess()
+        ctypes.windll.kernel32.SetPriorityClass(handle, BELOW_NORMAL_PRIORITY_CLASS)
+    except Exception:  # noqa: BLE001 — приоритет не критичен
+        pass
+
+
+lower_priority()
 
 
 def get_model():
@@ -145,16 +165,21 @@ def healthz():
     }
 
 
-@app.post("/embed")
-def embed(body: EmbedRequest):
-    if not body.url.startswith(("http://", "https://")):
+def guard_paused() -> None:
+    if getattr(app.state, "paused", False):
+        # 503, а не очередь: клиент (catalog-embed) умеет ждать и повторить.
+        raise HTTPException(status_code=503, detail="paused: идёт воспроизведение")
+
+
+def embed_one(url: str) -> dict:
+    if not url.startswith(("http://", "https://")):
         raise HTTPException(status_code=422, detail="url должен быть http(s)")
     try:
-        audio = fetch_audio(body.url)
+        audio = fetch_audio(url)
     except Exception as err:  # noqa: BLE001 — наружу отдаём текст, не трейс
         raise HTTPException(status_code=422, detail=f"download: {err}") from err
 
-    sha = hashlib.sha256(audio).hexdigest()
+    sha = hashlib.sha256(audio).hexdigest();
     path = cache_path(sha)
     if path.exists():
         import json
@@ -166,7 +191,8 @@ def embed(body: EmbedRequest):
     model = app.state.model or get_model()
     t0 = time.time()
     try:
-        vec = model.embed(audio)
+        with _infer_lock:
+            vec = model.embed(audio)
     except Exception as err:  # noqa: BLE001
         app.state.state = "error"
         raise HTTPException(status_code=422, detail=f"model: {err}") from err
@@ -184,6 +210,63 @@ def embed(body: EmbedRequest):
 
         path.write_text(json.dumps(payload), encoding="utf-8")
     return {**payload, "cached": False}
+
+
+@app.post("/embed")
+def embed(body: EmbedRequest):
+    guard_paused()
+    return embed_one(body.url)
+
+
+class EmbedBatchRequest(BaseModel):
+    urls: list[str]
+    workers: int = 4
+
+
+@app.post("/embed-batch")
+def embed_batch(body: EmbedBatchRequest):
+    """Пачка URL: скачивание и декод идут в потоках, инференс — по одному под замком.
+
+    Смысл: пока GPU считает трек, следующий уже качается; раньше 0.6 с накладных
+    на трек были последовательными (замер Фазы A: 42 трека/мин).
+    """
+    guard_paused()
+    urls = [u for u in body.urls if isinstance(u, str)]
+    if not urls:
+        return {"ok": [], "failed": []}
+    ok: list[dict] = []
+    failed: list[dict] = []
+
+    def work(url: str) -> None:
+        try:
+            ok.append({**embed_one(url), "url": url})
+        except HTTPException as err:
+            failed.append({"url": url, "error": str(err.detail)[:160]})
+        except Exception as err:  # noqa: BLE001
+            failed.append({"url": url, "error": str(err)[:160]})
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=max(1, min(8, body.workers))) as pool:
+        list(pool.map(work, urls))
+    return {"ok": ok, "failed": failed, "paused": getattr(app.state, "paused", False)}
+
+
+@app.post("/pause")
+def pause():
+    app.state.paused = True
+    return {"paused": True}
+
+
+@app.post("/resume")
+def resume():
+    app.state.paused = False
+    return {"paused": False}
+
+
+@app.get("/state")
+def state():
+    return {"paused": getattr(app.state, "paused", False), "state": app.state.state, "cacheHits": app.state.cache_hits}
 
 
 @app.exception_handler(Exception)

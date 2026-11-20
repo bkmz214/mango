@@ -822,6 +822,7 @@ if (url.pathname === '/img') {
 }
 
 if (url.pathname === '/audio') {
+  markPlayback()
   // прокси внешнего аудио с CORS: без него Web Audio (эквалайзер) отдаёт тишину на кросс-доменный поток
   const target = url.searchParams.get('u') || ''
   if (!/^https?:\/\//.test(target)) return json(res, 400, { error: 'bad url' })
@@ -939,6 +940,21 @@ if (url.pathname === '/ym-import' && req.method === 'POST') {
 
 // Тело обработчика выполняется заново на каждый запрос: кэш живёт только на globalThis.
 const ytUrlCache = (globalThis.__ytUrlCache ||= new Map())
+
+// Воспроизведение = «не жарь»: пока звук идёт, фоновый эмбеддер на паузе.
+function markPlayback() { globalThis.__playbackAt = Date.now() }
+
+let __embedderPaused = false
+async function syncEmbedderPause() {
+  const idleMs = Date.now() - (globalThis.__playbackAt || 0)
+  const shouldPause = idleMs < 60 * 1000
+  if (shouldPause === __embedderPaused) return
+  __embedderPaused = shouldPause
+  try {
+    await fetch('http://127.0.0.1:8090/' + (shouldPause ? 'pause' : 'resume'), { method: 'POST', signal: AbortSignal.timeout(4000) })
+  } catch { /* эмбеддер не запущен — не наша печаль */ }
+}
+setInterval(syncEmbedderPause, 20000).unref?.()
 let sslCertFile = process.env.SSL_CERT_FILE || ''
 if (!sslCertFile) {
   // Синхронно: асинхронный вариант оставлял пустой SSL_CERT_FILE первому запросу,
@@ -1760,6 +1776,7 @@ if (url.pathname === '/yt-prepare') {
 }
 
 if (url.pathname === '/yt-stream') {
+  markPlayback()
   // Быстрый старт: не качаем файл целиком, а отдаём редирект на прокси с прямым URL.
   // Файловый /yt-audio остаётся фолбэком (и источником офлайн-кэша).
   const artist = (url.searchParams.get('artist') || '').trim()
@@ -1784,6 +1801,7 @@ if (url.pathname === '/yt-stream') {
 }
 
 if (url.pathname === '/yt-audio') {
+  markPlayback()
   const artist = (url.searchParams.get('artist') || '').trim()
   const title = (url.searchParams.get('title') || '').trim()
   if (!title) return json(res, 400, { error: 'no title' })
