@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 13:35:34 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 13:45:14 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -40,3 +40,4 @@
 - 2026-11-27 12:18:21 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Настроения переведены на каталог: catalogMoodStations (k-means по 1200 векторам каталога, имена по преобладающему жанру, уникализация через второй жанр), /station?id=mood:N играет от центроида, локальные кластеры — фолбэк. Добавлен /grow (добор каталога по вкусу: топ-треки Deezer для артистов из онбординга+лайков, сразу с векторами). НЕ РАБОТАЕТ: /grow возвращает нулевой статус после запуска — 5 попыток, причина не установлена. Тесты 74/74.
 - 2026-11-27 13:07:31 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · embedder/server.py: OnnxEmbedder — аудио-башня MuQ-MuLan в ONNX, без torch и без текстовой башни. Экспорт локально (torch.onnx.export, opset 17), 1.2 ГБ вместо 2.5 ГБ. Проверено на 5 реальных треках: cosine с torch-векторами из БД = 1.0000000, база валидна. Нарезка клипов как в оригинале (_get_all_clips: хвост добивается началом трека, не нулями — иначе 0.99988). Выбор бэкенда: EMBEDDER_BACKEND=onnx|torch, дефолт ONNX если файл есть. Скорость: модель 1.82 с/трек на CPU (было 0.04 с на GPU). onnxruntime-gpu поставлен, но CUDA-провайдер не грузится без DLL torch. .gitignore: +embedder/models/. Тесты: node 74/74, python 6/6.
 - 2026-11-27 13:35:34 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · embedder/server.py: torch-бэкенд теперь без текстовой башни (mulan.text=None) — VRAM 4→1.35 ГБ, 591 трек/мин; pick_backend() auto (GPU→torch, иначе onnx, иначе torch CPU); прогрев на старте (torch 15.3с, onnx); download_audio с 3 повторами и отказом на 4xx; /healthz отдаёт backend. Замеры после прогрева: некэшированный трек 0.62с модель / 0.72с всего (ONNX было 6.5с). 2 битых превью Deezer (4845,4846) обнулены — seed для них 2.38с и 0.17с вместо 19с. Тесты 74/74 + 6/6.
+- 2026-11-27 13:45:14 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · docs/HANDOFF-2026-11-27.md: передача состояния в новый чат — правила, ledger, что сделано (волна/жанры/настроения/модель), замеры, 9 нерешённых пунктов, архитектура ПК-сервер+телефон-клиент, грабли (HF CDN блок, pip, CRLF, TDZ), команды проверки.
