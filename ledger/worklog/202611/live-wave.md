@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 21:05:02 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 21:23:53 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -58,3 +58,4 @@
 - 2026-11-27 20:50:24 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · tools/hub-server.mjs: новый localMix (пул = локальные файлы с вектором, профиль = buildProfile по каталогу, добор rankCatalog при нехватке); /mix и /wave?scope=own переведены на него; data/library-vectors.json: +29 записей (покрытие локальных 15/49 -> 44/49), бэкап .bak-20261128
 - 2026-11-27 20:55:55 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · git: 8373c8d (код, 23 файла) + 02467bb (handoff, §5.1 закрыт). Дерево чистое. Проверено: node 107/107, web build 1.16s
 - 2026-11-27 21:05:02 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Мастер первого запуска (вариант А): tools/config.mjs applyConfigPatch + POST /config + web/src/mango/Setup.tsx. node 114/114, web build ok. Коммит d10dc9a
+- 2026-11-27 21:23:53 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Вкладка Популярное: tools/charts.mjs (Apple RSS, 42 страны, кэш 1ч) + /charts, /charts/countries + App2 charts tab. node 124/124. Коммит 20862aa
