@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, readConfigFile, ensureConfigFile, findExecutable, resetConfig } from './config.mjs';
+import { loadConfig, readConfigFile, ensureConfigFile, findExecutable, resetConfig, applyConfigPatch, checkConfigField } from './config.mjs';
 
 function tmpDir() {
   return mkdtempSync(join(tmpdir(), 'mango-config-'));
@@ -136,4 +136,81 @@ test('cfg: кэширует, resetConfig сбрасывает', () => {
   assert.equal(a.catalog.minTracks, 7);
   resetConfig();
   rmSync(dir, { recursive: true, force: true });
+});
+
+// --- мастер первого запуска ---
+
+test('applyConfigPatch: пишет поле и не теряет остальное', () => {
+  const dir = tmpDir();
+  const file = join(dir, 'config.json');
+  writeFileSync(file, JSON.stringify({
+    navidrome: { base: 'http://127.0.0.1:4533/rest', user: 'admin', password: '' },
+    paths: { library: dir },
+    catalog: { minTracks: 42 },
+  }));
+  const res = applyConfigPatch({ navidrome: { password: 'p@ss' } }, file);
+  assert.equal(res.ok, true);
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(after.navidrome.password, 'p@ss');
+  assert.equal(after.navidrome.user, 'admin', 'чужие поля не трогаем');
+  assert.equal(after.catalog.minTracks, 42, 'незнакомые секции остаются');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('applyConfigPatch: нет каталога — файл не меняется вообще', () => {
+  const dir = tmpDir();
+  const file = join(dir, 'config.json');
+  const before = JSON.stringify({ navidrome: { password: 'old' }, paths: { library: dir } });
+  writeFileSync(file, before);
+  const res = applyConfigPatch({ navidrome: { password: 'new' }, paths: { library: join(dir, 'нет-такого') } }, file);
+  assert.equal(res.ok, false);
+  assert.equal(res.field, 'paths.library');
+  assert.equal(readFileSync(file, 'utf8'), before, 'атомарно: ни одно поле не записано');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('applyConfigPatch: пустой путь — это «авто», а не ошибка', () => {
+  const dir = tmpDir();
+  const file = join(dir, 'config.json');
+  writeFileSync(file, JSON.stringify({ paths: { ffmpeg: 'C:/ffmpeg/bin/ffmpeg.exe' } }));
+  const res = applyConfigPatch({ paths: { ffmpeg: '' } }, file);
+  assert.equal(res.ok, true);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).paths.ffmpeg, '');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('applyConfigPatch: мусор вместо пути отвергается', () => {
+  const dir = tmpDir();
+  const file = join(dir, 'config.json');
+  writeFileSync(file, '{}');
+  const res = applyConfigPatch({ paths: { python: 'C:/нет/python.exe' } }, file);
+  assert.equal(res.ok, false);
+  assert.equal(res.field, 'paths.python');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('applyConfigPatch: base без схемы не принимается', () => {
+  const dir = tmpDir();
+  const file = join(dir, 'config.json');
+  writeFileSync(file, '{}');
+  const res = applyConfigPatch({ navidrome: { base: '127.0.0.1:4533' } }, file);
+  assert.equal(res.ok, false);
+  assert.equal(res.field, 'navidrome.base');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('applyConfigPatch: после записи cfg() видит новые значения', () => {
+  const dir = tmpDir();
+  const file = join(dir, 'config.json');
+  writeFileSync(file, JSON.stringify({ navidrome: { password: 'old' } }));
+  applyConfigPatch({ navidrome: { password: 'new' } }, file);
+  const c = loadConfig({ configFile: file, detect: false });
+  assert.equal(c.navidrome.password, 'new', 'кэш сброшен — файл перечитан');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('checkConfigField: minTracks должен быть положительным числом', () => {
+  assert.equal(checkConfigField('catalog', 'minTracks', 50).ok, true);
+  assert.equal(checkConfigField('catalog', 'minTracks', 0).ok, false);
+  assert.equal(checkConfigField('catalog', 'minTracks', 'abc').ok, false);
 });

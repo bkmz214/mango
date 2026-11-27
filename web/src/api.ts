@@ -749,3 +749,29 @@ export async function deletePlaylist(id: string) {
 export async function renamePlaylist(id: string, name: string) {
   return nd('updatePlaylist', { playlistId: id, name })
 }
+
+// --- мастер первого запуска ---
+export type SetupConfig = {
+  navidrome: { base: string; user: string; password: string; client: string; version: string }
+  paths: { library: string; ffmpeg: string; ffprobe: string; python: string }
+  missing: string[]
+  library: string
+}
+
+export type SetupSaveResult = {
+  ok: boolean
+  error?: string
+  field?: string
+  missing?: string[]
+  navidrome?: { ok: boolean; error?: string }
+}
+
+/** GET /config — настройки и список того, чего не хватает. */
+export async function hubSetupConfig(): Promise<SetupConfig | null> {
+  try { return JSON.parse(await hubCall('/config')) } catch { return null }
+}
+
+/** POST /config — записать настройки. Сервер проверяет поля атомарно. */
+export async function hubSetupSave(patch: unknown): Promise<SetupSaveResult> {
+  try { return JSON.parse(await hubCall('/config', JSON.stringify(patch))) } catch (e) { return { ok: false, error: String(e) } }
+}

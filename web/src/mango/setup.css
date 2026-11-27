@@ -1,0 +1,193 @@
+/* Мастер первого запуска. Только переменные из tokens.css, без новых цветов,
+   градиентов и свечений. Все классы с префиксом .setup-. */
+
+.setup {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  overflow-y: auto;
+  padding: 48px 24px;
+  background: var(--bg);
+  color: var(--txt);
+  animation: setupIn var(--dur-2) var(--ease);
+}
+
+@keyframes setupIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.setup-panel {
+  width: 100%;
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+
+.setup-kicker {
+  font-size: 11px;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: var(--txt-2);
+  margin-bottom: var(--s-2);
+}
+
+.setup-title {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -.02em;
+  line-height: 1.1;
+}
+
+.setup-sub {
+  margin-top: var(--s-2);
+  font-size: 14.5px;
+  color: var(--txt-2);
+  line-height: 1.45;
+}
+
+.setup-sub code {
+  font-size: 13px;
+  padding: 1px 5px;
+  border-radius: var(--r-sm);
+  background: var(--bg-3);
+  color: var(--txt);
+}
+
+/* --- чего не хватает --- */
+.setup-todo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-2);
+}
+
+.setup-todo-label {
+  font-size: 11px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--txt-3);
+  margin-right: var(--s-1);
+}
+
+.setup-chip {
+  font-size: 12.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  color: var(--txt-2);
+  white-space: nowrap;
+}
+
+.setup-chip.bad {
+  border-color: var(--orange);
+  color: var(--txt);
+}
+
+/* --- поля --- */
+.setup-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+.setup-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.setup-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--txt);
+}
+
+.setup-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-2);
+  background: var(--bg-3);
+  color: var(--txt);
+  font-size: 14px;
+  font-family: inherit;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+
+.setup-input::placeholder { color: var(--txt-3); }
+
+.setup-input:hover { border-color: var(--txt-3); }
+
+.setup-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--card);
+}
+
+.setup-input.bad { border-color: var(--orange); }
+
+.setup-hint {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--txt-3);
+}
+
+/* --- сообщения --- */
+.setup-msg {
+  font-size: 13.5px;
+  line-height: 1.4;
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--txt-2);
+}
+
+.setup-msg.bad { border-color: var(--orange); color: var(--txt); }
+.setup-msg.ok { border-color: var(--line-2); color: var(--txt); }
+
+/* --- низ --- */
+.setup-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  flex-wrap: wrap;
+}
+
+.setup-btn {
+  height: 42px;
+  padding: 0 var(--s-5);
+  border: none;
+  border-radius: var(--r-md);
+  background: var(--grad);
+  color: #17110a;
+  font-size: 14px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  transition: opacity var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+}
+
+.setup-btn:hover:not(:disabled) { opacity: .9; }
+.setup-btn:active:not(:disabled) { transform: translateY(1px); }
+.setup-btn:disabled { opacity: .55; cursor: default; }
+
+.setup-foot-note {
+  font-size: 12.5px;
+  color: var(--txt-3);
+}
+
+@media (max-width: 560px) {
+  .setup { padding: 28px 16px; }
+  .setup-title { font-size: 24px; }
+}

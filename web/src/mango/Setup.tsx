@@ -1,0 +1,177 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import './setup.css'
+import { hubSetupConfig, hubSetupSave, type SetupConfig } from '../api'
+
+/**
+ * Мастер первого запуска. Показывается, пока /config отдаёт непустой `missing`.
+ * Пишет data/config.json через POST /config: сервер проверяет поля атомарно
+ * (нет каталога — файл не трогается) и сразу проверяет связь с Navidrome.
+ *
+ * Только переменные из tokens.css. Все классы с префиксом .setup-.
+ */
+
+type Field = {
+  key: string
+  section: 'navidrome' | 'paths'
+  label: string
+  hint: string
+  placeholder?: string
+  secret?: boolean
+  dir?: boolean
+}
+
+const FIELDS: Field[] = [
+  {
+    key: 'library', section: 'paths', dir: true,
+    label: 'Папка с музыкой',
+    hint: 'Каталог, который сканирует Navidrome. Без него библиотека будет пустой.',
+    placeholder: 'D:\\Music\\library',
+  },
+  {
+    key: 'password', section: 'navidrome', secret: true,
+    label: 'Пароль Navidrome',
+    hint: 'Логин и адрес обычно уже подставлены. Пароль хранится только в data/config.json.',
+  },
+  {
+    key: 'ffmpeg', section: 'paths',
+    label: 'ffmpeg',
+    hint: 'Нужен для превью и конвертации. Оставь пустым — поищем сами в PATH.',
+    placeholder: 'C:\\ffmpeg\\bin\\ffmpeg.exe',
+  },
+  {
+    key: 'python', section: 'paths',
+    label: 'Python',
+    hint: 'Тот интерпретатор, где установлен yt-dlp: им играют треки не из библиотеки.',
+    placeholder: 'C:\\Python313\\python.exe',
+  },
+]
+
+const MISSING_LABEL: Record<string, string> = {
+  'navidrome.password': 'пароль Navidrome',
+  'paths.ffmpeg': 'ffmpeg',
+  'paths.python': 'Python',
+  'paths.library': 'папка с музыкой',
+}
+
+type Props = { onDone: () => void }
+
+export default function Setup({ onDone }: Props) {
+  const [cfg, setCfg] = useState<SetupConfig | null>(null)
+  const [form, setForm] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [badField, setBadField] = useState('')
+  const [note, setNote] = useState('')
+
+  useEffect(() => {
+    hubSetupConfig().then((c) => {
+      if (!c) { setError('Hub не отвечает — проверь, что сервис запущен'); return }
+      setCfg(c)
+      // Пути уже найдены автопоиском — показываем их, чтобы не вбивать руками.
+      // Пароль намеренно пустой: пустое поле = «не менять», а не «стереть».
+      setForm({
+        library: c.paths?.library || c.library || '',
+        password: '',
+        ffmpeg: c.paths?.ffmpeg || '',
+        python: c.paths?.python || '',
+      })
+    }).catch(() => setError('Hub не отвечает — проверь, что сервис запущен'))
+  }, [])
+
+  const missing = useMemo(() => cfg?.missing ?? [], [cfg])
+
+  const patch = useCallback(() => {
+    const out: Record<string, Record<string, string>> = {}
+    for (const f of FIELDS) {
+      const v = String(form[f.key] ?? '').trim()
+      // Пустой пароль не отправляем: иначе «сохранить» без ввода сотрёт рабочий.
+      if (f.secret && !v) continue
+      // Пустые пути отправляем: это осознанное «искать автоматически».
+      if (!out[f.section]) out[f.section] = {}
+      out[f.section][f.key] = v
+    }
+    return out
+  }, [form])
+
+  const save = useCallback(async () => {
+    setBusy(true)
+    setError('')
+    setBadField('')
+    setNote('')
+    const res = await hubSetupSave(patch())
+    setBusy(false)
+    if (!res.ok) {
+      setError(res.error || 'не удалось сохранить')
+      setBadField(res.field || '')
+      return
+    }
+    const left = res.missing ?? []
+    if (left.length) {
+      setCfg((c) => (c ? { ...c, missing: left } : c))
+      setError('осталось заполнить: ' + left.map((m) => MISSING_LABEL[m] || m).join(', '))
+      return
+    }
+    setNote(res.navidrome?.ok ? 'Navidrome на связи — готово' : 'Настройки сохранены, но Navidrome не ответил')
+    // Даём увидеть результат перед закрытием.
+    setTimeout(onDone, res.navidrome?.ok ? 600 : 1400)
+  }, [patch, onDone])
+
+  return (
+    <div className="setup">
+      <div className="setup-panel">
+        <div>
+          <div className="setup-kicker">Первый запуск</div>
+          <div className="setup-title">Настроим Mango</div>
+          <div className="setup-sub">
+            Четыре поля — и приложение заработает. Всё пишется в <code>data/config.json</code>,
+            ничего не уходит наружу.
+          </div>
+        </div>
+
+        {missing.length > 0 && (
+          <div className="setup-todo">
+            <span className="setup-todo-label">Не хватает</span>
+            {missing.map((m) => (
+              <span key={m} className={'setup-chip' + (badField === m ? ' bad' : '')}>
+                {MISSING_LABEL[m] || m}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="setup-fields">
+          {FIELDS.map((f) => {
+            const id = 'setup-' + f.key
+            const bad = badField === f.section + '.' + f.key
+            return (
+              <label key={f.key} className="setup-field" htmlFor={id}>
+                <span className="setup-label">{f.label}</span>
+                <input
+                  id={id}
+                  className={'setup-input' + (bad ? ' bad' : '')}
+                  type={f.secret ? 'password' : 'text'}
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={form[f.key] ?? ''}
+                  placeholder={f.placeholder}
+                  onChange={(e) => setForm((s) => ({ ...s, [f.key]: e.target.value }))}
+                />
+                <span className="setup-hint">{f.hint}</span>
+              </label>
+            )
+          })}
+        </div>
+
+        {error && <div className="setup-msg bad">{error}</div>}
+        {note && <div className="setup-msg ok">{note}</div>}
+
+        <div className="setup-foot">
+          <button className="setup-btn" onClick={save} disabled={busy}>
+            {busy ? 'Проверяю…' : 'Сохранить и проверить'}
+          </button>
+          <span className="setup-foot-note">Пустое поле = поискать автоматически</span>
+        </div>
+      </div>
+    </div>
+  )
+}

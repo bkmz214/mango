@@ -289,3 +289,78 @@ export function ensureConfigFile(file = CONFIG_FILE) {
 }
 
 export default cfg
+
+// --- запись настроек из мастера первого запуска ---
+// Какие ключи мастеру разрешено менять. Всё остальное (в том числе комментарий
+// и незнакомые секции) остаётся в файле как есть: чужое не затираем.
+const PATCHABLE = {
+  navidrome: ['base', 'user', 'password', 'client', 'version'],
+  paths: ['library', 'staging', 'audioCache', 'ffmpeg', 'ffprobe', 'python', 'ymToken'],
+  catalog: ['minTracks', 'center'],
+}
+
+/** Проверка одного поля: каталог, файл или число. Возвращает { ok, value, error }. */
+export function checkConfigField(section, key, value) {
+  const raw = String(value == null ? '' : value).trim()
+  if (section === 'catalog') {
+    if (key === 'center') return { ok: true, value: value !== false && value !== 'false' }
+    const n = Number(raw)
+    if (!Number.isFinite(n) || n < 1) return { ok: false, value: raw, error: 'ожидается число больше нуля' }
+    return { ok: true, value: Math.round(n) }
+  }
+  // Пустое значение разрешено: это «автопоиск», а не ошибка.
+  if (!raw) return { ok: true, value: '' }
+  if (key === 'library') {
+    if (!dirExists(raw)) return { ok: false, value: raw, error: 'каталога нет' }
+    return { ok: true, value: path.resolve(raw) }
+  }
+  if (key === 'ffmpeg' || key === 'ffprobe' || key === 'python') {
+    if (!exists(raw)) return { ok: false, value: raw, error: 'файла нет' }
+    return { ok: true, value: path.resolve(raw) }
+  }
+  if (key === 'base') {
+    if (!/^https?:\/\//i.test(raw)) return { ok: false, value: raw, error: 'нужен http(s)-адрес' }
+    return { ok: true, value: raw }
+  }
+  return { ok: true, value: raw }
+}
+
+/**
+ * Применить патч настроек и записать data/config.json.
+ * Атомарно: если хоть одно поле не прошло проверку, файл не трогаем вообще.
+ * @returns {{ ok: boolean, file: string, error?: string, field?: string, written?: object }}
+ */
+export function applyConfigPatch(patch, file = CONFIG_FILE) {
+  if (!patch || typeof patch !== 'object') return { ok: false, file, error: 'нет данных' }
+  const next = { ...readConfigFile(file) }
+  const written = {}
+  for (const [section, keys] of Object.entries(PATCHABLE)) {
+    const src = patch[section]
+    if (!src || typeof src !== 'object') continue
+    const cur = { ...(next[section] || {}) }
+    for (const key of keys) {
+      if (!(key in src)) continue
+      // Пустой пароль — это «не трогать», а не «стереть»: мастер приходит с пустым
+      // полем, и сохранить остальное, не переписав пароль, — обычный сценарий.
+      if (section === 'navidrome' && key === 'password' && !String(src[key] == null ? '' : src[key]).trim()) continue
+      const res = checkConfigField(section, key, src[key])
+      if (!res.ok) return { ok: false, file, field: section + '.' + key, error: res.error }
+      cur[key] = res.value
+      written[section + '.' + key] = res.value === '' ? '(авто)' : res.value
+    }
+    next[section] = cur
+  }
+  if (!Object.keys(written).length) return { ok: false, file, error: 'нечего сохранять' }
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    // Пишем через временный файл: оборванная запись не должна оставить битый JSON.
+    const tmp = file + '.tmp'
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n')
+    fs.renameSync(tmp, file)
+  } catch (e) {
+    return { ok: false, file, error: String((e && e.message) || e) }
+  }
+  // Настройки кэшируются на процесс — после записи кэш обязательно сбросить.
+  resetConfig()
+  return { ok: true, file, written }
+}

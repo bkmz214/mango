@@ -14,7 +14,7 @@ import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, READY_EVIDENCE } from './wave-catalog.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
-import { cfg, ensureConfigFile } from './config.mjs'
+import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
 const PORT = 4540
@@ -22,10 +22,11 @@ const PORT = 4540
 // чтобы пользователю было что править.
 ensureConfigFile()
 const C = cfg()
-const AUDIO_CACHE = C.paths.audioCache
+// Пути читаем через функции, а не снимком: мастер первого запуска меняет их на ходу,
+// и без перезапуска хаба новые ffmpeg/python/audioCache должны уже работать.
+const audioCacheDir = () => C.paths.audioCache
+const pyBin = () => C.paths.python || 'python'
 const FEATURES = path.join(C.root, 'data', 'features.json')
-// Тот python, где стоит yt_dlp: ищем в venv проекта, потом в PATH.
-const PY_BIN = C.paths.python || 'python'
 const jobs = new Map()
 const searchCache = new Map()
 function cacheGet(k) {
@@ -116,7 +117,7 @@ const YT_CACHE_TTL = 48 * 3600 * 1000
 const YT_CACHE_MAX = 400
 function pruneAudioCache() {
   try {
-    const dir = path.join(AUDIO_CACHE, 'yt')
+    const dir = path.join(audioCacheDir(), 'yt')
     const rows = []
     for (const n of fs.readdirSync(dir)) {
       try {
@@ -1127,7 +1128,7 @@ if (!sslCertFile) {
   // Синхронно: асинхронный вариант оставлял пустой SSL_CERT_FILE первому запросу,
   // и yt-dlp падал на TLS ("Command failed") — воспроизводилось сразу после рестарта хаба.
   try {
-    sslCertFile = String(execFileSync(PY_BIN, ['-c', 'import certifi;print(certifi.where())'], { timeout: 20000, windowsHide: true }) || '').trim()
+    sslCertFile = String(execFileSync(pyBin(), ['-c', 'import certifi;print(certifi.where())'], { timeout: 20000, windowsHide: true }) || '').trim()
   } catch { sslCertFile = '' }
 }
 
@@ -1150,7 +1151,7 @@ function ytPick(artist, title) {
   if (cached && cached.id) return Promise.resolve(cached)
   return new Promise((resolve, reject) => {
     const q = 'ytsearch8:' + ((artist + ' ' + title).trim() || title)
-    execFile(PY_BIN, ['-m', 'yt_dlp', '--no-warnings', '--skip-download', '--flat-playlist',
+    execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--skip-download', '--flat-playlist',
       '--print', '%(id)s\t%(duration)s\t%(title)s\t%(channel)s', q],
       { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err, stdout) => {
@@ -1206,7 +1207,7 @@ async function withFallback(artist, title, run) {
 
 function ytDirect(artist, title) {
   return withFallback(artist, title, (id, done) => {
-    execFile(PY_BIN, ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-g', ytWatch(id)],
+    execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-g', ytWatch(id)],
       { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err, stdout) => {
         if (err) return done(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
@@ -1242,7 +1243,7 @@ function evictYtCache(dir) {
 
 function ytDownload(artist, title, out, quality) {
   return withFallback(artist, title, (id, done) => {
-    execFile(PY_BIN, ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', ytFormat(quality), '-o', out, ytWatch(id)],
+    execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', ytFormat(quality), '-o', out, ytWatch(id)],
       { timeout: 180000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err) => {
         if (err) return done(new Error(String(err.message || 'yt-dlp').slice(0, 140)))
@@ -2171,6 +2172,28 @@ function catalogWave(events, limit, seedParam, opts = {}) {
 // Роут стоит после Navidrome-хелперов: localItem берёт songId/обложку из карты библиотеки.
 // Настройки для фронта: адрес Navidrome и доступ. Пароль живёт в data/config.json,
 // а не в бандле приложения — иначе он виден любому, кто откроет исходники.
+// Мастер первого запуска: запись настроек. Атомарно — при ошибке файл не трогается.
+if (url.pathname === '/config' && req.method === 'POST') {
+  let body = null
+  try { body = await readJsonBody(req) } catch { return json(res, 400, { ok: false, error: 'битый JSON' }) }
+  const applied = applyConfigPatch(body)
+  if (!applied.ok) return json(res, 400, { ok: false, error: applied.error, field: applied.field || '' })
+  // C — один объект на весь файл, ссылки на него живые: Object.assign подхватывает
+  // новые настройки без перезапуска хаба. Пути (ffmpeg/python) читаются через
+  // audioCacheDir()/pyBin(), поэтому тоже не требуют рестарта.
+  Object.assign(C, cfg({ reload: true }))
+  // Проверяем Navidrome новыми учётками: смысл мастера — чтобы связь заработала.
+  let navidrome = { ok: false, error: 'не проверено' }
+  try {
+    const j = await ndRestJson(C.navidrome.base, C.navidrome.query, '/ping?')
+    const sr = j && j['subsonic-response']
+    navidrome = sr ? { ok: sr.status !== 'failed', error: sr.status === 'failed' ? String(sr.error && sr.error.message || 'ошибка сервера') : '' } : { ok: false, error: 'ответ без subsonic-response' }
+  } catch (e) {
+    navidrome = { ok: false, error: String((e && e.message) || e).slice(0, 160) }
+  }
+  return json(res, 200, { ok: true, written: applied.written, missing: C.missing, navidrome })
+}
+
 if (url.pathname === '/config') {
   return json(res, 200, {
     navidrome: {
@@ -2183,6 +2206,13 @@ if (url.pathname === '/config') {
     // Чего не хватает для полноценной работы — мастер первого запуска.
     missing: C.missing,
     library: C.paths.library,
+    // Уже найденные пути: мастер показывает их в полях, а не заставляет вбивать руками.
+    paths: {
+      library: C.paths.library,
+      ffmpeg: C.paths.ffmpeg,
+      ffprobe: C.paths.ffprobe,
+      python: C.paths.python,
+    },
   })
 }
 
@@ -2194,8 +2224,8 @@ if (url.pathname === '/perf') {
   let audioFiles = 0
   let audioBytes = 0
   try {
-    for (const f of fs.readdirSync(path.join(AUDIO_CACHE, 'yt'))) {
-      try { audioFiles += 1; audioBytes += fs.statSync(path.join(AUDIO_CACHE, 'yt', f)).size } catch { /* файл занят */ }
+    for (const f of fs.readdirSync(path.join(audioCacheDir(), 'yt'))) {
+      try { audioFiles += 1; audioBytes += fs.statSync(path.join(audioCacheDir(), 'yt', f)).size } catch { /* файл занят */ }
     }
   } catch { /* кэша ещё нет */ }
   const mem = process.memoryUsage()
@@ -2376,7 +2406,7 @@ if (url.pathname === '/yt-warm') {
   const artist = (url.searchParams.get('artist') || '').trim()
   const title = (url.searchParams.get('title') || '').trim()
   if (!title) return json(res, 200, { queued: false })
-  const audioDir = path.join(AUDIO_CACHE, 'yt')
+  const audioDir = path.join(audioCacheDir(), 'yt')
   fs.mkdirSync(audioDir, { recursive: true })
   const key = Buffer.from((artist + '|' + title).toLowerCase()).toString('base64url').slice(0, 60)
   const file = path.join(audioDir, key + '.m4a')
@@ -2440,7 +2470,7 @@ if (url.pathname === '/yt-audio') {
   const artist = (url.searchParams.get('artist') || '').trim()
   const title = (url.searchParams.get('title') || '').trim()
   if (!title) return json(res, 400, { error: 'no title' })
-  const audioDir = path.join(AUDIO_CACHE, 'yt')
+  const audioDir = path.join(audioCacheDir(), 'yt')
   fs.mkdirSync(audioDir, { recursive: true })
   const key = Buffer.from((artist + '|' + title).toLowerCase()).toString('base64url').slice(0, 60)
   const file = path.join(audioDir, key + '.m4a')

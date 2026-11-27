@@ -9,10 +9,11 @@ import type { LucideIcon } from 'lucide-react'
 import type { Album, HubMedia, Playlist, Song } from './../api'
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
-  hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
+  hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
+import Setup from './Setup'
 
 type Tab = 'wave' | 'search' | 'library' | 'playlists' | 'import'
 type Item = {
@@ -265,6 +266,9 @@ export default function App2() {
   const [plPickAt, setPlPickAt] = useState({ x: 0, y: 0 })
   const [ctxMenu, setCtxMenu] = useState<CtxState | null>(null)
   const [onbDone, setOnbDone] = useState<boolean>(true)
+  // Мастер первого запуска. По умолчанию true: на настроенной машине его быть не должно,
+  // и мигать оверлеем при каждом старте нельзя. Флаг опускает только непустой missing.
+  const [setupDone, setSetupDone] = useState<boolean>(true)
   const [stars, setStars] = useState<Record<string, boolean>>({})
   const [likedList, setLikedList] = useState<Song[]>([])
   const [weekly, setWeekly] = useState<{ artist: string; title: string; score: number }[]>([])
@@ -662,6 +666,12 @@ export default function App2() {
     hubOnbStatus().then((s) => { if (!s.done) setOnbDone(false) }).catch(() => {})
   }, [])
 
+  // Мастер первого запуска: показываем, только если хабу не хватает настроек.
+  // Hub недоступен — молчим: это не повод требовать пароль.
+  useEffect(() => {
+    hubSetupConfig().then((c) => { if (c && Array.isArray(c.missing) && c.missing.length) setSetupDone(false) }).catch(() => {})
+  }, [])
+
   useEffect(() => {
     if (tab !== 'wave' || !queue.length) return
     if (idx < queue.length - 4) return
@@ -1055,7 +1065,15 @@ export default function App2() {
 
   return (
     <div className="shell">
-      {!onbDone && (
+      {!setupDone && (
+        <Setup
+          onDone={() => {
+            setSetupDone(true)
+            setNote('Настройки сохранены')
+          }}
+        />
+      )}
+      {setupDone && !onbDone && (
         <Onboarding
           onDone={(c: OnboardingChoice) => {
             try { localStorage.setItem('onb-choice', JSON.stringify(c)) } catch { /* ignore */ }
