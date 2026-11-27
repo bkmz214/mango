@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 18:16:05 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 18:27:12 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -50,3 +50,4 @@
 - 2026-11-27 18:00:45 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · web: api.ts waveNovelty/setWaveNovelty + novelty в hubWave; App2.tsx ползунок новизны (range 0..1, шаг 0.1) рядом с источником волны; tokens.css .wave-novelty. tools/rank.test.mjs — 12 тестов (ratio, дизлайк по треку, новизна). Итого node 86/86, python 6/6, web собран.
 - 2026-11-27 18:16:05 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · vector-cache.mjs: центрирование матрицы по среднему каталога (CENTER, WAVE_CENTER=0 отключает), centerVector() для профиля на границе. Замер на 4705x512: медиана косинуса случайных пар 0.4614 -> -0.0338, разброс p10-p90 0.5134 -> 0.7391, норма среднего 68% от типичной. Конус выдачи: в пределах 0.05 от топ-1 было 101 трек (2.1%), стало 14 (0.3%); разрыв топ-1..топ-100 0.0496 -> 0.1338.
 - 2026-11-27 18:16:05 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · wave-catalog.mjs: профиль центрируется в rankCatalog (centerVector, откат на сырой при вырождении). vector-cache.test.mjs переписан под центрированную семантику + тесты centerVector и 'медиана случайных пар ~0'. Тесты node 88/88, станции 29 живы, mood:1 играет.
+- 2026-11-27 18:27:12 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · UI «Моя волна по треку» подключён: api.ts hubWaveSeed (seedArtist+seedTitle+novelty); App2.tsx waveSeed-состояние, startWaveByTrack, плашка затравки со снятием, hero-kicker 'волна по треку', строка 'Моя волна по треку' в контекстном меню; tokens.css .seed-pill. Старый .tmp/patch-wave-ui.mjs был неприменим (2 якоря устарели) и содержал 2 бага: hubWaveSeed терял novelty, а cover оборачивался в coverUrl (cover уже готовый hubImg-URL) — переписан. Тесты 88/88, web собран.
