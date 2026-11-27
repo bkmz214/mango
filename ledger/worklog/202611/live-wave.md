@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 21:26:32 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 21:40:32 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -60,3 +60,4 @@
 - 2026-11-27 21:05:02 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Мастер первого запуска (вариант А): tools/config.mjs applyConfigPatch + POST /config + web/src/mango/Setup.tsx. node 114/114, web build ok. Коммит d10dc9a
 - 2026-11-27 21:23:53 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Вкладка Популярное: tools/charts.mjs (Apple RSS, 42 страны, кэш 1ч) + /charts, /charts/countries + App2 charts tab. node 124/124. Коммит 20862aa
 - 2026-11-27 21:26:32 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · App2: заголовок вкладки Популярное -> Топ песен сегодня, упоминание источника убрано из UI. Коммит 2cdf770
+- 2026-11-27 21:40:32 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Хвосты микса закрыты: покрытие векторами 49/49 (лимит эмбеддера 8->24 МБ, EMBEDDER_MAX_BYTES), обложки в карточках (MixTrack.cover + artUrl). Handoff обновлён: функционал закрыт, дальше дизайн. Коммиты 236be7f, eb46033
