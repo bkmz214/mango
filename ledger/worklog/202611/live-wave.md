@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 18:56:50 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 19:09:29 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -52,3 +52,4 @@
 - 2026-11-27 18:16:05 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · wave-catalog.mjs: профиль центрируется в rankCatalog (centerVector, откат на сырой при вырождении). vector-cache.test.mjs переписан под центрированную семантику + тесты centerVector и 'медиана случайных пар ~0'. Тесты node 88/88, станции 29 живы, mood:1 играет.
 - 2026-11-27 18:27:12 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · UI «Моя волна по треку» подключён: api.ts hubWaveSeed (seedArtist+seedTitle+novelty); App2.tsx waveSeed-состояние, startWaveByTrack, плашка затравки со снятием, hero-kicker 'волна по треку', строка 'Моя волна по треку' в контекстном меню; tokens.css .seed-pill. Старый .tmp/patch-wave-ui.mjs был неприменим (2 якоря устарели) и содержал 2 бага: hubWaveSeed терял novelty, а cover оборачивался в coverUrl (cover уже готовый hubImg-URL) — переписан. Тесты 88/88, web собран.
 - 2026-11-27 18:56:50 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · 7.1 конфиг вместо хардкода: tools/config.mjs (env -> data/config.json -> автопоиск -> дефолты), пароль убран из кода и из бандла фронта (GET /config), пути/ffmpeg/python/токен в настройках. Заменено в hub.mjs, hub-server.mjs, embed.mjs, ym-import.mjs, fix-covers.mjs, gen-icons.mjs, catalog-artists.mjs, embedder/server.py. Python ищется проверкой import yt_dlp (embedder/.venv его НЕ содержит — наивный автопоиск сломал бы скачивание), кэш в .tmp/config-probe.json: 1065мс -> 20мс. Тесты 98/98 (+10 config), python 6/6, /config отдаёт missing:[], волна и станции живы, в бандле пароля нет.
+- 2026-11-27 19:09:29 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Техдолг buildProfile унифицирован: weightedEvidence в rank.mjs (взвешенная сумма с затуханием), один READY_EVIDENCE=3 (wave-catalog реэкспортирует), evidence копится только по событиям с вектором. Найден и исправлен скрытый дефект: evidence был знаковым, лайк и дизлайк гасились в 0 — теперь по модулю. tools/profile-consistency.test.mjs (9 тестов) доказывает совпадение evidence до 1e-6 на синтетике. Осталось: rankMix читает features.json (49 треков от 18.11), волна — каталог (4705); масштаб evidence расходится, это смена источника, а не формулы. Тесты 107/107, python 6/6.
