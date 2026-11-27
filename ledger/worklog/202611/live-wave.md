@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 17:24:10 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 17:24:13 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -44,3 +44,4 @@
 - 2026-11-27 14:35:15 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · hub-server.mjs: /grow починен — GROW был объявлен внутри тела обработчика (новая копия на каждый запрос), теперь globalThis.__grow
 - 2026-11-27 14:35:16 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · hub-server.mjs: /grow — разбор коллабораций artistQueries, deezerJson с 3 повторами, growTracksFor (top+search с проверкой артиста), досчёт вектора для уже существующих треков; /audio?noMark=1
 - 2026-11-27 17:24:10 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · onboarding.mjs: холодный старт — buildStyleTiles без каталога отдаёт 16 базовых жанров вместо пустого списка; buildOnboardingProfile больше не выбрасывает векторы артистов при пустом каталоге (dim выводится из artistExtras/styleExtras); resolveChoiceTags вынесен; styleExtras — жанровые векторы из сети
+- 2026-11-27 17:24:13 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · hub-server.mjs: styleVectors() — векторы жанров из iTunes-превью, кэш library-vectors; /onboarding/clusters без каталога отдаёт плитки, а не 503. start-all.ps1: Rotate-Log вызывался до объявления функции — при ErrorActionPreference=Stop валил весь старт. Проверено на изолированном пустом каталоге (порт 4599): 16 плиток, выбор фонка дал профиль evidence 4. Тесты 74/74.
