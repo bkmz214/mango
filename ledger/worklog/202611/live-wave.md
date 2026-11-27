@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 21:40:32 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 22:09:53 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -61,3 +61,4 @@
 - 2026-11-27 21:23:53 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Вкладка Популярное: tools/charts.mjs (Apple RSS, 42 страны, кэш 1ч) + /charts, /charts/countries + App2 charts tab. node 124/124. Коммит 20862aa
 - 2026-11-27 21:26:32 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · App2: заголовок вкладки Популярное -> Топ песен сегодня, упоминание источника убрано из UI. Коммит 2cdf770
 - 2026-11-27 21:40:32 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Хвосты микса закрыты: покрытие векторами 49/49 (лимит эмбеддера 8->24 МБ, EMBEDDER_MAX_BYTES), обложки в карточках (MixTrack.cover + artUrl). Handoff обновлён: функционал закрыт, дальше дизайн. Коммиты 236be7f, eb46033
+- 2026-11-27 22:09:53 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Аудит перед дизайном: 8 багов починено (d16104f) — падение хаба на async-ошибке, фантомы в /mix, дизлайки в /wave, кэши на globalThis, таймауты чартов. Разведка 18 конкурентов. docs/AUDIT-2026-11-28.md (e892001). node 127/127, python 7/7
