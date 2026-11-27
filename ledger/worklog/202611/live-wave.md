@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 18:00:45 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 18:16:05 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -48,3 +48,4 @@
 - 2026-11-27 18:00:43 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · rank.mjs: playedRatio() — доля прослушивания как отдельный сигнал; eventWeight учитывает ratio (ранний скип бьёт сильнее, скип после половины не сигнал, finish масштабируется). Дизлайк по треку: dislikedTracks + dislikedArtistCounts, артист штрафуется (0.6) и банится только с 3 дизлайков (ARTIST_DISLIKE_BAN).
 - 2026-11-27 18:00:44 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · wave-catalog.mjs: READY_EVIDENCE=3 (общий порог), rankCatalog принимает novelty — softmax-сэмплинг с квадратичной температурой (0.3 слегка раздвигает, 1 уходит в хвост), пул шире на новизну. hub-server.mjs: /listen хранит ratio, /wave?novelty= (дефолт 0.3), ready по порогу + threshold в ответе.
 - 2026-11-27 18:00:45 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · web: api.ts waveNovelty/setWaveNovelty + novelty в hubWave; App2.tsx ползунок новизны (range 0..1, шаг 0.1) рядом с источником волны; tokens.css .wave-novelty. tools/rank.test.mjs — 12 тестов (ratio, дизлайк по треку, новизна). Итого node 86/86, python 6/6, web собран.
+- 2026-11-27 18:16:05 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · vector-cache.mjs: центрирование матрицы по среднему каталога (CENTER, WAVE_CENTER=0 отключает), centerVector() для профиля на границе. Замер на 4705x512: медиана косинуса случайных пар 0.4614 -> -0.0338, разброс p10-p90 0.5134 -> 0.7391, норма среднего 68% от типичной. Конус выдачи: в пределах 0.05 от топ-1 было 101 трек (2.1%), стало 14 (0.3%); разрыв топ-1..топ-100 0.0496 -> 0.1338.
