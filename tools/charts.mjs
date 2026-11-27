@@ -134,26 +134,42 @@ export function feedUpdated(payload) {
 }
 
 /**
- * Запрос фида с повторами. Сеть до Apple нестабильна: часть стран разово таймаутит,
- * поэтому три попытки с паузой. Возвращает { items, error, updated }.
+ * Запрос фида с повторами.
+ *
+ * Сеть до Apple нестабильна в двух режимах, оба видели живьём:
+ * 1) первый запрос ВИСНЕТ до таймаута (12 с), а повтор отдаёт ответ за 400 мс —
+ *    разные edge-узлы, и первый попросту не отвечает;
+ * 2) узел отвечает 502 HTML-страницей вместо JSON.
+ *
+ * Поэтому таймаут короткий (3 с): лучше быстро отвалиться и повторить, чем держать
+ * пользователя 12 с перед пустым экраном. Фиды весят десятки КБ — 3 с с запасом.
+ * Замер: успешные ответы приходят за 0.4–1.5 с, а «зависшие» не приходят вообще —
+ * это свойство CDN Apple, а не медленный канал, и ждать дольше бессмысленно.
  */
-export async function fetchChart(code, { limit = 50, timeoutMs = 12000, retries = 3 } = {}) {
+export async function fetchChart(code, { limit = 50, timeoutMs = 3000, retries = 5 } = {}) {
   const url = chartUrl(code, limit)
   let lastError = ''
   for (let attempt = 0; attempt < retries; attempt += 1) {
     try {
       const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
-      if (!r.ok) { lastError = 'HTTP ' + r.status; }
-      else {
-        const j = await r.json()
-        const items = parseChart(j)
-        if (items.length) return { items, error: '', updated: feedUpdated(j) }
-        lastError = 'пустой фид'
+      if (!r.ok) {
+        // 502/503 — временно: повторяем. 404 — страны нет в фиде: повторять бессмысленно.
+        lastError = 'HTTP ' + r.status
+        if (r.status === 404) break
+      } else {
+        const text = await r.text()
+        // Иногда 200 с HTML внутри (заглушка CDN) — json.parse упал бы непонятно где.
+        if (!text.trimStart().startsWith('{')) { lastError = 'ответ не JSON' }
+        else {
+          const items = parseChart(JSON.parse(text))
+          if (items.length) return { items, error: '', updated: feedUpdated(JSON.parse(text)) }
+          lastError = 'пустой фид'
+        }
       }
     } catch (e) {
       lastError = String((e && e.message) || e).slice(0, 120)
     }
-    if (attempt < retries - 1) await new Promise((res) => setTimeout(res, 400 * (attempt + 1)))
+    if (attempt < retries - 1) await new Promise((res) => setTimeout(res, 300 * (attempt + 1)))
   }
   return { items: [], error: lastError || 'не удалось получить чарт', updated: '' }
 }

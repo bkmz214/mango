@@ -8,7 +8,7 @@ import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { indexAll } from './embed.mjs'
-import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
+import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey } from './rank.mjs'
 import { openCatalog, countWithVectors, findByKey, getVector, normalizeKey, listWithVectors, upsertTrack, setVector } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, READY_EVIDENCE } from './wave-catalog.mjs'
@@ -225,7 +225,21 @@ const CATALOG_MIN = Math.max(1, Number(process.env.WAVE_CATALOG_MIN || 100))
 let catalogDb = null
 let catalogChecked = 0
 
-const server = http.createServer(async (req, res) => {
+const server = http.createServer((req, res) => {
+  // Обработчик async, и любая ошибка внутри убивала процесс целиком:
+  // http.createServer не ловит reject промиса. Ловили это на /artists —
+  // одна опечатка в коде гасила весь сервис вместе с музыкой.
+  // Теперь: 500 клиенту, след в stderr, процесс живёт.
+  handle(req, res).catch((e) => {
+    console.error('hub handler:', String((e && e.stack) || e).slice(0, 2000))
+    try {
+      if (!res.headersSent) json(res, 500, { error: String((e && e.message) || e).slice(0, 200) })
+      else res.end()
+    } catch { /* соединение уже закрыто */ }
+  })
+})
+
+async function handle(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1:' + PORT)
   // --- отладочный лог запросов (HUB_DEBUG=1) ---
   if (process.env.HUB_DEBUG) {
@@ -249,7 +263,10 @@ const server = http.createServer(async (req, res) => {
   }
   // --- индекс артистов каталога: разбор коллабораций, история, библиотека ---
   const ARTIST_SPLIT = /\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b|\bvs\.?\b|\bx\b|\bwith\b)\s*/i
-  let artistIndexCache = { at: 0, list: [] }
+  // Кэш артистов — на globalThis. Тело обработчика выполняется заново на каждый
+  // запрос, поэтому локальный let здесь не кэширует ничего: /artists заново собирал
+  // 4705 строк каталога + историю + Navidrome на каждое открытие (~180 мс).
+  const artistIndexCache = (globalThis.__artistIndexCache ||= { at: 0, list: [] })
   // Фоновая сборка профиля: онбординг не ждёт эмбеддинги.
   // Состояние фоновой сборки — в globalThis: тело обработчика выполняется заново на каждый
   // запрос, локальные let умирают вместе с ним, а фон живёт дольше.
@@ -310,24 +327,38 @@ const server = http.createServer(async (req, res) => {
       }
     } catch (e) { console.error('artists library:', String(e && e.message || e)) }
     const list = [...counts.values()]
-    artistIndexCache = { at: Date.now(), list }
+    // Мутируем, а не переназначаем: объект живёт на globalThis.
+    artistIndexCache.at = Date.now()
+    artistIndexCache.list = list
     return list
   }
   // --- векторы библиотеки для профиля вкуса: эмбеддер 8090 + кэш ---
   const LIB_VECTORS_FILE = path.join(process.cwd(), 'data', 'library-vectors.json')
-  let libVectors = null
+  // Тоже на globalThis: файл 1.5 МБ, а перечитывался он на каждый запрос
+  // (/mix, /wave, /taste, /onboarding) — 5 мс чтения + 3 мс parse впустую.
+  const libVectorsBox = (globalThis.__libVectors ||= { data: null })
   function loadLibVectors() {
-    if (libVectors) return libVectors
+    if (libVectorsBox.data) return libVectorsBox.data
     try {
       const j = JSON.parse(fs.readFileSync(LIB_VECTORS_FILE, 'utf8'))
-      libVectors = j && typeof j === 'object' ? j : {}
-    } catch { libVectors = {} }
-    return libVectors
+      libVectorsBox.data = j && typeof j === 'object' ? j : {}
+    } catch (e) {
+      // Битый файл — не молчим: без этой строки микс и волна просто станут пустыми
+      // без следа в логах, и причину не найти.
+      console.error('library-vectors read:', String((e && e.message) || e))
+      libVectorsBox.data = {}
+    }
+    return libVectorsBox.data
   }
   function saveLibVectors() {
     try {
       fs.mkdirSync(path.dirname(LIB_VECTORS_FILE), { recursive: true })
-      fs.writeFileSync(LIB_VECTORS_FILE, JSON.stringify(loadLibVectors()))
+      // Атомарно: файл 1.5 МБ и пишется после каждого досчитанного вектора.
+      // Оборванная запись раньше оставляла битый JSON и убивала ВСЕ векторы
+      // библиотеки — а восстановить их можно только повторным эмбеддингом.
+      const tmp = LIB_VECTORS_FILE + '.tmp'
+      fs.writeFileSync(tmp, JSON.stringify(loadLibVectors()))
+      fs.renameSync(tmp, LIB_VECTORS_FILE)
     } catch (e) { console.error('library-vectors save:', String((e && e.message) || e)) }
   }
   /**
@@ -335,11 +366,23 @@ const server = http.createServer(async (req, res) => {
    * профиль — из каталога, чтобы evidence сходился с /wave. Если локальных треков меньше
    * лимита, добираем каталогом: рейл не должен выглядеть пустым на маленькой библиотеке.
    */
-  function localMix(events, limit) {
+  async function localMix(events, limit) {
     const db = getCatalog()
     if (!db) return { ready: false, evidence: 0, results: [], source: 'local' }
     const m = matrixFor(db)
     const cache = loadLibVectors()
+    // Что реально есть на диске: только songId из Navidrome. В кэше лежат ещё
+    // artist|title-алиасы (для матчинга событий) и векторы онлайн-треков (it:/yt:) —
+    // без этого фильтра в «Микс дня» попадали треки, которых нет в библиотеке,
+    // и они играли только через yt-dlp. Плюс устаревшие songId удалённых файлов.
+    let onDisk = null
+    try {
+      const map = await navidromeSongMap()
+      if (map && map.size) {
+        onDisk = new Set()
+        for (const v of map.values()) { const id = normalizeSongId(v && v.songId); if (id) onDisk.add(id) }
+      }
+    } catch { onDisk = null }
     // Индекс локальных треков. Векторы центрируем так же, как строки матрицы каталога:
     // без этого косинусы профиля и кандидатов считались бы в разных пространствах.
     const index = {}
@@ -347,10 +390,13 @@ const server = http.createServer(async (req, res) => {
       if (!e || !Array.isArray(e.vec) || e.vec.length !== m.dim) continue
       if (key.startsWith('it:') || key.startsWith('yt:')) continue
       if (!e.artist || !e.title) continue
+      // Только реальные файлы: ключ-алиас трек не идентифицирует.
+      if (!SONG_ID_RE.test(key)) continue
+      if (onDisk && !onDisk.has(key)) continue
       const k = trackKey(e.artist, e.title)
       if (k === '|' || index[k]) continue
       const raw = Float32Array.from(e.vec)
-      index[k] = { key: k, artist: e.artist, title: e.title, v: centerVector(m, raw) || raw }
+      index[k] = { key: k, artist: e.artist, title: e.title, songId: key, v: centerVector(m, raw) || raw }
     }
     const size = Object.keys(index).length
     if (!size) return { ready: false, evidence: 0, results: [], source: 'local' }
@@ -365,7 +411,8 @@ const server = http.createServer(async (req, res) => {
       limit,
       profile,
       // Один и тот же порядок в течение суток, другой — завтра.
-      daySalt: new Date().toISOString().slice(0, 10),
+      // Локальная дата, а не UTC: в UTC+4 микс менялся бы в 4 утра, а не в полночь.
+      daySalt: localDateKey(),
     })
     let results = mix.results
     // Добор: локальных не хватило — берём каталог, исключая уже выбранное и услышанное.
@@ -2332,10 +2379,13 @@ if (url.pathname === '/wave') {
     if (fromCatalog) {
       perf.record('wave', Date.now() - tWave)
       perf.record('wave:' + scope, Date.now() - tWave)
-      return json(res, 200, { ...fromCatalog, results: applyTrackCovers(fromCatalog.results) })
+      // Ручные дизлайки (data/dislikes.json) отсекаем здесь: rankCatalog про них не знает,
+      // и раньше трек с кнопки «дизлайк» спокойно возвращался в волну.
+      const clean = filterDisliked(fromCatalog.results)
+      return json(res, 200, { ...fromCatalog, results: applyTrackCovers(clean) })
     }
     // scope=own — тот же пул, что у /mix: локальные файлы, профиль из каталога.
-    const mix = localMix(events, limit)
+    const mix = await localMix(events, limit)
     let map = null
     try { map = await navidromeSongMap() } catch { map = null }
     const results = filterDisliked(resolveSongIds(mix.results, map))
@@ -2351,7 +2401,7 @@ if (url.pathname === '/mix') {
   const { events } = readListen()
   // Пул — локальные файлы, профиль — из каталога (см. localMix). features.json больше не читаем:
   // он 28-мерный, это другая модель эмбеддингов, с каталогом (512) несравнимо.
-  const mix = localMix(events, limit)
+  const mix = await localMix(events, limit)
   let results = mix.results
   try {
     const map = await navidromeSongMap()
@@ -2366,7 +2416,9 @@ if (url.pathname === '/mix') {
       return cat && cat.cover_url ? { ...it, cover: cat.cover_url } : it
     })
   }
-  return json(res, 200, { ready: mix.ready, evidence: mix.evidence, results: applyTrackCovers(results) })
+  // localPool — сколько треков с диска реально участвовало в выборе.
+  // Без него не видно, работает ли добор каталога и не сузился ли пул.
+  return json(res, 200, { ready: mix.ready, evidence: mix.evidence, localPool: mix.localPool || 0, results: applyTrackCovers(results) })
 }
 
 if (url.pathname === '/weekly') {
@@ -2622,18 +2674,29 @@ if (url.pathname === '/yt-url') {
     // Кэш свой, не общий searchCache: у чарта срок жизни час, а не десять минут,
     // и ключ должен учитывать лимит — 20 и 50 дают разные фиды.
     const chartCache = (globalThis.__chartCache ||= new Map())
+    // Негативный кэш: если страна не отдалась, не ходим в сеть снова минуту.
+    // Иначе каждый заход на вкладку = до 15 с ожидания из-за флапающего CDN.
+    const chartFails = (globalThis.__chartFails ||= new Map())
     const key = country + ':' + limit
     const hit = chartCache.get(key)
     if (hit && Date.now() - hit.at < 60 * 60 * 1000) {
       return json(res, 200, { ...hit.data, cached: true })
     }
+    const failed = chartFails.get(key)
+    if (failed && Date.now() - failed.at < 60 * 1000) {
+      // Сразу отвечаем ошибкой: пользователь уже видел, что не вышло.
+      if (hit) return json(res, 200, { ...hit.data, cached: true, stale: true })
+      return json(res, 502, { error: failed.error, country, countryName: countryName(country), retryIn: 60 })
+    }
     markPlayback()
     const { items, error, updated } = await fetchChart(country, { limit })
     if (!items.length) {
       // Сеть до Apple флапает: лучше отдать старый чарт, чем пустой экран.
+      chartFails.set(key, { at: Date.now(), error: error || 'чарт недоступен' })
       if (hit) return json(res, 200, { ...hit.data, cached: true, stale: true })
-      return json(res, 502, { error: error || 'чарт недоступен', country, countryName: countryName(country) })
+      return json(res, 502, { error: error || 'чарт недоступен', country, countryName: countryName(country), retryIn: 60 })
     }
+    chartFails.delete(key)
     // updatedAt — когда Apple обновил свой фид, fetchedAt — когда мы сходили.
     // Без первого фронт не может показать честное «обновлено …».
     const data = { country, countryName: countryName(country), results: items, updatedAt: Date.now(), feedUpdated: updated || '' }
@@ -2826,7 +2889,7 @@ if (url.pathname === '/yt-url') {
   }
 
   json(res, 404, { error: 'not found' })
-})
+}
 
 server.on('error', (e) => {
   console.error('hub: ' + (e && e.message ? e.message : String(e)))

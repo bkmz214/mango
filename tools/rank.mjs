@@ -8,6 +8,20 @@ export const LISTEN_TYPES = new Set(['start', 'finish', 'skip', 'like', 'dislike
 export const WEIGHTS = { finish: 1, like: 2, start: 0.15, skip: -0.5, dislike: -2 }
 // затухание по времени: exp(-ageDays / TAU_DAYS)
 export const TAU_DAYS = 21
+
+/**
+ * Ключ локальной даты YYYY-MM-DD. Для суточных вещей (сдвиг микса) нужен местный
+ * пояс, а не UTC: в UTC+4 toISOString() отдавал вчерашнюю дату до 4 утра,
+ * и микс менялся не в полночь, а когда просыпался UTC.
+ */
+export function localDateKey(now = new Date()) {
+  const d = now instanceof Date ? now : new Date(now)
+  if (!Number.isFinite(d.getTime())) return ''
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return y + '-' + m + '-' + day
+}
 // порог «вкус готов»
 // Порог готовности вкуса в единицах взвешенного evidence (см. weightedEvidence).
 // Один на весь проект: раньше rank.mjs считал сырые события с порогом 5,
@@ -422,7 +436,10 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
       : (best.sim >= SIMILAR_HI ? REASON_TASTE : REASON_NEW)
     const id = ids.get(best.row.key) || {}
     const item = { artist: best.row.artist, title: best.row.title }
-    if (id.songId) item.songId = id.songId
+    // songId из индекса важнее истории: у трека на диске он есть всегда,
+    // а в событиях его может не быть (трек ни разу не играл).
+    const songId = (id && id.songId) || best.row.songId || ''
+    if (songId) item.songId = songId
     if (id.ymId) item.ymId = id.ymId
     if (best.row.file) item.file = best.row.file
     item.score = round3(bestScore)

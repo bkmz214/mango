@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { rmSync } from 'node:fs';
 import {
   eventWeight, playedRatio, dislikedTracks, dislikedArtistCounts,
-  rankMix, trackKey, ARTIST_DISLIKE_BAN,
+  rankMix, trackKey, ARTIST_DISLIKE_BAN, localDateKey,
 } from './rank.mjs';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
 import { rankCatalog } from './wave-catalog.mjs';
@@ -156,4 +156,25 @@ test('rankCatalog: novelty не ломает выдачу и не даёт ду�
     assert.equal(rows.length, 15, `novelty=${novelty}`);
     assert.equal(new Set(rows.map((r) => r.id)).size, 15, 'без дублей');
   }
+});
+
+// --- суточный сдвиг микса: локальная дата, а не UTC ---
+
+test('localDateKey: формат YYYY-MM-DD с ведущими нулями', () => {
+  assert.equal(localDateKey(new Date(2026, 0, 5, 12, 0, 0)), '2026-01-05');
+  assert.equal(localDateKey(new Date(2026, 11, 31, 23, 59, 59)), '2026-12-31');
+});
+
+test('localDateKey: до полуночи и после — разные дни по местному времени', () => {
+  // Главный баг: toISOString() в UTC+4 отдавал вчерашнюю дату до 4 утра,
+  // и микс менялся не в полночь. Проверяем именно границу суток.
+  const lateNight = new Date(2026, 10, 28, 1, 30, 0); // 28 ноября, 01:30 местного
+  const morning = new Date(2026, 10, 28, 9, 0, 0); // 28 ноября, 09:00 местного
+  assert.equal(localDateKey(lateNight), '2026-11-28');
+  assert.equal(localDateKey(lateNight), localDateKey(morning), 'один день — один ключ');
+  assert.notEqual(localDateKey(new Date(2026, 10, 28, 23, 59, 0)), localDateKey(new Date(2026, 10, 29, 0, 1, 0)));
+});
+
+test('localDateKey: мусор не роняет', () => {
+  assert.equal(localDateKey(new Date('не дата')), '');
 });
