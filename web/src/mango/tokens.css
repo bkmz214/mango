@@ -582,6 +582,27 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 
 
+/* Ползунок новизны: 0 — по вкусу, 1 — исследовать. Ручка нативная, стили минимальные. */
+.wave-novelty {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 4px;
+  font-size: 12px;
+  color: var(--muted, #8b8b93);
+}
+.wave-novelty input[type="range"] {
+  width: 96px;
+  height: 3px;
+  accent-color: var(--accent, #ff7a3d);
+  cursor: pointer;
+}
+.wave-novelty output {
+  min-width: 30px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg, #e8e8ea);
+}
+
 /* Переключатель источника волны: активный режим видно сразу. */
 .wave-scope { display: inline-flex; gap: 6px; margin-left: 4px; }
 .wave-scope .btn.on {
@@ -589,3 +610,10 @@ button:focus:not(:focus-visible) { outline: none; }
   color: var(--accent, #ff7a3d);
   background: rgba(255, 122, 61, .14);
 }
+
+/* Затравка волны: видно, от какого трека она идёт, и можно снять. */
+.seed-pill { display: inline-flex; align-items: center; gap: 8px; padding: 4px 6px 4px 4px; border: 1px solid var(--line, rgba(255,255,255,.14)); border-radius: 999px; background: rgba(255,255,255,.05); max-width: 340px; }
+.seed-pill-art { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; flex: none; }
+.seed-pill-txt { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seed-pill-x { width: 22px; height: 22px; border-radius: 50%; border: 0; background: rgba(255,255,255,.08); color: inherit; cursor: pointer; font-size: 15px; line-height: 1; flex: none; }
+.seed-pill-x:hover { background: rgba(255,255,255,.16); }

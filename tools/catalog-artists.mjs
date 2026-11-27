@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { openCatalog, upsertTrack, countTracks } from './catalog.mjs'
 import { artistKey, catalogArtists, readGraph } from './catalog-graph.mjs'
+import { cfg } from './config.mjs'
 
 const UA = 'MangoMusic/1.0 (+local personal music app)'
 
@@ -190,7 +191,7 @@ export function cleanJunk(db, { apply = false } = {}) {
 // ---------------------------------------------------------------------------
 async function libraryArtists() {
   const base = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
-  const auth = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+  const auth = cfg().navidrome.query
   const res = await fetch(`${base}/getArtists?${auth}`, { signal: AbortSignal.timeout(10000) })
   const j = await res.json()
   const idx = (((j['subsonic-response'] || {}).artists || {}).index) || []

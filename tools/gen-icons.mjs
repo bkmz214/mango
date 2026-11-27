@@ -1,7 +1,9 @@
 import fs from 'node:fs'
 import zlib from 'node:zlib'
+import path from 'node:path'
+import { cfg } from './config.mjs'
 
-const OUT = 'C:/Users/bkmz214/Desktop/deep/musichub/web/src-tauri/icons'
+const OUT = path.join(cfg().root, 'web', 'src-tauri', 'icons')
 const clamp = (v) => (v < 0 ? 0 : v > 255 ? 255 : v)
 
 const crcTable = (() => {

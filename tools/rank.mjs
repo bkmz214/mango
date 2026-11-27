@@ -9,19 +9,31 @@ export const WEIGHTS = { finish: 1, like: 2, start: 0.15, skip: -0.5, dislike: -
 // затухание по времени: exp(-ageDays / TAU_DAYS)
 export const TAU_DAYS = 21
 // порог «вкус готов»
-export const READY_EVIDENCE = 5
+// Порог готовности вкуса в единицах взвешенного evidence (см. weightedEvidence).
+// Один на весь проект: раньше rank.mjs считал сырые события с порогом 5,
+// а wave-catalog.mjs — взвешенную сумму с порогом 3, и «готово» означало разное.
+export const READY_EVIDENCE = 3
 // что считаем «слушал недавно» (не предлагаем)
 export const RECENT_DAYS = 14
 // MMR: lambda похожести, (1-lambda) — разнообразие
 export const MMR_LAMBDA = 0.72
 // не больше N треков одного исполнителя
 export const MAX_PER_ARTIST = 2
+
+// Дизлайк по треку: артист получает штраф, но не бан. Бан — только когда
+// дизлайкнули столько его треков, что дело явно в артисте.
+export const ARTIST_DISLIKE_PENALTY = 0.6
+export const ARTIST_DISLIKE_BAN = 3
 // skip засчитывается только до 30 с
 export const SKIP_POS_SEC = 30
 // порог cos для «похоже на твой вкус».
-// Калибровка по этой библиотеке: медиана попарных cos = 0.887,
-// медиана cos кандидата к профилю = 0.931, верхняя половина ≈ 0.96.
-export const SIMILAR_HI = 0.96
+// Калибровка по этой библиотеке в центрированном 512-мерном пространстве
+// (каталог 4705, профиль из 84 событий): медиана cos кандидата к профилю 0.026,
+// максимум по всему каталогу 0.594. Старое 0.96 было снято с 28-мерного
+// features.json без центрирования (медиана 0.887) и в новом пространстве
+// недостижимо — метка «похоже» не выпадала ни разу.
+// 0.45 ≈ верхние 5% каталога: это и есть «явно в вкусе».
+export const SIMILAR_HI = 0.45
 
 // --- идентификаторы треков (Navidrome songId / Яндекс ymId) ---
 // Настоящий Navidrome-ид: 16+ символов base62 (на практике 22).
@@ -87,16 +99,62 @@ export function trackKey(artist, title) {
 }
 
 // --- вес события ---
+/**
+ * Доля прослушивания трека: pos/dur, 0..1. null — данных нет.
+ * Это отдельный сигнал: «скипнул на 3%» и «скипнул на 90%» — разные события.
+ */
+export function playedRatio(ev) {
+  const r = Number(ev && ev.ratio)
+  if (Number.isFinite(r) && r >= 0) return Math.min(1, r)
+  const pos = Number(ev && ev.pos)
+  const dur = Number(ev && ev.dur)
+  if (Number.isFinite(pos) && Number.isFinite(dur) && dur > 0) {
+    return Math.min(1, Math.max(0, pos / dur))
+  }
+  return null
+}
+
 export function eventWeight(ev) {
   const type = String((ev && ev.type) || '')
   const w = WEIGHTS[type]
   if (w == null) return 0
+  const ratio = playedRatio(ev)
   if (type === 'skip') {
+    // Дослушал больше половины и переключил — это не скип, сигнала нет.
+    if (ratio != null) return ratio >= 0.5 ? 0 : w * (1.4 - 0.8 * ratio)
     const pos = Number(ev.pos)
     // без pos считаем скип ранним: сигнал есть, данных нет
     if (Number.isFinite(pos) && pos >= SKIP_POS_SEC) return 0
+    return w
   }
+  if (type === 'finish') {
+    // «Дослушал» на 60% — слабее, чем дослушал целиком.
+    return ratio == null ? w : w * (0.5 + 0.5 * ratio)
+  }
+  // like/dislike/start — явные действия или короткий сигнал, доля не уточняет.
   return w
+}
+
+/**
+ * Evidence — единая мера «сколько у нас сигнала о вкусе».
+ * Взвешенная сумма с затуханием, а не сырой счётчик: двадцать «начал слушать»
+ * не должны весить столько же, сколько двадцать дослушиваний, а вчерашний
+ * лайк — столько же, сколько лайк месяц назад.
+ *
+ * Считает по всем событиям с ненулевым весом. Вызывающий, который знает,
+ * для каких событий есть вектор, должен копить evidence сам (см. buildProfile) —
+ * иначе профиль выглядит готовым, хотя векторов нет.
+ */
+export function weightedEvidence(events = [], now = Date.now()) {
+  let sum = 0
+  for (const ev of events || []) {
+    const w = eventWeight(ev)
+    if (!w) continue
+    // Знак не важен: дизлайк — тоже знание о вкусе. Со знаковой суммой
+    // десять лайков и десять дизлайков давали evidence 0, то есть «данных нет».
+    sum += Math.abs(w) * timeDecay(ev.ts, now)
+  }
+  return sum
 }
 
 export function ageDays(ts, now = Date.now()) {
@@ -140,13 +198,15 @@ export function cosine(a, b) {
 export function buildFeatureIndex(features) {
   const map = new Map()
   for (const [rawKey, row] of Object.entries(features || {})) {
-    if (!row || !Array.isArray(row.v) || !row.v.length) continue
+    // Вектор может быть и Float32Array: /mix кладёт центрированные векторы прямо из матрицы.
+    const vec = row && (Array.isArray(row.v) || ArrayBuffer.isView(row.v)) ? row.v : null
+    if (!vec || !vec.length) continue
     const item = {
       key: String(rawKey),
       artist: row.artist || '',
       title: row.title || '',
       file: row.file || '',
-      v: row.v,
+      v: vec,
     }
     const nk = trackKey(item.artist, item.title)
     if (!map.has(nk)) map.set(nk, item)
@@ -161,8 +221,8 @@ export function buildProfile(events, index, now = Date.now()) {
   let sum = null
   let evidence = 0
   let matched = 0
-  for (const ev of events || []) {
-    evidence++
+  const list = events || []
+  for (const ev of list) {
     const w = eventWeight(ev)
     if (!w) continue
     const row = index.get(trackKey(ev.artist, ev.title)) || index.get(String((ev && ev.key) || '').toLowerCase())
@@ -170,9 +230,13 @@ export function buildProfile(events, index, now = Date.now()) {
     matched++
     if (!sum) sum = new Array(row.v.length).fill(0)
     const k = w * timeDecay(ev.ts, now)
+    // evidence копим только по событиям, которые реально дали вектор:
+    // сто прослушиваний без эмбеддингов не должны выглядеть как готовый вкус.
+    // Модуль веса: дизлайк — тоже сигнал, он не должен гасить лайк.
+    evidence += Math.abs(k)
     for (let i = 0; i < sum.length; i++) sum[i] += k * (row.v[i] || 0)
   }
-  return { v: sum ? l2norm(sum) : null, evidence, matched }
+  return { v: sum ? l2norm(sum) : null, evidence, matched, events: list.length }
 }
 
 // --- статистика по исполнителям (для /taste/profile) ---
@@ -198,9 +262,12 @@ export function tasteProfile(events = [], now = Date.now()) {
     .map((x) => ({ name: x.name, weight: round3(x.weight), plays: x.plays }))
   let last = 0
   for (const ev of events) { const t = Number(ev && ev.ts); if (Number.isFinite(t) && t > last) last = t }
+  const evidence = weightedEvidence(events, now)
   return {
-    evidence: events.length,
-    ready: events.length >= READY_EVIDENCE,
+    // Та же мера, что у волны и микса: взвешенная сумма с затуханием.
+    evidence: round3(evidence),
+    events: events.length,
+    ready: evidence >= READY_EVIDENCE,
     topArtists: stats,
     updatedAt: new Date(last || now).toISOString(),
   }
@@ -228,6 +295,28 @@ export function dislikedArtists(events = [], dislikes = []) {
   return set
 }
 
+// --- что именно дизлайкнули: трек, а не артист ---
+/**
+ * Дизлайк — это про трек. Банить артиста целиком нельзя: у него могут быть
+ * другие хорошие вещи, и один случайный дизлайк вырезал бы весь каталог артиста.
+ */
+export function dislikedTracks(events = [], dislikes = []) {
+  const set = new Set()
+  const push = (a, t) => { const k = trackKey(a, t); if (k && k !== '|') set.add(k) }
+  for (const d of dislikes || []) push(d && d.artist, d && d.title)
+  for (const ev of events) if (ev.type === 'dislike') push(ev.artist, ev.title)
+  return set
+}
+
+/** Сколько треков артиста дизлайкнули: много — значит дело в артисте, а не в треке. */
+export function dislikedArtistCounts(events = [], dislikes = []) {
+  const m = new Map()
+  const push = (a) => { const n = normStr(firstArtist(a)); if (n) m.set(n, (m.get(n) || 0) + 1) }
+  for (const d of dislikes || []) push(d && d.artist)
+  for (const ev of events) if (ev.type === 'dislike') push(ev.artist)
+  return m
+}
+
 // --- songId/ymId, встречавшиеся в истории (только валидные) ---
 export function knownIds(events = []) {
   const m = new Map()
@@ -243,13 +332,32 @@ export function knownIds(events = []) {
 }
 
 // --- основной ранкер ---
-export function rankMix({ events = [], features = {}, dislikes = [], now = Date.now(), limit = 20 } = {}) {
+/**
+ * Суточный сдвиг: микс должен меняться раз в день, а не на каждом запросе.
+ * Детерминированная хэш-добавка к score, на порядок меньше вкусовой разницы,
+ * поэтому она тасует только близкие по вкусу треки.
+ */
+function dayJitter(key, salt) {
+  if (!salt) return 0
+  const s = salt + '|' + String(key || '')
+  let h = 2166136261
+  for (let i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) }
+  return (((h >>> 0) % 1000) / 1000) * 0.02
+}
+
+export function rankMix({ events = [], features = {}, dislikes = [], now = Date.now(), limit = 20, profile: externalProfile = null, daySalt = '' } = {}) {
   const lim = Math.max(1, Math.min(100, Number(limit) || 20))
   const index = buildFeatureIndex(features)
-  const profile = buildProfile(events, index, now)
+  // Профиль может прийти извне: /mix считает его по каталогу (512-мерные векторы),
+  // а локальный индекс содержит только 49 файлов с диска. Иначе evidence считался бы
+  // лишь по тем событиям, чьи треки попали в индекс, и расходился с /wave в разы.
+  const profile = externalProfile && externalProfile.v ? externalProfile : buildProfile(events, index, now)
   const ready = profile.evidence >= READY_EVIDENCE
   const recent = listenedRecently(events, now)
-  const badArtists = dislikedArtists(events, dislikes)
+  const badTracks = dislikedTracks(events, dislikes)
+  const artistDislikes = dislikedArtistCounts(events, dislikes)
+  // Артист уходит из выдачи только если дизлайкнули несколько его треков.
+  const badArtists = new Set([...artistDislikes].filter(([, n]) => n >= ARTIST_DISLIKE_BAN).map(([a]) => a))
   const stats = artistStats(events, now)
   const ids = knownIds(events)
 
@@ -262,6 +370,8 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
       seen.add(k)
       if (!dropRecent && recent.has(k)) continue
       const a = normStr(firstArtist(row.artist))
+      // Дизлайк бьёт по конкретному треку, а не по всему артисту.
+      if (badTracks.has(k)) continue
       if (a && badArtists.has(a)) continue
       const st = stats.get(a)
       pool.push({ ...row, key: k, artistNorm: a, plays: st ? st.plays : 0 })
@@ -293,10 +403,14 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
       }
       const div = 1 - clamp01(maxCos)
       const novelty = cand.row.plays === 0 ? 1 : 0
+      // Дизлайкнутый артист остаётся в пуле, но заметно ниже: один дизлайк
+      // трека не должен вырезать весь каталог артиста.
+      const penalized = cand.row.artistNorm && artistDislikes.has(cand.row.artistNorm)
+      const penalty = penalized ? ARTIST_DISLIKE_PENALTY : 1
       // готовый вкус: MMR с профилем; стартовый набор: только разнообразие
-      const score = ready && profile.v
+      const score = (ready && profile.v
         ? MMR_LAMBDA * cand.sim + (1 - MMR_LAMBDA) * div
-        : (1 - MMR_LAMBDA) * div + 0.01 * novelty
+        : (1 - MMR_LAMBDA) * div + 0.01 * novelty) * penalty + dayJitter(cand.row.key, daySalt)
       if (score > bestScore) { bestScore = score; best = cand }
     }
     if (!best) {

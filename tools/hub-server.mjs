@@ -8,16 +8,24 @@ import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { indexAll } from './embed.mjs'
-import { LISTEN_TYPES, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
-import { openCatalog, countWithVectors, findByKey, getVector, normalizeKey } from './catalog.mjs'
+import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds } from './rank.mjs'
+import { openCatalog, countWithVectors, findByKey, getVector, normalizeKey, listWithVectors, upsertTrack, setVector } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
-import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles } from './wave-catalog.mjs'
-import { buildClusters, buildStyleTiles, buildOnboardingProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
+import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, READY_EVIDENCE } from './wave-catalog.mjs'
+import { matrixFor, centerVector } from './vector-cache.mjs'
+import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
+import { cfg, ensureConfigFile } from './config.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
 const PORT = 4540
-const AUDIO_CACHE = 'C:/Users/bkmz214/Desktop/deep/musichub/.tmp/audio'
-const FEATURES = 'C:/Users/bkmz214/Desktop/deep/musichub/data/features.json'
+// Настройки: data/config.json, env или автопоиск. Файл создаётся при первом запуске,
+// чтобы пользователю было что править.
+ensureConfigFile()
+const C = cfg()
+const AUDIO_CACHE = C.paths.audioCache
+const FEATURES = path.join(C.root, 'data', 'features.json')
+// Тот python, где стоит yt_dlp: ищем в venv проекта, потом в PATH.
+const PY_BIN = C.paths.python || 'python'
 const jobs = new Map()
 const searchCache = new Map()
 function cacheGet(k) {
@@ -210,6 +218,11 @@ async function catalogSearch(q, opts = {}) {
     .map((x) => ({ ...x.item, match: Math.round(Math.min(1, x.titleScore / 1.15) * 100) }))
 }
 
+const CATALOG_FILE = path.join(process.cwd(), 'data', 'catalog.db')
+const CATALOG_MIN = Math.max(1, Number(process.env.WAVE_CATALOG_MIN || 100))
+let catalogDb = null
+let catalogChecked = 0
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1:' + PORT)
   // --- отладочный лог запросов (HUB_DEBUG=1) ---
@@ -287,7 +300,7 @@ const server = http.createServer(async (req, res) => {
     } catch (e) { console.error('artists history:', String(e && e.message || e)) }
     try {
       const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
-      const ndAuth = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+      const ndAuth = C.navidrome.query
       const j = await ndRestJson(ndBase, ndAuth, '/getArtists?')
       const idx = (((j['subsonic-response'] || {}).artists || {}).index) || []
       for (const group of idx) {
@@ -315,6 +328,65 @@ const server = http.createServer(async (req, res) => {
       fs.writeFileSync(LIB_VECTORS_FILE, JSON.stringify(loadLibVectors()))
     } catch (e) { console.error('library-vectors save:', String((e && e.message) || e)) }
   }
+  /**
+   * Микс дня: пул — только файлы с диска (у них есть 512-мерный вектор в library-vectors),
+   * профиль — из каталога, чтобы evidence сходился с /wave. Если локальных треков меньше
+   * лимита, добираем каталогом: рейл не должен выглядеть пустым на маленькой библиотеке.
+   */
+  function localMix(events, limit) {
+    const db = getCatalog()
+    if (!db) return { ready: false, evidence: 0, results: [], source: 'local' }
+    const m = matrixFor(db)
+    const cache = loadLibVectors()
+    // Индекс локальных треков. Векторы центрируем так же, как строки матрицы каталога:
+    // без этого косинусы профиля и кандидатов считались бы в разных пространствах.
+    const index = {}
+    for (const [key, e] of Object.entries(cache)) {
+      if (!e || !Array.isArray(e.vec) || e.vec.length !== m.dim) continue
+      if (key.startsWith('it:') || key.startsWith('yt:')) continue
+      if (!e.artist || !e.title) continue
+      const k = trackKey(e.artist, e.title)
+      if (k === '|' || index[k]) continue
+      const raw = Float32Array.from(e.vec)
+      index[k] = { key: k, artist: e.artist, title: e.title, v: centerVector(m, raw) || raw }
+    }
+    const size = Object.keys(index).length
+    if (!size) return { ready: false, evidence: 0, results: [], source: 'local' }
+    // Профиль — из каталога: 84 события матчатся в 4705 треков, а не в 49 локальных.
+    const built = buildProfile(db, events, { libVectors: cache })
+    const profile = built.vec ? { v: centerVector(m, built.vec) || built.vec, evidence: built.evidence } : null
+    const mix = rankMix({
+      events,
+      features: index,
+      dislikes: readDislikes(),
+      now: Date.now(),
+      limit,
+      profile,
+      // Один и тот же порядок в течение суток, другой — завтра.
+      daySalt: new Date().toISOString().slice(0, 10),
+    })
+    let results = mix.results
+    // Добор: локальных не хватило — берём каталог, исключая уже выбранное и услышанное.
+    if (results.length < limit && built.vec) {
+      const taken = new Set(results.map((r) => trackKey(r.artist, r.title)))
+      try {
+        const extra = rankCatalog(db, {
+          profile: { vec: built.vec, evidence: built.evidence },
+          limit: limit - results.length,
+          excludeIds: heardIds(db, events, 14),
+        })
+        for (const row of extra) {
+          if (results.length >= limit) break
+          if (taken.has(trackKey(row.artist, row.title))) continue
+          taken.add(trackKey(row.artist, row.title))
+          // catalogItem даёт id 'cat:N' и превью — без него доборный трек нельзя
+          // ни задизлайкать, ни узнать на клиенте.
+          results = results.concat([catalogItem(row)])
+        }
+      } catch { /* каталог не отдал добор — остаёмся на локальных */ }
+    }
+    return { ready: mix.ready, evidence: mix.evidence, threshold: READY_EVIDENCE, results, source: 'local', localPool: size }
+  }
   /** Один трек -> 512-мерный вектор через сервис эмбеддингов (принимает только http(s)). */
   async function embedTrackUrl(srcUrl) {
     const r = await fetch('http://127.0.0.1:8090/embed', {
@@ -337,7 +409,7 @@ const server = http.createServer(async (req, res) => {
     const wanted = [...new Set((names || []).map((n) => String(n || '').toLowerCase().trim()).filter(Boolean))]
     if (!wanted.length) return out
     const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
-    const ndAuth = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+    const ndAuth = C.navidrome.query
     const cache = loadLibVectors()
     // Бюджет: онбординг ждёт ответа (Rust-прокси режет на 30 с), поэтому новые эмбеддинги ограничены.
     // Сборка идёт в фоне (запрос уже отвечен), поэтому ждать можно дольше: холодный старт модели ~15 с.
@@ -390,7 +462,7 @@ const server = http.createServer(async (req, res) => {
             if (vecs.length >= 8 || fresh >= 3 || Date.now() > deadline) break
             try {
               // Python-эмбеддер не тянет TLS mzstatic напрямую — отдаём превью через свой /audio.
-              const vec = await embedTrackUrl('http://127.0.0.1:' + PORT + '/audio?u=' + encodeURIComponent(t.preview))
+              const vec = await embedTrackUrl('http://127.0.0.1:' + PORT + '/audio?noMark=1&u=' + encodeURIComponent(t.preview))
               vecs.push(vec)
               fresh += 1
               cache[key] = { vec: Array.from(vec), artist: t.artist || '', title: t.title || '', src: 'itunes' }
@@ -410,6 +482,45 @@ const server = http.createServer(async (req, res) => {
     return out
   }
   /**
+   * Векторы жанров из сети: когда каталога нет (новый пользователь), плитки стилей
+   * не из чего строить. Берём превью по названию жанра из iTunes и считаем эмбеддинги.
+   * Кэш тот же, что у библиотеки — повторно не качаем.
+   */
+  async function styleVectors(tags, onStep = null) {
+    const out = new Map()
+    const wanted = [...new Set((tags || []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))]
+    if (!wanted.length) return out
+    const cache = loadLibVectors()
+    const deadline = Date.now() + 90000
+    let dirty = false
+    for (let ti = 0; ti < wanted.length; ti += 1) {
+      const tag = wanted[ti]
+      if (onStep) onStep(ti, wanted.length)
+      if (Date.now() > deadline) break
+      const vecs = []
+      try {
+        const tracks = await itunesSearch(tag, 8)
+        for (const t of tracks) {
+          if (!t || !t.preview) continue
+          if (vecs.length >= 4 || Date.now() > deadline) break
+          const key = 'it:' + t.id
+          const hit = cache[key]
+          if (hit && Array.isArray(hit.vec) && hit.vec.length) { vecs.push(Float32Array.from(hit.vec)); continue }
+          try {
+            const vec = await embedTrackUrl('http://127.0.0.1:' + PORT + '/audio?noMark=1&u=' + encodeURIComponent(t.preview))
+            vecs.push(vec)
+            cache[key] = { vec: Array.from(vec), artist: t.artist || '', title: t.title || '', src: 'itunes', tag }
+            dirty = true
+          } catch { /* один трек не считается — не беда */ }
+        }
+      } catch (e) { console.error('style vectors:', tag, String((e && e.message) || e)) }
+      if (vecs.length) out.set(tag, { vecs, tracks: vecs.length })
+    }
+    if (dirty) saveLibVectors()
+    return out
+  }
+
+  /**
    * Досчёт вектора локального трека в фоне: прослушал файл из PC-загрузки/импорта Яндекса —
    * эмбеддинг кладётся в кэш, и следующие волны уже учитывают это прослушивание.
    */
@@ -423,7 +534,7 @@ const server = http.createServer(async (req, res) => {
     libWarming.add(id)
     try {
       const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
-      const ndAuth = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+      const ndAuth = C.navidrome.query
       const src = ndBase + '/stream?id=' + encodeURIComponent(id) + '&' + ndAuth
       const vec = await embedTrackUrl(src)
       cache[id] = { vec: Array.from(vec), artist: String(artist || ''), title: String(title || '') }
@@ -434,6 +545,32 @@ const server = http.createServer(async (req, res) => {
       libWarming.delete(id)
     }
   }
+  /**
+   * Вектор трека, которого нет в библиотеке (волна из каталога и интернета).
+   * Кладём в тот же кэш по ключу artist|title — collectEvents ищет именно так.
+   * Без этого лайки и дизлайки интернет-треков терялись: у них нет songId.
+   */
+  const trackWarming = new Set()
+  async function warmTrackVector(artist, title) {
+    const a = String(artist || '').trim()
+    const t = String(title || '').trim()
+    if (!a || !t) return
+    const cacheKey = 'yt:' + (a + '|' + t).toLowerCase().replace(/\s+/g, ' ')
+    if (trackWarming.has(cacheKey)) return
+    const cache = loadLibVectors()
+    if (cache[cacheKey]) return
+    trackWarming.add(cacheKey)
+    try {
+      const hit = await resolveSeedVector(a, t)
+      if (!hit || !hit.vec) return
+      cache[cacheKey] = { vec: hit.vec, artist: a, title: t }
+      saveLibVectors()
+    } catch (e) {
+      console.error('track vector warm:', a, '-', t, String((e && e.message) || e))
+    } finally {
+      trackWarming.delete(cacheKey)
+    }
+  }
   /** Сборка профиля онбординга в фоне: ответ отдаём сразу, векторы — по прогрессу. */
   function startOnboardingProfile(db, choice) {
     const job = { running: true, done: 0, total: (choice.artists || []).length, artists: 0, evidence: 0, saved: false, error: '', ts: Date.now() }
@@ -441,7 +578,16 @@ const server = http.createServer(async (req, res) => {
     ;(async () => {
       try {
         const extras = await libraryArtistVectors(choice.artists, (n) => { job.done = n })
-        const p = db ? buildOnboardingProfile(db, choice, { artistExtras: extras }) : { clusters: 0, artists: 0, evidence: 0 }
+        // Жанры: если в каталоге их нет (новый пользователь), берём векторы из сети.
+        let styleExtras = null
+        try {
+          const tags = resolveChoiceTags(db, choice)
+          const missing = tags.filter((t) => {
+            try { return !styleProfile(db, [t], 0) } catch { return true }
+          })
+          if (missing.length) styleExtras = await styleVectors(missing)
+        } catch (e) { console.error('onboarding style extras:', String((e && e.message) || e)) }
+        const p = buildOnboardingProfile(db, choice, { artistExtras: extras, styleExtras })
         if (p && p.vec) saveProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'), p)
         job.artists = p.artists || 0
         job.evidence = p.evidence || 0
@@ -600,7 +746,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/playlist-cover') {
     const plCoverCache = (globalThis.plCoverCache = globalThis.plCoverCache || new Map())
     const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
-    const ndAuth = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+    const ndAuth = C.navidrome.query
     const plKey = url.searchParams.get('liked') === '1' ? 'liked' : (url.searchParams.get('id') || '')
     const plCached = plCoverCache.get(plKey)
     if (plCached && Date.now() - plCached.t < 30 * 60 * 1000) {
@@ -823,7 +969,10 @@ if (url.pathname === '/img') {
 }
 
 if (url.pathname === '/audio') {
-  markPlayback()
+  // noMark: внутренние запросы (добор каталога, эмбеддинг iTunes-превью) не должны
+  // выглядеть как воспроизведение — иначе syncEmbedderPause ставит эмбеддер на паузу,
+  // и тот же добор получает 503 от самого себя.
+  if (!url.searchParams.get('noMark')) markPlayback()
   // прокси внешнего аудио с CORS: без него Web Audio (эквалайзер) отдаёт тишину на кросс-доменный поток
   const target = url.searchParams.get('u') || ''
   if (!/^https?:\/\//.test(target)) return json(res, 400, { error: 'bad url' })
@@ -978,7 +1127,7 @@ if (!sslCertFile) {
   // Синхронно: асинхронный вариант оставлял пустой SSL_CERT_FILE первому запросу,
   // и yt-dlp падал на TLS ("Command failed") — воспроизводилось сразу после рестарта хаба.
   try {
-    sslCertFile = String(execFileSync('C:/Python313/python.exe', ['-c', 'import certifi;print(certifi.where())'], { timeout: 20000, windowsHide: true }) || '').trim()
+    sslCertFile = String(execFileSync(PY_BIN, ['-c', 'import certifi;print(certifi.where())'], { timeout: 20000, windowsHide: true }) || '').trim()
   } catch { sslCertFile = '' }
 }
 
@@ -1001,7 +1150,7 @@ function ytPick(artist, title) {
   if (cached && cached.id) return Promise.resolve(cached)
   return new Promise((resolve, reject) => {
     const q = 'ytsearch8:' + ((artist + ' ' + title).trim() || title)
-    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--skip-download', '--flat-playlist',
+    execFile(PY_BIN, ['-m', 'yt_dlp', '--no-warnings', '--skip-download', '--flat-playlist',
       '--print', '%(id)s\t%(duration)s\t%(title)s\t%(channel)s', q],
       { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err, stdout) => {
@@ -1057,7 +1206,7 @@ async function withFallback(artist, title, run) {
 
 function ytDirect(artist, title) {
   return withFallback(artist, title, (id, done) => {
-    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-g', ytWatch(id)],
+    execFile(PY_BIN, ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-g', ytWatch(id)],
       { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err, stdout) => {
         if (err) return done(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
@@ -1093,7 +1242,7 @@ function evictYtCache(dir) {
 
 function ytDownload(artist, title, out, quality) {
   return withFallback(artist, title, (id, done) => {
-    execFile('C:/Python313/python.exe', ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', ytFormat(quality), '-o', out, ytWatch(id)],
+    execFile(PY_BIN, ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', ytFormat(quality), '-o', out, ytWatch(id)],
       { timeout: 180000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err) => {
         if (err) return done(new Error(String(err.message || 'yt-dlp').slice(0, 140)))
@@ -1250,10 +1399,18 @@ if (url.pathname === '/listen' && req.method === 'POST') {
         ymId: normalizeYmId(b.ymId),
         pos: num(b.pos),
         dur: num(b.dur),
+        // Доля прослушивания: «скипнул на 3%» и «скипнул на 90%» — разные сигналы.
+        // Считаем на входе, чтобы все читатели (rank, волна, профиль) видели одно число.
+        ratio: num(b.ratio) != null ? num(b.ratio) : (num(b.dur) > 0 ? Math.round(Math.min(1, Math.max(0, (num(b.pos) || 0) / num(b.dur))) * 1000) / 1000 : null),
       })
       const n = writeListen(state)
       // Локальный трек без вектора — досчитываем в фоне, ответ не ждём.
       if (b.songId) warmLibraryVector(b.songId, b.artist, b.title).catch(() => {})
+      // Трек не из библиотеки (волна/каталог/YouTube): songId нет, а сигнал нужен.
+      // Вектор достаём по artist+title и кладём в тот же кэш — иначе лайк терялся.
+      else if (b.artist && b.title && !/^cat:\d+$/.test(String(b.key || ''))) {
+        warmTrackVector(b.artist, b.title).catch(() => {})
+      }
       return json(res, 200, { ok: true, events: n })
     } catch (e) {
       return json(res, 400, { error: String(e.message || e).slice(0, 120) })
@@ -1270,7 +1427,7 @@ if (url.pathname === '/taste/profile') {
 // --- резолв songId по локальной библиотеке Navidrome (кэш 10 минут) ---
 // Нужен, чтобы карточка микса играла локальный файл, а не качалась заново.
 const ND = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
-const NDQ = process.env.NAVI_QUERY || 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+const NDQ = C.navidrome.query
 const ND_TTL = 10 * 60 * 1000
 const ndCache = { at: 0, map: null, pending: null }
 // индекс по названию: в Navidrome часто только основной исполнитель, а в features — фиты
@@ -1468,6 +1625,293 @@ function nameClusters(clusters) {
   return names
 }
 
+// Занятия: ручные пресеты над жанрами каталога. Это не ML — набор жанров виден глазами
+// и правится в одном месте. Жанры, которых нет в каталоге, отсеиваются при сборке.
+const ACTIVITIES = [
+  { name: 'Для тренировки', genres: ['Hardcore', 'Fitness & Workout', 'Techno', 'Dance', 'Electronic'] },
+  { name: 'Для сна', genres: ['Ambient', 'New Age', 'Easy Listening', 'Instrumental'] },
+  { name: 'Для работы', genres: ['Instrumental', 'Ambient', 'Electronic', 'House'] },
+  { name: 'Вечеринка', genres: ['Dance', 'House', 'Techno', 'Trance', 'Baile Funk'] },
+  { name: 'Спокойное', genres: ['Easy Listening', 'R&B/Soul', 'New Age', 'Ambient'] },
+  { name: 'Тяжёлое', genres: ['Hardcore', 'Rock', 'Alternative'] },
+  { name: 'Рэп', genres: ['Hip-Hop/Rap', 'Hip-Hop'] },
+]
+
+// Жанровые станции: реальные жанры каталога с обложкой первого попавшегося трека.
+function catalogGenreStations() {
+  const db = getCatalog()
+  if (!db) return []
+  try {
+    const rows = db.prepare(
+      'SELECT genre, COUNT(*) AS n, (SELECT cover_url FROM tracks t2 WHERE t2.genre = t.genre AND t2.cover_url <> \'\' LIMIT 1) AS cover FROM tracks t WHERE genre IS NOT NULL AND genre <> \'\' GROUP BY genre HAVING COUNT(*) >= 20 ORDER BY COUNT(*) DESC LIMIT 14',
+    ).all()
+    return rows.map((r) => ({
+      id: 'genre:' + r.genre,
+      name: r.genre,
+      kind: 'genre',
+      cover: r.cover || '',
+      image: r.cover || '',
+      count: Number(r.n),
+    }))
+  } catch (e) {
+    console.error('genre stations:', String((e && e.message) || e))
+    return []
+  }
+}
+
+// Станции занятий: только те жанры, что реально есть в каталоге.
+function activityStations() {
+  const db = getCatalog()
+  if (!db) return []
+  try {
+    const have = new Set(
+      db.prepare("SELECT DISTINCT genre FROM tracks WHERE genre IS NOT NULL AND genre <> ''")
+        .all()
+        .map((r) => String(r.genre).toLowerCase()),
+    )
+    const out = []
+    for (const a of ACTIVITIES) {
+      const genres = a.genres.filter((g) => have.has(g.toLowerCase()))
+      if (!genres.length) continue
+      const cover = db.prepare(
+        'SELECT cover_url FROM tracks WHERE cover_url <> \'\' AND (' + genres.map(() => 'LOWER(genre) = ?').join(' OR ') + ') LIMIT 1',
+      ).get(...genres.map((g) => g.toLowerCase()))
+      out.push({
+        id: 'activity:' + a.name,
+        name: a.name,
+        kind: 'activity',
+        genres,
+        cover: (cover && cover.cover_url) || '',
+        image: (cover && cover.cover_url) || '',
+        count: 0,
+      })
+    }
+    return out
+  } catch (e) {
+    console.error('activity stations:', String((e && e.message) || e))
+    return []
+  }
+}
+
+// Настроения по КАТАЛОГУ, а не по 49 локальным файлам: раньше кнопка влияла на 1% выдачи.
+// Кластеры считаются по векторам MuQ, имя — по преобладающему жанру участников.
+const catalogMoodCache = (globalThis.__catalogMoodCache ||= { at: 0, list: null, centers: null })
+function catalogMoodStations() {
+  const db = getCatalog()
+  if (!db) return []
+  const now = Date.now()
+  if (catalogMoodCache.list && now - catalogMoodCache.at < STATIONS_TTL) return catalogMoodCache.list
+  try {
+    const rows = listWithVectors(db)
+    if (rows.length < 200) return []
+    // Выборка: кластеры по всей истории не нужны, шаг держит пропорции жанров.
+    const step = Math.max(1, Math.floor(rows.length / 1200))
+    const sample = []
+    for (let i = 0; i < rows.length; i += step) {
+      const r = rows[i]
+      sample.push({ v: r.vec, genre: r.genre || '', cover: r.cover_url || '', id: r.id })
+    }
+    const clusters = kmeansRows(sample, 8, 10, 42)
+    const list = []
+    const centers = []
+    // Имена: преобладающий жанр. Если жанр повторился — добавляем второй жанр кластера,
+    // иначе в списке три «Dance» подряд и непонятно, чем они отличаются.
+    const used = new Set()
+    clusters.forEach((c, i) => {
+      const byGenre = new Map()
+      for (const m of c.members) if (m.genre) byGenre.set(m.genre, (byGenre.get(m.genre) || 0) + 1)
+      const ranked = [...byGenre.entries()].sort((a, b) => b[1] - a[1])
+      let name = ranked.length ? ranked[0][0] : 'Разное'
+      // Расширяем имя, пока не станет уникальным: жанр → жанр·второй → жанр·второй·третий → +номер.
+      for (let depth = 1; used.has(name); depth += 1) {
+        const extra = ranked[depth] ? ranked[depth][0] : ''
+        name = extra && !name.split(' · ').includes(extra)
+          ? name + ' · ' + extra
+          : (ranked.length ? ranked[0][0] : 'Разное') + ' ' + (i + 1)
+      }
+      used.add(name)
+      let cover = ''
+      for (const m of c.members) if (m.cover) { cover = m.cover; break }
+      list.push({ id: 'mood:' + (i + 1), name, kind: 'mood', cover, image: cover, count: c.members.length })
+      centers.push(c.center)
+    })
+    catalogMoodCache.at = now
+    catalogMoodCache.list = list
+    catalogMoodCache.centers = centers
+    return list
+  } catch (e) {
+    console.error('catalog moods:', String((e && e.message) || e))
+    return []
+  }
+}
+
+// --- Добор каталога по вкусу -------------------------------------------------
+// Каталог плоский (1.87 трека на артиста), поэтому волне не из чего строить цепочки.
+// Берём артистов, которые реально нравятся (онбординг + лайки/дослушивания),
+// тянем их топ-треки из Deezer и считаем векторы. Работает фоном и тихо:
+// при воспроизведении пауза, батчами, с потолком на запуск.
+const GROW = (globalThis.__grow ||= { running: false, at: 0, added: 0, failed: 0, artists: 0, last: '', ts: 0 })
+
+function tasteArtists(db, events, limit = 12) {
+  const score = new Map()
+  const bump = (name, w) => {
+    const a = String(name || '').trim()
+    if (!a || a.length > 80) return
+    score.set(a, (score.get(a) || 0) + w)
+  }
+  // онбординг: явный выбор весит больше случайного прослушивания
+  try {
+    const choice = readChoice(path.join(process.cwd(), 'data', 'onboarding.json'))
+    for (const a of (choice && choice.artists) || []) bump(a, 3)
+  } catch { /* нет онбординга */ }
+  // поведение: те же веса, что у профиля
+  for (const ev of events || []) {
+    const w = eventWeight(ev)
+    if (!w || w <= 0) continue
+    bump(ev.artist, w)
+  }
+  // кто уже есть в каталоге и в каком объёме — чтобы не досчитывать пустое
+  const counts = new Map()
+  try {
+    for (const r of db.prepare('SELECT artist, COUNT(*) AS n FROM tracks GROUP BY artist').all()) {
+      counts.set(String(r.artist).toLowerCase(), Number(r.n))
+    }
+  } catch { /* пустой каталог */ }
+  return [...score.entries()]
+    .map(([name, w]) => ({ name, w, have: counts.get(name.toLowerCase()) || 0 }))
+    .sort((a, b) => b.w - a.w)
+    .slice(0, limit)
+}
+
+// Deezer из этой сети флапает: ~12% запросов падают ConnectTimeout на ~10 с.
+// Без повтора один таймаут убивал артиста до конца прогона.
+async function deezerJson(url, attempts = 3) {
+  let lastErr = null
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(8000) })
+      const j = await r.json()
+      if (j && j.error) throw new Error('deezer: ' + (j.error.message || j.error.type || 'error'))
+      return j
+    } catch (e) {
+      lastErr = e
+      await new Promise((r) => setTimeout(r, 400 * (i + 1)))
+    }
+  }
+  throw lastErr || new Error('deezer: нет ответа')
+}
+
+// Deezer не знает коллаборацию одной строкой: «Astxr, VESUVY, MC ETERNA» ищем по частям.
+const ARTIST_SPLIT_RE = /\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b|\bvs\.?\b|\bx\b|\bwith\b)\s*/i
+function artistQueries(name) {
+  const full = String(name || '').trim()
+  const parts = full.split(ARTIST_SPLIT_RE).map((x) => x.trim()).filter(Boolean)
+  return [...new Set([full, ...parts])].filter(Boolean)
+}
+
+// Поиск Deezer по artist:"имя" цепляет чужие треки («Sei Lean» → «Lean on Me»,
+// «Astxr» → «Astro»/«Artist»). В каталог берём только реальное совпадение артиста.
+function growArtistMatch(query, track) {
+  const n = (s) => String(s || '').toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9а-яё]+/gi, ' ')
+    .trim()
+  const q = n(query)
+  if (q.length < 3) return false
+  const cands = [track && track.artist && track.artist.name, ...((track && track.contributors) || []).map((c) => c && c.name)]
+  return cands.some((c) => {
+    const v = n(c)
+    if (v.length < 3) return false
+    return v === q || v.includes(q) || q.includes(v)
+  })
+}
+
+// /artist/{id}/top у мелких артистов пустой (HYUK, DJ XS, PLAYA SSK — 0 треков),
+// а /search?q=artist:"имя" их находит. Берём оба источника и склеиваем по id.
+async function growTracksFor(hit, name, perArtist) {
+  const seen = new Map()
+  const add = (list, requireMatch) => {
+    for (const t of list || []) {
+      if (!t || !t.id || !t.title || !t.artist || !t.preview) continue
+      if (requireMatch && !growArtistMatch(name, t)) continue
+      if (!seen.has(String(t.id))) seen.set(String(t.id), t)
+    }
+  }
+  try {
+    const tj = await deezerJson('https://api.deezer.com/artist/' + hit.id + '/top?limit=' + perArtist)
+    add(tj.data, false)
+  } catch { /* top недоступен — не критично */ }
+  if (seen.size < perArtist) {
+    try {
+      const q = 'artist:"' + name + '"'
+      const sj = await deezerJson('https://api.deezer.com/search?q=' + encodeURIComponent(q) + '&limit=' + (perArtist * 2))
+      add(sj.data, true)
+    } catch { /* поиск недоступен — работаем на том, что есть */ }
+  }
+  return [...seen.values()].slice(0, perArtist)
+}
+
+async function growFromTaste(db, { perArtist = 8 } = {}) {
+  if (GROW.running) return GROW
+  GROW.running = true
+  GROW.at = Date.now()
+  GROW.added = 0
+  GROW.failed = 0
+  try {
+    const { events } = readListen()
+    const artists = tasteArtists(db, events, 12)
+    GROW.artists = artists.length
+    for (const a of artists) {
+      // при воспроизведении не мешаем: ждём, пока пользователь не отойдёт
+      for (let guard = 0; guard < 60 && Date.now() - (globalThis.__playbackAt || 0) < 20000; guard += 1) {
+        await new Promise((r) => setTimeout(r, 3000))
+      }
+      try {
+        // Коллаборацию («Astxr, VESUVY, MC ETERNA») Deezer одной строкой не знает:
+        // пробуем полное имя, затем каждую часть — берём первый осмысленный хит.
+        let hit = null
+        for (const q of artistQueries(a.name)) {
+          const sj = await deezerJson('https://api.deezer.com/search/artist?q=' + encodeURIComponent(q) + '&limit=1')
+          const h = (sj.data || [])[0]
+          if (h && h.id) { hit = h; break }
+        }
+        if (!hit || !hit.id) { GROW.last = 'не нашёл артиста: ' + a.name; continue }
+        // top у мелких артистов пуст — growTracksFor добирает поиском по имени
+        const tracks = await growTracksFor(hit, hit.name || a.name, perArtist)
+        if (!tracks.length) { GROW.last = 'нет треков с превью: ' + a.name; continue }
+        for (const t of tracks) {
+          const artistName = (t.artist && t.artist.name) || a.name
+          const { id, inserted } = upsertTrack(db, {
+            deezer_id: String(t.id),
+            artist: artistName,
+            title: t.title,
+            album: (t.album && t.album.title) || null,
+            preview_url: t.preview,
+            cover_url: (t.album && t.album.cover_big) || null,
+            genre: a.genre || null,
+            popularity: Number(t.rank) || 0,
+          })
+          // Вектор нужен всегда: трек без вектора — мёртвый груз, даже если он уже
+          // в каталоге (прошлый прогон мог упасть на эмбеддинге и оставить его пустым).
+          let vec = null
+          try { vec = getVector(db, id) } catch { vec = null }
+          if (vec && vec.length) continue
+          try {
+            const got = await embedTrackUrl('http://127.0.0.1:4540/audio?noMark=1&u=' + encodeURIComponent(t.preview))
+            if (got && got.length) { setVector(db, id, got, 'OpenMuQ/MuQ-MuLan-large'); if (inserted) GROW.added += 1 }
+          } catch { GROW.failed += 1 }
+        }
+      } catch (e) {
+        GROW.last = String((e && e.message) || e).slice(0, 120)
+      }
+    }
+    GROW.ts = Date.now()
+  } finally {
+    GROW.running = false
+  }
+  return GROW
+}
+
 // кластеры + имена + обложки; кэш 10 минут
 async function localStations() {
   const now = Date.now()
@@ -1476,7 +1920,7 @@ async function localStations() {
   let map = null
   try { map = await navidromeSongMap() } catch { map = null }
   const names = clusters.length ? nameClusters(clusters) : []
-  const list = clusters.map((c, i) => {
+  const moodList = clusters.map((c, i) => {
     // «центральный» трек — максимальный косинус к центроиду; обложку берём у ближайшего,
     // для которого в Navidrome есть artwork (у части файлов его просто нет)
     const scored = c.members.map((r) => ({ r, s: cosV(c.center, r.v) })).sort((a, b) => b.s - a.s)
@@ -1488,6 +1932,12 @@ async function localStations() {
     c.name = names[i] || 'Разное'
     return { id: 'local:' + (i + 1), name: c.name, kind: 'mood', cover, image: cover, count: c.members.length }
   })
+  // Жанры и занятия — из каталога (4701 трек), а не из 49 локальных файлов.
+  // Порядок важен: local:N индексирует clusters, поэтому настроения идут первыми.
+  // Настроения: сначала каталог (влияет на всю волну), локальные кластеры — только фолбэк.
+  const catMoods = catalogMoodStations()
+  const list = (catMoods.length ? catMoods : moodList).concat(catalogGenreStations(), activityStations())
+  stationsCache.localList = moodList
   stationsCache.at = now
   stationsCache.list = list
   stationsCache.clusters = clusters
@@ -1496,10 +1946,6 @@ async function localStations() {
 
 // Каталог: треки, которых нет в библиотеке. Волна читает его, если векторов достаточно,
 // иначе падает на локальный rankMix (49 треков) — см. WAVE_CATALOG_MIN.
-const CATALOG_FILE = path.join(process.cwd(), 'data', 'catalog.db')
-const CATALOG_MIN = Math.max(1, Number(process.env.WAVE_CATALOG_MIN || 100))
-let catalogDb = null
-let catalogChecked = 0
 
 // Онбординг: кластеры каталога и выбор пользователя (холодный старт).
 if (url.pathname === '/onboarding/status') {
@@ -1512,11 +1958,12 @@ if (url.pathname === '/onboarding/progress') {
 }
 
 if (url.pathname === '/onboarding/clusters') {
+  // Каталог может быть пустым или недоступным — это норма для нового пользователя.
+  // Плитки стилей тогда базовые (жанры), а не 503: холодный старт должен работать.
   const db = getCatalog()
-  if (!db) return json(res, 503, { error: 'каталог недоступен' })
   try {
     const tiles = buildStyleTiles(db, { minCount: 8, limit: 60 })
-    const clusters = tiles.length >= 8 ? tiles : buildClusters(db, { k: 12, perCluster: 40 })
+    const clusters = tiles.length >= 8 || !db ? tiles : buildClusters(db, { k: 12, perCluster: 40 })
     return json(res, 200, { clusters, tiles: tiles.length, byTag: tiles.length >= 8 })
   } catch (e) {
     return json(res, 500, { error: String((e && e.message) || e).slice(0, 200) })
@@ -1701,12 +2148,20 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     } catch { /* не смогли — работаем одним профилем */ }
   }
   // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
-  const rows = rankCatalog(db, { profile, profiles: multi, limit, excludeIds: heardIds(db, events, opts.onlyNew ? null : 14) })
+  const rows = rankCatalog(db, {
+    profile, profiles: multi, limit,
+    excludeIds: heardIds(db, events, opts.onlyNew ? null : 14),
+    genres: opts.genres || null,
+    novelty: opts.novelty || 0,
+  })
   if (!rows.length) return null
+  const evidence = profile ? profile.evidence : 0
   return {
     results: rows.map(catalogItem),
-    ready: Boolean(profile && profile.vec),
-    evidence: profile ? profile.evidence : 0,
+    // Готовность — не «есть хоть какой-то вектор», а «набралось достаточно сигнала».
+    ready: Boolean(profile && profile.vec) && evidence >= READY_EVIDENCE,
+    evidence,
+    threshold: READY_EVIDENCE,
     source: 'catalog',
     seed: seedId || null,
   }
@@ -1714,6 +2169,23 @@ function catalogWave(events, limit, seedParam, opts = {}) {
 
 // Wave по локальным векторам и истории: Яндекс в рекомендациях больше не участвует.
 // Роут стоит после Navidrome-хелперов: localItem берёт songId/обложку из карты библиотеки.
+// Настройки для фронта: адрес Navidrome и доступ. Пароль живёт в data/config.json,
+// а не в бандле приложения — иначе он виден любому, кто откроет исходники.
+if (url.pathname === '/config') {
+  return json(res, 200, {
+    navidrome: {
+      base: C.navidrome.base,
+      user: C.navidrome.user,
+      password: C.navidrome.password,
+      client: C.navidrome.client,
+      version: C.navidrome.version,
+    },
+    // Чего не хватает для полноценной работы — мастер первого запуска.
+    missing: C.missing,
+    library: C.paths.library,
+  })
+}
+
 if (url.pathname === '/perf') {
   const db = getCatalog()
   const tracks = db ? Number(db.prepare('SELECT COUNT(*) AS n FROM tracks').get().n) : 0
@@ -1820,21 +2292,24 @@ if (url.pathname === '/wave') {
         if (hit && hit.vec) seedVec = Float32Array.from(hit.vec)
       } catch { seedVec = null }
     }
-    const fromCatalog = scope === 'own' ? null : catalogWave(events, limit, url.searchParams.get('seed'), { onlyNew: scope === 'new', seedVec })
+    const genres = (url.searchParams.get('genre') || '').trim() || null
+    // Ползунок новизны: 0 — строго по вкусу, 1 — исследовать. По умолчанию 0.3,
+    // чтобы выдача не была зашорена, но и не превращалась в случайную.
+    const noveltyRaw = Number(url.searchParams.get('novelty'))
+    const novelty = Number.isFinite(noveltyRaw) ? Math.min(1, Math.max(0, noveltyRaw)) : 0.3
+    const fromCatalog = scope === 'own' ? null : catalogWave(events, limit, url.searchParams.get('seed'), { onlyNew: scope === 'new', seedVec, genres, novelty })
     if (fromCatalog) {
       perf.record('wave', Date.now() - tWave)
       perf.record('wave:' + scope, Date.now() - tWave)
       return json(res, 200, { ...fromCatalog, results: applyTrackCovers(fromCatalog.results) })
     }
-    let feats = {}
-    try { feats = JSON.parse(fs.readFileSync(FEATURES, 'utf8')) } catch { feats = {} }
-    // rankMix сам собирает «стартовый» набор, если истории мало
-    const mix = rankMix({ events, features: feats, dislikes: readDislikes(), now: Date.now(), limit })
+    // scope=own — тот же пул, что у /mix: локальные файлы, профиль из каталога.
+    const mix = localMix(events, limit)
     let map = null
     try { map = await navidromeSongMap() } catch { map = null }
-    const results = filterDisliked(mix.results.map((r) => localItem(r, map)))
+    const results = filterDisliked(resolveSongIds(mix.results, map))
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
-    return json(res, 200, { results: applyTrackCovers(results), ready: mix.ready, evidence: mix.evidence })
+    return json(res, 200, { results: applyTrackCovers(results), ready: mix.ready, evidence: mix.evidence, threshold: READY_EVIDENCE })
   } catch (e) {
     return json(res, 500, { error: e.message })
   }
@@ -1843,9 +2318,9 @@ if (url.pathname === '/wave') {
 if (url.pathname === '/mix') {
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
   const { events } = readListen()
-  let feats = {}
-  try { feats = JSON.parse(fs.readFileSync(FEATURES, 'utf8')) } catch { feats = {} }
-  const mix = rankMix({ events, features: feats, dislikes: readDislikes(), now: Date.now(), limit })
+  // Пул — локальные файлы, профиль — из каталога (см. localMix). features.json больше не читаем:
+  // он 28-мерный, это другая модель эмбеддингов, с каталогом (512) несравнимо.
+  const mix = localMix(events, limit)
   let results = mix.results
   try {
     const map = await navidromeSongMap()
@@ -2094,6 +2569,18 @@ if (url.pathname === '/yt-url') {
   }
 
   // Станции — локальные кластеры библиотеки (k=8), кэш 10 минут
+  // Добор каталога по вкусу: запуск фоном, статус — отдельным запросом.
+  if (url.pathname === '/grow' && req.method === 'POST') {
+    const db = getCatalog()
+    if (!db) return json(res, 503, { error: 'каталог недоступен' })
+    if (GROW.running) return json(res, 200, { ok: true, already: true, ...GROW })
+    growFromTaste(db).catch((e) => { GROW.last = String((e && e.message) || e).slice(0, 160) })
+    return json(res, 200, { ok: true, started: true })
+  }
+  if (url.pathname === '/grow') {
+    return json(res, 200, { ...GROW })
+  }
+
   if (url.pathname === '/stations') {
     try {
       const st = await localStations()
@@ -2107,6 +2594,33 @@ if (url.pathname === '/yt-url') {
     const id = url.searchParams.get('id') || ''
     const limit = Math.max(1, Math.min(40, Number(url.searchParams.get('limit') || 20) || 20))
     try {
+      // Жанровые и деятельные станции: играем каталог, отфильтрованный по жанрам.
+      // Порядок оставляем по близости к профилю — это осмысленнее перемешивания.
+      // Настроение каталога: волна от центроида кластера, а не список из 49 файлов.
+      const mMatch = /^mood:(\d+)$/.exec(id)
+      if (mMatch) {
+        const catMoods = catalogMoodStations()
+        const idx = Number(mMatch[1]) - 1
+        const center = catalogMoodCache.centers && catalogMoodCache.centers[idx]
+        if (!center) return json(res, 404, { error: 'unknown station', id })
+        const { events } = readListen()
+        const cat = catalogWave(events, limit, null, { seedVec: Float32Array.from(center) })
+        const items = filterDisliked((cat && cat.results) || [])
+        const meta = catMoods.find((x) => x.id === id) || { id }
+        return json(res, 200, { results: items.slice(0, limit), station: meta })
+      }
+      const gMatch = /^genre:(.+)$/.exec(id)
+      const aMatch = /^activity:(.+)$/.exec(id)
+      if (gMatch || aMatch) {
+        const st = await localStations()
+        const meta = st.list.find((x) => x.id === id)
+        const genres = gMatch ? [gMatch[1]] : ((meta && meta.genres) || [])
+        if (!genres.length) return json(res, 404, { error: 'unknown station', id })
+        const { events } = readListen()
+        const cat = catalogWave(events, limit, null, { genres })
+        const items = filterDisliked((cat && cat.results) || [])
+        return json(res, 200, { results: items.slice(0, limit), station: meta || { id, genres } })
+      }
       const m = /^local:(\d+)$/.exec(id)
       if (!m) return json(res, 404, { error: 'unknown station', id })
       const st = await localStations()
@@ -2122,7 +2636,10 @@ if (url.pathname === '/yt-url') {
         items[i] = items[j]
         items[j] = t
       }
-      const meta = st.list[Number(m[1]) - 1] || { id }
+      // Имя берём у самого кластера: в list его может не быть, если настроения
+      // пришли из каталога — тогда st.list[N-1] это чужой элемент.
+      const ci = Number(m[1]) - 1
+      const meta = { id, name: (st.clusters[ci] && st.clusters[ci].name) || 'Разное', kind: 'mood' }
       return json(res, 200, { results: items.slice(0, limit), station: meta })
     } catch (e) {
       return json(res, 500, { error: e.message })

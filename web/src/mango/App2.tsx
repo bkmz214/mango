@@ -10,7 +10,7 @@ import type { Album, HubMedia, Playlist, Song } from './../api'
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
-  deleteLocalFile, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
+  deleteLocalFile, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
 
@@ -619,12 +619,19 @@ export default function App2() {
     return v === 'own' || v === 'new' ? v : 'all'
   })
   useEffect(() => { localStorage.setItem('mango.waveScope', waveScope) }, [waveScope])
+  // Затравка волны: трек, от которого играет волна. null — обычная волна по вкусу.
+  const [waveSeed, setWaveSeed] = useState<{ artist: string; title: string; cover?: string } | null>(null)
+
+  // Ползунок новизны: 0 — строго по вкусу, 1 — исследовать. Переживает перезапуск.
+  const [novelty, setNovelty] = useState<number>(() => waveNovelty())
+  useEffect(() => { setWaveNovelty(novelty) }, [novelty])
 
   // --- wave ---
   async function startWave(seed?: string, scopeArg?: 'all' | 'own' | 'new') {
+    setWaveSeed(null)
     setWaveLoading(true)
     try {
-      const r = await hubWave(24, seed, scopeArg || waveScope)
+      const r = await hubWave(24, seed, scopeArg || waveScope, novelty)
       if (!r.length) {
         setNote(scopeArg === 'new' || waveScope === 'new' ? 'Новых треков не осталось — всё уже слушал' : 'Волна пуста — нет треков с векторами')
         return
@@ -634,6 +641,20 @@ export default function App2() {
       setQueue(fresh.length >= 8 ? fresh : items)
       setIdx(0); setPlaying(true); setTab('wave')
     } finally { setWaveLoading(false) }
+  }
+
+  /** «Моя волна по треку»: похожее на конкретный трек, даже если его нет на диске. */
+  async function startWaveByTrack(artist: string, title: string, cover?: string) {
+    if (!title) return
+    setWaveLoading(true)
+    setNote('Собираю волну по треку…')
+    try {
+      const r = await hubWaveSeed(artist, title, 24, waveScope, novelty)
+      if (!r.length) { setNote('Не нашёл похожих на этот трек'); return }
+      setWaveSeed({ artist, title, cover })
+      setQueue(r.map(hubToItem)); setIdx(0); setPlaying(true); setTab('wave')
+      setNote('')
+    } catch { setNote('Не получилось собрать волну по треку') } finally { setWaveLoading(false) }
   }
 
   // Онбординг спрашиваем у хаба: выбор переживает перезапуск, а не живёт в localStorage.
@@ -1122,10 +1143,17 @@ export default function App2() {
               >
                 <div className="hero-art"><span className="hero-art-fill" />{current?.cover && <img className="hero-img" src={current.cover} alt="" decoding="async" onError={(e) => { e.currentTarget.style.opacity = '0' }} />}</div>
                 <div className="hero-meta">
-                  <div className="hero-kicker">персональный поток</div>
+                  <div className="hero-kicker">{waveSeed ? 'волна по треку' : 'персональный поток'}</div>
                   <h1 className="hero-title">{current ? current.title : 'Моя волна'}</h1>
                   <p className="hero-sub">{current ? shortArtists(current.artist) : 'Волна по твоему вкусу — из твоей библиотеки и истории'}</p>
                   <div className="hero-actions" style={{ marginTop: 18 }}>
+                    {waveSeed && (
+                      <span className="seed-pill" data-tip="Волна идёт от этого трека">
+                        {waveSeed.cover && <img className="seed-pill-art" src={waveSeed.cover} alt="" />}
+                        <span className="seed-pill-txt">{waveSeed.artist ? waveSeed.artist + ' — ' : ''}{waveSeed.title}</span>
+                        <button className="seed-pill-x" aria-label="Снять затравку" data-tip="Вернуть обычную волну" onClick={() => startWave()}>×</button>
+                      </span>
+                    )}
                     <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}>
                       <PlayGlyph />
                     </button>
@@ -1156,6 +1184,21 @@ export default function App2() {
                         Только новое
                       </button>
                     </span>
+                    <label className="wave-novelty" data-tip="0 — строго по вкусу, 1 — исследовать">
+                      <span>новизна</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.1}
+                        value={novelty}
+                        aria-label="Новизна волны"
+                        onChange={(e) => setNovelty(Number(e.target.value))}
+                        onPointerUp={() => startWave()}
+                        onKeyUp={() => startWave()}
+                      />
+                      <output>{Math.round(novelty * 100)}%</output>
+                    </label>
                     <button className="btn" onClick={() => setBig(true)}>Большой экран</button>
                   </div>
                 </div>
@@ -1237,7 +1280,7 @@ export default function App2() {
                 </Rail>
               )}
 
-              <Rail title="Настроения" count={moods.length} open={!closed.moods} onToggle={() => toggleRail('moods')} hint={stations.some((s) => String(s.id).startsWith('local:')) ? 'собрано из твоей музыки' : undefined}>
+              <Rail title="Настроения" count={moods.length} open={!closed.moods} onToggle={() => toggleRail('moods')} hint={stations.some((s) => String(s.id).startsWith('local:')) ? 'настроения — из твоей музыки' : stations.some((s) => String(s.id).startsWith('mood:')) ? 'кластеры каталога' : undefined}>
                 {moods.map((s) => <StationCard key={s.id} name={s.name} color={s.color} onClick={() => playStation(s)} />)}
               </Rail>
 
@@ -1686,6 +1729,9 @@ export default function App2() {
             }}>Своя обложка…</button>
             {String(ctxMenu.item.key || '').startsWith('cat:') && (
               <button className="ctx-row" onClick={() => { const c = ctxMenu; if (!c) return; const id = String(c.item.key || '').slice(4); setCtxMenu(null); startWave(id) }}>Радио от трека</button>
+            )}
+            {ctxMenu.item.title && (
+              <button className="ctx-row" onClick={() => { const c = ctxMenu; if (!c?.item.title) return; const artist = c.item.artist || ''; const title = c.item.title; const cover = c.item.cover; setCtxMenu(null); startWaveByTrack(artist, title, cover) }}>Моя волна по треку</button>
             )}
             {ctxMenu.fromPlaylist && plOpen && (
               <button className="ctx-row" onClick={async () => {

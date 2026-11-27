@@ -1,0 +1,159 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { rmSync } from 'node:fs';
+import {
+  eventWeight, playedRatio, dislikedTracks, dislikedArtistCounts,
+  rankMix, trackKey, ARTIST_DISLIKE_BAN,
+} from './rank.mjs';
+import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
+import { rankCatalog } from './wave-catalog.mjs';
+
+// --- played_ratio ---------------------------------------------------------
+
+test('playedRatio: считает pos/dur и уважает готовое ratio', () => {
+  assert.equal(playedRatio({ pos: 30, dur: 100 }), 0.3);
+  assert.equal(playedRatio({ ratio: 0.75, pos: 1, dur: 100 }), 0.75);
+  assert.equal(playedRatio({ pos: 5, dur: 0 }), null);
+  assert.equal(playedRatio({}), null);
+});
+
+test('playedRatio: не выходит за 0..1', () => {
+  assert.equal(playedRatio({ pos: 500, dur: 100 }), 1);
+  assert.equal(playedRatio({ pos: -10, dur: 100 }), 0);
+});
+
+test('eventWeight: ранний скип бьёт сильнее позднего', () => {
+  const early = eventWeight({ type: 'skip', ratio: 0.03 });
+  const mid = eventWeight({ type: 'skip', ratio: 0.4 });
+  assert.ok(early < mid, `ранний ${early} должен быть ниже среднего ${mid}`);
+  assert.ok(early < -0.5);
+  assert.ok(mid < 0);
+});
+
+test('eventWeight: скип после половины — не сигнал', () => {
+  assert.equal(eventWeight({ type: 'skip', ratio: 0.5 }), 0);
+  assert.equal(eventWeight({ type: 'skip', ratio: 0.9 }), 0);
+  // без данных ведём себя как раньше: pos >= 30 c — не скип
+  assert.equal(eventWeight({ type: 'skip', pos: 45 }), 0);
+});
+
+test('eventWeight: finish масштабируется долей, like — нет', () => {
+  assert.equal(eventWeight({ type: 'finish', ratio: 1 }), 1);
+  assert.equal(eventWeight({ type: 'finish', ratio: 0.6 }), 0.8);
+  assert.equal(eventWeight({ type: 'finish' }), 1);
+  assert.equal(eventWeight({ type: 'like', ratio: 0.1 }), 2);
+});
+
+// --- дизлайк по треку -----------------------------------------------------
+
+test('dislikedTracks: в набор попадает трек, а не артист', () => {
+  const set = dislikedTracks([], [{ artist: 'A', title: 'bad' }]);
+  assert.ok(set.has(trackKey('A', 'bad')));
+  assert.ok(!set.has(trackKey('A', 'good')));
+});
+
+test('dislikedArtistCounts: считает треки на артиста', () => {
+  const m = dislikedArtistCounts([
+    { type: 'dislike', artist: 'A', title: 'one' },
+    { type: 'dislike', artist: 'A', title: 'two' },
+  ], []);
+  assert.equal(m.get('a'), 2);
+});
+
+function features(rows) {
+  const out = {};
+  for (const [artist, title, v] of rows) {
+    out[`${artist}|${title}`] = { artist, title, v };
+  }
+  return out;
+}
+
+test('rankMix: дизлайк трека не вырезает остальные треки артиста', () => {
+  const feats = features([
+    ['A', 'bad', [1, 0, 0]],
+    ['A', 'good', [0.9, 0.1, 0]],
+    ['B', 'other', [0, 1, 0]],
+  ]);
+  const mix = rankMix({
+    events: [{ type: 'dislike', artist: 'A', title: 'bad', ts: Date.now() }],
+    features: feats,
+    limit: 10,
+  });
+  const titles = mix.results.map((r) => r.title);
+  assert.ok(!titles.includes('bad'), 'дизлайкнутый трек не должен возвращаться');
+  assert.ok(titles.includes('good'), 'другие треки того же артиста должны остаться');
+});
+
+test('rankMix: артист уходит только после нескольких дизлайков', () => {
+  const rows = [];
+  for (let i = 0; i < ARTIST_DISLIKE_BAN; i += 1) rows.push(['B', `bad${i}`, [0, 1, 0]]);
+  rows.push(['B', 'still', [0, 0.9, 0.1]]);
+  rows.push(['C', 'fine', [1, 0, 0]]);
+  const mix = rankMix({
+    events: rows
+      .filter(([a, t]) => a === 'B' && t.startsWith('bad'))
+      .map(([artist, title]) => ({ type: 'dislike', artist, title, ts: Date.now() })),
+    features: features(rows),
+    limit: 10,
+  });
+  const artists = mix.results.map((r) => r.artist);
+  assert.ok(!artists.includes('B'), 'после порога дизлайков артист выпадает целиком');
+  assert.ok(artists.includes('C'));
+});
+
+// --- новизна --------------------------------------------------------------
+
+function freshDb(name) {
+  const path = join(tmpdir(), `mango-rank-test-${name}-${process.pid}.db`);
+  for (const p of [path, `${path}-wal`, `${path}-shm`]) rmSync(p, { force: true });
+  return openCatalog(path);
+}
+
+function fill(db, n) {
+  // Разные направления, чтобы у выдачи был выраженный порядок.
+  for (let i = 0; i < n; i += 1) {
+    const v = [Math.cos(i * 0.7), Math.sin(i * 0.7), (i % 3) / 3];
+    const { id } = upsertTrack(db, {
+      // 25 артистов: при perArtist=2 это 50 слотов, лимит 15 достижим.
+      artist: `art${i % 25}`,
+      title: `t${i}`,
+      preview_url: `http://e/${i}.mp3`,
+    });
+    setVector(db, id, v, 'test');
+  }
+}
+
+test('rankCatalog: novelty=0 детерминирован', () => {
+  const db = freshDb('det');
+  fill(db, 120);
+  const profile = { vec: [1, 0, 0], evidence: 10 };
+  const a = rankCatalog(db, { profile, limit: 12, novelty: 0 }).map((x) => x.id);
+  const b = rankCatalog(db, { profile, limit: 12, novelty: 0 }).map((x) => x.id);
+  assert.deepEqual(a, b);
+});
+
+test('rankCatalog: novelty=1 исследует — порядок меняется', () => {
+  const db = freshDb('novel');
+  fill(db, 200);
+  const profile = { vec: [1, 0, 0], evidence: 10 };
+  const base = rankCatalog(db, { profile, limit: 12, novelty: 0 }).map((x) => x.id).join(',');
+  let differs = false;
+  for (let i = 0; i < 8 && !differs; i += 1) {
+    const got = rankCatalog(db, { profile, limit: 12, novelty: 1 }).map((x) => x.id).join(',');
+    if (got !== base) differs = true;
+  }
+  assert.ok(differs, 'при novelty=1 выдача должна отличаться от строгого топа');
+});
+
+test('rankCatalog: novelty не ломает выдачу и не даёт дублей', () => {
+  const db = freshDb('sane');
+  fill(db, 80);
+  const profile = { vec: [1, 0, 0], evidence: 10 };
+  for (const novelty of [0, 0.3, 0.7, 1]) {
+    const rows = rankCatalog(db, { profile, limit: 15, novelty });
+    assert.equal(rows.length, 15, `novelty=${novelty}`);
+    assert.equal(new Set(rows.map((r) => r.id)).size, 15, 'без дублей');
+  }
+});

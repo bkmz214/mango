@@ -7,10 +7,36 @@ export function hubImg(u?: string): string {
   return u ? HUB_BASE + '/img?u=' + encodeURIComponent(u) : ''
 }
 
-const BASE = 'http://127.0.0.1:4533/rest'
-const CREDS = { u: 'admin', p: 'REDACTED_PWD' }
-const CLIENT = 'MangoMusic'
-const VERSION = '1.16.1'
+// Адрес и доступ к Navidrome приходят с хаба (/config): держать пароль в бандле нельзя,
+// его видно в исходниках фронта. Пока конфиг не загружен — пустые значения.
+let BASE = 'http://127.0.0.1:4533/rest'
+let CREDS = { u: '', p: '' }
+let CLIENT = 'MangoMusic'
+let VERSION = '1.16.1'
+let configReady: Promise<void> | null = null
+
+/** Загрузить настройки с хаба один раз. Ошибка сети не ломает приложение — остаются пустые.
+ */
+export function loadConfig(): Promise<void> {
+  if (!configReady) {
+    configReady = (async () => {
+      try {
+        const r = await fetch(HUB_BASE + '/config')
+        const j = await r.json()
+        if (j && j.navidrome) {
+          BASE = j.navidrome.base || BASE
+          CREDS = { u: j.navidrome.user || '', p: j.navidrome.password || '' }
+          CLIENT = j.navidrome.client || CLIENT
+          VERSION = j.navidrome.version || VERSION
+        }
+      } catch { /* нет хаба — работаем как есть */ }
+    })()
+  }
+  return configReady
+}
+
+// Стартуем загрузку сразу: nd() зовут из компонентов без ожидания.
+loadConfig()
 
 const tauri = (window as any).__TAURI__
 
@@ -30,6 +56,8 @@ function qs(extra: Record<string, string | number | string[] | undefined>): stri
 }
 
 export async function nd(endpoint: string, extra: Record<string, string | number | string[] | undefined> = {}) {
+  // Настройки грузятся один раз на старте; без ожидания первый запрос ушёл бы без пароля.
+  await loadConfig()
   const url = `${BASE}/${endpoint}?${qs(extra)}`
   let raw: string
   if (tauri?.core?.invoke) {
@@ -603,8 +631,28 @@ export async function hubOnbStatus(): Promise<{ done: boolean; evidence?: number
   try { return JSON.parse(await hubCall('/onboarding/status')) } catch { return { done: true } }
 }
 
-export async function hubWave(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all'): Promise<HubMedia[]> {
-  const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '')
+/** Ползунок новизны: 0 — строго по вкусу, 1 — исследовать. */
+export function waveNovelty(): number {
+  try {
+    const v = Number(localStorage.getItem('mango.novelty'))
+    return Number.isFinite(v) && v >= 0 ? Math.min(1, v) : 0.3
+  } catch { return 0.3 }
+}
+
+export function setWaveNovelty(v: number) {
+  try { localStorage.setItem('mango.novelty', String(Math.min(1, Math.max(0, v)))) } catch { /* нет хранилища — не беда */ }
+}
+
+export async function hubWave(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number): Promise<HubMedia[]> {
+  const nov = novelty == null ? waveNovelty() : novelty
+  const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov))
+  try { return (JSON.parse(await hubCall(q)).results ?? []) } catch { return [] }
+}
+
+/** Волна от произвольного трека: artist+title -> /wave?seedArtist&seedTitle. Холодный старт ~2 с, потом кэш. */
+export async function hubWaveSeed(artist: string, title: string, limit = 20, scope: 'all' | 'own' | 'new' = 'all', novelty?: number): Promise<HubMedia[]> {
+  const nov = novelty == null ? waveNovelty() : novelty
+  const q = '/wave?limit=' + limit + '&seedArtist=' + encodeURIComponent(artist || '') + '&seedTitle=' + encodeURIComponent(title || '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov))
   try { return (JSON.parse(await hubCall(q)).results ?? []) } catch { return [] }
 }
 

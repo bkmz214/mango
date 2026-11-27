@@ -2,7 +2,14 @@
 // всех строк на каждый запрос. Раньше `listWithVectors` на 50k поднимал 571 МБ RSS
 // и 518 мс на каждый `/wave` (замер Фазы A).
 
-const memo = new WeakMap(); // db -> { stamp, ids, dim, mat, invNorms, meta }
+// Анизотропия: у MuQ-векторов есть общее направление (норма среднего = 68% от типичной
+// нормы вектора). Из-за него косинус случайной пары ~0.46, а не 0, и вся выдача сжата
+// в узкий конус. Центрирование по среднему убирает это направление: медиана становится
+// ~0, разброс p10-p90 растёт с 0.51 до 0.74, и ранжирование начинает видеть разницу.
+// WAVE_CENTER=0 возвращает прежнее поведение без правки кода.
+const CENTER = process.env.WAVE_CENTER !== '0'
+
+const memo = new WeakMap(); // db -> { stamp, ids, dim, mat, invNorms, meta, mean, centered }
 
 /**
  * Матрица векторов для открытого каталога. Кэш привязан к объекту db и к «отпечатку»
@@ -33,19 +40,44 @@ export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
   const ids = new Int32Array(n);
   const meta = new Array(n);
 
+  // Первый проход: сырые векторы и средний вектор по каталогу.
+  const mean = CENTER ? new Float64Array(dim) : null;
   for (let i = 0; i < n; i += 1) {
     const r = rows[i];
     const buf = Buffer.from(r.vec);
     const src = new Float32Array(buf.buffer, buf.byteOffset, r.dim);
-    let norm = 0;
     const off = i * dim;
     for (let k = 0; k < dim; k += 1) {
       const v = k < src.length ? src[k] : 0;
       mat[off + k] = v;
-      norm += v * v;
+      if (mean) mean[k] += v;
     }
-    invNorms[i] = norm > 0 ? 1 / Math.sqrt(norm) : 0;
     ids[i] = r.id;
+  }
+  if (mean) for (let k = 0; k < dim; k += 1) mean[k] /= n;
+
+  // Второй проход: убираем общее направление и нормируем строки.
+  // Центрированные строки сразу единичные, поэтому invNorms = 1.
+  for (let i = 0; i < n; i += 1) {
+    const r = rows[i];
+    const off = i * dim;
+    let norm = 0;
+    if (mean) {
+      for (let k = 0; k < dim; k += 1) {
+        const v = mat[off + k] - mean[k];
+        mat[off + k] = v;
+        norm += v * v;
+      }
+    } else {
+      for (let k = 0; k < dim; k += 1) norm += mat[off + k] * mat[off + k];
+    }
+    if (norm > 0) {
+      const inv = 1 / Math.sqrt(norm);
+      if (mean) for (let k = 0; k < dim; k += 1) mat[off + k] *= inv;
+      invNorms[i] = mean ? 1 : inv;
+    } else {
+      invNorms[i] = 0;
+    }
     meta[i] = {
       id: r.id,
       artist: r.artist,
@@ -60,9 +92,39 @@ export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
     };
   }
 
-  const data = { stamp, ids, dim, mat, invNorms, meta, count: n, at: Date.now() };
+  const data = { stamp, ids, dim, mat, invNorms, meta, count: n, at: Date.now(), mean, centered: Boolean(mean) };
   memo.set(db, data);
   return data;
+}
+
+/**
+ * Перевести произвольный (сырой) вектор в то же пространство, что и строки матрицы.
+ * Если матрица центрирована — вычитаем среднее и нормируем. Иначе отдаём как есть:
+ * тогда cosineAt сам посчитает норму.
+ *
+ * Возвращает null, если вектор вырождается (совпал со средним) — вызывающий обязан
+ * откатиться на сырой вектор, иначе получит нулевое направление.
+ */
+export function centerVector(m, vec) {
+  if (!vec || !vec.length) return null
+  if (!m.centered) return vec
+  const dim = m.dim
+  const mean = m.mean
+  const out = new Float32Array(dim)
+  let norm = 0
+  let rawNorm = 0
+  for (let k = 0; k < dim; k += 1) {
+    const v = Number(vec[k]) || 0
+    const c = v - mean[k]
+    out[k] = c
+    norm += c * c
+    rawNorm += v * v
+  }
+  // Вектор, почти совпавший со средним, после центрирования теряет смысл.
+  if (!(norm > 1e-12) || norm < rawNorm * 1e-6) return null
+  const inv = 1 / Math.sqrt(norm)
+  for (let k = 0; k < dim; k += 1) out[k] *= inv
+  return out
 }
 
 /** Косинус между строкой матрицы i и произвольным вектором. */

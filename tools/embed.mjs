@@ -8,12 +8,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { cfg } from './config.mjs'
 
 const run = promisify(execFile)
-const FF = 'C:/ffmpeg/bin/ffmpeg.exe'
-const LIB = 'D:/Music/library'
-const OUT = 'C:/Users/bkmz214/Desktop/deep/musichub/data/features.json'
-const BACKUP = 'C:/Users/bkmz214/Desktop/deep/musichub/data/features.v1.json'
+const FF = cfg().paths.ffmpeg
+const LIB = cfg().paths.library
+const OUT = path.join(cfg().root, 'data', 'features.json')
+const BACKUP = path.join(cfg().root, 'data', 'features.v1.json')
 const SR = 22050
 const SECONDS = 45
 const ALGO = 'v2'   // версия вектора: меняется -> пересчёт всех треков
@@ -254,7 +255,7 @@ export function featuresRaw(x) {
 }
 
 const ND = 'http://127.0.0.1:4533/rest'
-const NDQ = 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+const NDQ = cfg().navidrome.query
 
 // Ключи должны совпадать с приложением: берём исполнителя и название из тегов Navidrome.
 async function libraryMeta() {

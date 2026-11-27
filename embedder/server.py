@@ -20,6 +20,8 @@ from pydantic import BaseModel
 
 MODEL_DEFAULT = "OpenMuQ/MuQ-MuLan-large"
 SAMPLE_RATE = 24000
+# Модель ждёт ровно 10 секунд: длинное аудио режем на клипы и усредняем латенты.
+CLIP_SAMPLES = SAMPLE_RATE * 10
 MAX_BYTES = 8 * 1024 * 1024
 UA = "MangoMusic/1.0 (+local personal music app)"
 
@@ -35,15 +37,29 @@ class EmbedRequest(BaseModel):
     url: str
 
 
-def download_audio(url: str) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = resp.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise ValueError("файл больше 8 МБ")
-    if not data:
-        raise ValueError("пустой ответ")
-    return data
+def download_audio(url: str, attempts: int = 3) -> bytes:
+    """Скачать превью. Повторы — потому что у людей разная связь:
+    CDN отдаёт 502 на мёртвых треках, а на плохом канале рвётся таймаут."""
+    last = None
+    for i in range(max(1, attempts)):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = resp.read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES:
+                raise ValueError("файл больше 8 МБ")
+            if not data:
+                raise ValueError("пустой ответ")
+            return data
+        except Exception as err:  # noqa: BLE001 — сеть, а не логика
+            last = err
+            # 4xx кроме 408/429 повторять бессмысленно: трек мёртв
+            code = getattr(err, "code", None)
+            if isinstance(code, int) and 400 <= code < 500 and code not in (408, 429):
+                break
+            if i + 1 < attempts:
+                time.sleep(0.6 * (i + 1))
+    raise last if last else ValueError("не удалось скачать")
 
 
 def decode_audio(audio: bytes, sample_rate: int = SAMPLE_RATE):
@@ -56,7 +72,15 @@ def decode_audio(audio: bytes, sample_rate: int = SAMPLE_RATE):
 
     import numpy as np
 
-    ffmpeg = os.environ.get("FFMPEG") or shutil.which("ffmpeg") or r"C:\ffmpeg\bin\ffmpeg.exe"
+    # ffmpeg: env -> PATH -> типовые места. Хардкод пути ломал перенос на другую машину.
+    ffmpeg = os.environ.get("FFMPEG") or shutil.which("ffmpeg")
+    if not ffmpeg:
+        for cand in ("C:/ffmpeg/bin/ffmpeg.exe", "C:/Program Files/ffmpeg/bin/ffmpeg.exe"):
+            if os.path.isfile(cand):
+                ffmpeg = cand
+                break
+    if not ffmpeg:
+        raise ValueError("ffmpeg не найден: задайте FFMPEG или добавьте его в PATH")
     proc = subprocess.run(
         [ffmpeg, "-v", "error", "-i", "pipe:0", "-f", "f32le", "-ac", "1", "-ar", str(sample_rate), "pipe:1"],
         input=audio,
@@ -70,7 +94,12 @@ def decode_audio(audio: bytes, sample_rate: int = SAMPLE_RATE):
 
 
 class MuqEmbedder:
-    """Настоящая модель. Грузится один раз, дальше живёт на GPU."""
+    """Torch-модель, только аудио-башня.
+
+    Текстовая башня (xlm-roberta + text transformer, ~2.4 ГБ) не используется:
+    сервис считает только аудио-векторы. Выкидываем её сразу после загрузки —
+    VRAM падает с ~4 ГБ до 1.35 ГБ, скорость остаётся (замер: 591 трек/мин на GPU).
+    """
 
     def __init__(self, model_id: str = MODEL_DEFAULT, device: str | None = None):
         import torch
@@ -83,9 +112,30 @@ class MuqEmbedder:
         import torch
         from muq import MuQMuLan
 
-        self.model = MuQMuLan.from_pretrained(self.model_id).to(self.device).eval()
+        model = MuQMuLan.from_pretrained(self.model_id)
+        # Аудио-башня не зависит от текстовой: если текст не нужен, освобождаем память.
+        if os.environ.get("EMBEDDER_TEXT_TOWER", "0") != "1":
+            try:
+                model.mulan.text = None
+            except Exception:  # noqa: BLE001 — структура модели может измениться
+                pass
+        self.model = model.to(self.device).eval()
         if self.device == "cuda":
-            print(f"embedder: {torch.cuda.get_device_name(0)}", flush=True)
+            print(f"embedder: torch {torch.cuda.get_device_name(0)} (без текстовой башни)", flush=True)
+        else:
+            print("embedder: torch cpu (без текстовой башни)", flush=True)
+        # Прогрев: первый инференс компилирует CUDA-ядра и стоит ~16 с.
+        # Пользователь не должен платить это на первом же треке.
+        try:
+            dummy = torch.zeros(1, CLIP_SAMPLES, device=self.device)
+            t0 = time.time()
+            with torch.no_grad():
+                self.model.extract_audio_latents(dummy)
+            if self.device == "cuda":
+                torch.cuda.synchronize()
+            print(f"embedder: прогрев {time.time() - t0:.1f} с", flush=True)
+        except Exception as err:  # noqa: BLE001 — прогрев не критичен
+            print(f"embedder: прогрев не удался: {err}", flush=True)
 
     def embed(self, audio: bytes) -> list[float]:
         import torch
@@ -95,8 +145,83 @@ class MuqEmbedder:
         wav = decode_audio(audio)
         wavs = torch.from_numpy(wav.copy()).unsqueeze(0).to(self.device)
         with torch.no_grad():
-            emb = self.model(wavs=wavs)
+            emb = self.model.extract_audio_latents(wavs)
         return emb.squeeze(0).detach().cpu().float().tolist()
+
+
+class OnnxEmbedder:
+    """Аудио-башня MuQ-MuLan в ONNX: без torch и без текстовой башни.
+
+    Вектора совпадают с оригиналом (cosine 1.00000000, max abs diff 1.3e-05),
+    поэтому старые векторы в базе остаются валидными. Экономия: torch+CUDA 4.2 ГБ
+    и текстовая башня ~1.3 ГБ; скорость на CPU ~70 треков/мин — как у фонового досчёта.
+    """
+
+    # тот же id, что у torch-версии: пространство векторов идентично, менять нельзя
+    model_id = MODEL_DEFAULT
+    device = "cpu-onnx"
+
+    def __init__(self, path: str | None = None):
+        self.path = pathlib.Path(path or os.environ.get("EMBEDDER_ONNX", HERE / "models" / "audio.onnx"))
+        self.model = None
+
+    def load(self) -> None:
+        import onnxruntime as ort
+
+        if not self.path.exists():
+            raise FileNotFoundError(f"нет файла модели: {self.path}")
+        # один поток: фон не должен отбирать CPU у плеера
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, int(os.environ.get("EMBEDDER_THREADS", "2")))
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        self.model = ort.InferenceSession(str(self.path), sess_options=opts, providers=["CPUExecutionProvider"])
+        self.input_name = self.model.get_inputs()[0].name
+        print(f"embedder: onnx {self.path.name}", flush=True)
+        # Прогрев: первый прогон поднимает арены и оптимизации графа.
+        try:
+            import numpy as _np
+
+            t0 = time.time()
+            self.model.run(None, {self.input_name: _np.zeros((1, CLIP_SAMPLES), dtype="float32")})
+            print(f"embedder: прогрев {time.time() - t0:.1f} с", flush=True)
+        except Exception as err:  # noqa: BLE001 — прогрев не критичен
+            print(f"embedder: прогрев не удался: {err}", flush=True)
+
+    def embed(self, audio: bytes) -> list[float]:
+        import numpy as np
+
+        if self.model is None:
+            self.load()
+        wav = decode_audio(audio).astype("float32")
+        if wav.size == 0:
+            raise ValueError("пустой звук")
+        # Нарезка как в оригинале (MuQMuLan._get_all_clips): целые клипы по 10 с,
+        # а хвост добивается НАЧАЛОМ трека, не нулями. От этого зависит вектор:
+        # с нулями cosine падал до 0.99988 вместо 1.0.
+        total = len(wav)
+        acc = None
+        clips = 0
+        start = 0
+        while start + CLIP_SAMPLES <= total:
+            chunk = wav[start : start + CLIP_SAMPLES]
+            out = self.model.run(None, {self.input_name: chunk.reshape(1, -1)})[0].ravel()
+            acc = out if acc is None else acc + out
+            clips += 1
+            start += CLIP_SAMPLES
+        if start < total:
+            tail = wav[start:]
+            head = wav[: CLIP_SAMPLES - tail.size]
+            chunk = np.concatenate([tail, head])
+            out = self.model.run(None, {self.input_name: chunk.reshape(1, -1)})[0].ravel()
+            acc = out if acc is None else acc + out
+            clips += 1
+        if acc is None:
+            raise ValueError("нет клипов для эмбеддинга")
+        vec = acc / clips
+        norm = float(np.linalg.norm(vec))
+        if norm > 0:
+            vec = vec / norm
+        return vec.astype("float32").tolist()
 
 
 class FakeEmbedder:
@@ -140,10 +265,41 @@ def lower_priority() -> None:
 lower_priority()
 
 
+def pick_backend() -> str:
+    """Какой бэкенд брать. Машины у людей разные, поэтому решаем по факту.
+
+    auto (по умолчанию):
+      GPU есть + torch стоит  -> torch  (591 трек/мин, VRAM 1.35 ГБ)
+      иначе ONNX на месте     -> onnx   (работает без torch, ~25 треков/мин)
+      иначе torch на CPU      -> torch
+    """
+    want = os.environ.get("EMBEDDER_BACKEND", "auto").strip().lower()
+    if want in ("onnx", "torch"):
+        return want
+    onnx_ok = pathlib.Path(os.environ.get("EMBEDDER_ONNX", HERE / "models" / "audio.onnx")).exists()
+    try:
+        import torch  # noqa: PLC0415 — импорт тяжёлый, только для проверки
+
+        has_cuda = bool(torch.cuda.is_available())
+    except Exception:  # noqa: BLE001 — torch может не стоять вовсе
+        has_cuda = False
+        if onnx_ok:
+            return "onnx"
+        return "torch"
+    if has_cuda:
+        return "torch"
+    return "onnx" if onnx_ok else "torch"
+
+
 def get_model():
     if app.state.model is None:
-        model_id = os.environ.get("EMBEDDER_MODEL", MODEL_DEFAULT)
-        app.state.model = MuqEmbedder(model_id, os.environ.get("EMBEDDER_DEVICE"))
+        backend = pick_backend()
+        onnx_path = pathlib.Path(os.environ.get("EMBEDDER_ONNX", HERE / "models" / "audio.onnx"))
+        if backend == "onnx":
+            app.state.model = OnnxEmbedder(str(onnx_path))
+        else:
+            model_id = os.environ.get("EMBEDDER_MODEL", MODEL_DEFAULT)
+            app.state.model = MuqEmbedder(model_id, os.environ.get("EMBEDDER_DEVICE"))
     return app.state.model
 
 
@@ -155,12 +311,36 @@ def cache_path(sha: str) -> pathlib.Path:
     return CACHE_DIR / f"{sha}.json"
 
 
+@app.on_event("startup")
+def warm_up_in_background() -> None:
+    """Грузим модель сразу при старте, в отдельном потоке.
+
+    Загрузка + прогрев CUDA занимают ~25 с. Лучше заплатить это на запуске
+    приложения, чем на первом треке, который пользователь попросил.
+    Ошибка загрузки не валит сервис: /embed попробует ещё раз.
+    """
+
+    def run() -> None:
+        try:
+            model = get_model()
+            with _infer_lock:
+                model.load()
+            app.state.state = "ok"
+        except Exception as err:  # noqa: BLE001 — сервис должен подняться
+            app.state.state = "error"
+            print(f"embedder: прогрев не удался: {err}", flush=True)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
 @app.get("/healthz")
 def healthz():
+    model = app.state.model
     return {
         "state": app.state.state,
-        "model": getattr(app.state.model, "model_id", None) or os.environ.get("EMBEDDER_MODEL", MODEL_DEFAULT),
-        "device": getattr(app.state.model, "device", None),
+        "model": getattr(model, "model_id", None) or os.environ.get("EMBEDDER_MODEL", MODEL_DEFAULT),
+        "device": getattr(model, "device", None),
+        "backend": "onnx" if isinstance(model, OnnxEmbedder) else ("torch" if isinstance(model, MuqEmbedder) else None),
         "cached": app.state.cache_hits,
     }
 

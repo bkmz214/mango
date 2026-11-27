@@ -7,12 +7,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { cfg } from './config.mjs'
 import { itunesSearch, deezerSearch } from './hub.mjs'
 
 const run = promisify(execFile)
-const FF = 'C:/ffmpeg/bin/ffmpeg.exe'
-const FFPROBE = 'C:/ffmpeg/bin/ffprobe.exe'
-const LIB = 'D:/Music/library'
+const FF = cfg().paths.ffmpeg
+const FFPROBE = cfg().paths.ffprobe
+const LIB = cfg().paths.library
 const DL_TIMEOUT_MS = 8000
 const MAX_COVER_BYTES = 2 * 1024 * 1024
 const REPORT = path.join(process.cwd(), '.tmp', 'cover-report.json')

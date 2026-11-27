@@ -11,7 +11,6 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $logs = "$root\.tmp"
 if (-not (Test-Path $logs)) { New-Item -ItemType Directory -Path $logs | Out-Null }
-Get-ChildItem $logs -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { Rotate-Log $_.FullName }
 
 $rt = "$env:LOCALAPPDATA\MangoMusic\runtime"
 if (-not (Test-Path $rt)) { New-Item -ItemType Directory -Path $rt | Out-Null }
@@ -28,6 +27,10 @@ function Rotate-Log([string]$Path) {
         if (Test-Path $src) { Move-Item -Force $src $dst }
     }
 }
+
+# Логи крутим после объявления функции: при ErrorActionPreference=Stop
+# вызов выше определения валил весь старт.
+Get-ChildItem $logs -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object { Rotate-Log $_.FullName }
 
 function Wait-Http([string]$Url, [int]$Seconds = 60) {
     for ($i = 0; $i -lt $Seconds; $i++) {

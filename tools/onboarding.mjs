@@ -380,7 +380,7 @@ function tagLabel(tag) {
 const BASE_TAGS = ['hip hop', 'russian rap', 'trap', 'house', 'techno', 'edm', 'drum and bass', 'dubstep', 'alt rock', 'indie rock', 'phonk', 'lo-fi beats', 'chillout', 'ambient', 'trance', 'trip hop']
 const BASE_INDEX = new Map(BASE_TAGS.map((t, i) => [t, i]))
 export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
-  const rows = listWithVectors(db);
+  const rows = db ? listWithVectors(db) : [];
   const groups = new Map();
   for (const r of rows) {
     const tag = String(r.tag || '').trim().toLowerCase();
@@ -402,6 +402,13 @@ export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
       samples: members.slice(0, 6).map((m) => ({ id: m.id, artist: m.artist, title: m.title })),
     });
   }
+  // Холодный старт: каталога нет вообще — показываем базовые жанры.
+  // Иначе онбординг пуст и новому пользователю нечего выбрать.
+  if (!tiles.length && !rows.length) {
+    return BASE_TAGS.slice(0, limit).map((tag) => ({
+      id: tagHash(tag), tag, label: tagLabel(tag), kind: 'style', count: 0, cover_url: null, samples: [],
+    }));
+  }
   const rank = (t) => (BASE_INDEX.has(t) ? BASE_INDEX.get(t) : BASE_TAGS.length + 100)
   return tiles.sort((a, b) => rank(a.tag) - rank(b.tag) || b.count - a.count || a.label.localeCompare(b.label)).slice(0, limit);
 }
@@ -410,6 +417,7 @@ export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
 export function styleProfile(db, tags, dim) {
   const wanted = new Set((tags || []).map((t) => String(t).trim().toLowerCase()).filter(Boolean));
   if (!wanted.size) return null;
+  if (!db) return null;
   const hits = listWithVectors(db).filter((r) => wanted.has(String(r.tag || '').trim().toLowerCase()));
   if (!hits.length) return null;
   return { vec: normalize(meanVector(hits.map((r) => r.vec), dim || hits[0].vec.length)), tracks: hits.length };
@@ -513,19 +521,42 @@ export function readChoice(path) {
  * clusterIds должны прийти из buildClusters с тем же k (по умолчанию 12).
  * @returns {{ vec: Float32Array|null, evidence: number, clusters: number, artists: number }}
  */
-export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistExtras = null } = {}) {
-  const { clusterIds, artists } = normalizeChoice(choice);
+/** Теги, выбранные пользователем: явные + из плиток стилей. */
+export function resolveChoiceTags(db, choice) {
+  const { clusterIds } = normalizeChoice(choice);
   const explicitTags = Array.isArray(choice && choice.tags) ? choice.tags : [];
   const tileByld = new Map(buildStyleTiles(db, { minCount: 1, limit: 999 }).map((t) => [t.id, t.tag]));
-  const tagsFromTiles = clusterIds.map((id) => tileByld.get(id)).filter(Boolean);
-  const tags = [...explicitTags, ...tagsFromTiles];
-  const kmClusterIds = clusterIds.filter((id) => !tileByld.has(id));
+  return [...explicitTags, ...clusterIds.map((id) => tileByld.get(id)).filter(Boolean)];
+}
+
+export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistExtras = null, styleExtras = null } = {}) {
+  const { clusterIds, artists } = normalizeChoice(choice);
+  const tags = resolveChoiceTags(db, choice);
+  // id, которые не являются плиткой стиля, — это кластеры k-means.
+  const tileIds = new Set(buildStyleTiles(db, { minCount: 1, limit: 999 }).map((t) => t.id));
+  const kmClusterIds = clusterIds.filter((id) => !tileIds.has(id));
   const empty = { vec: null, evidence: 0, clusters: 0, artists: 0, styles: 0 };
   if (!clusterIds.length && !artists.length && !tags.length) return empty;
 
-  const rows = listWithVectors(db);
-  if (!rows.length) return empty;
-  const dim = rows[0].vec.length;
+  const rows = db ? listWithVectors(db) : [];
+  // Холодный старт: каталога может не быть вообще, но векторы артистов, добытые
+  // из библиотеки или из сети (artistExtras), — есть. Раньше они выбрасывались
+  // вместе с каталогом, и онбординг нового пользователя давал пустой профиль.
+  let dim = rows.length ? rows[0].vec.length : 0;
+  if (!dim && artistExtras && artistExtras.size) {
+    for (const v of artistExtras.values()) {
+      const first = v && Array.isArray(v.vecs) ? v.vecs[0] : null;
+      if (first && first.length) { dim = first.length; break; }
+    }
+  }
+  // Жанры тоже могут прийти из сети, когда каталога нет.
+  if (!dim && styleExtras && styleExtras.size) {
+    for (const v of styleExtras.values()) {
+      const first = v && Array.isArray(v.vecs) ? v.vecs[0] : null;
+      if (first && first.length) { dim = first.length; break; }
+    }
+  }
+  if (!dim) return empty;
 
   // Кластеры: сначала снимок из выбора, k-means — только для id без снимка.
   const clusterVecs = [];
@@ -544,7 +575,7 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistEx
       clusterTrackCount += snap.tracks;
       clusterVecs.push(normalize(Float32Array.from(snap.vec)));
     }
-    if (missing.size) {
+    if (missing.size && rows.length) {
       for (const members of groupsFrom(rows, k, seed)) {
         const id = Math.min(...members.map((m) => m.id));
         if (!missing.has(id)) continue;
@@ -563,6 +594,16 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistEx
     if (st) {
       clusterVecs.push(st.vec);
       styleCount = st.tracks;
+    } else if (styleExtras && styleExtras.size) {
+      // Холодный старт: в каталоге этих жанров нет — берём векторы из сети.
+      for (const tag of tags) {
+        const hit = styleExtras.get(String(tag).trim().toLowerCase());
+        if (!hit || !Array.isArray(hit.vecs) || !hit.vecs.length) continue;
+        for (const v of hit.vecs) {
+          if (v && v.length === dim) clusterVecs.push(normalize(Float32Array.from(v)));
+        }
+        styleCount += hit.tracks || hit.vecs.length;
+      }
     }
   }
 

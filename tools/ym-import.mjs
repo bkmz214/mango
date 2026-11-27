@@ -3,6 +3,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { cfg } from './config.mjs'
 
 const CLIENT_ID = '23cabbbdc6cd418abb4b39c32c41195d'
 const CLIENT_SECRET = '53bc75238f0c4d08a118e51fe9203300'
@@ -10,8 +11,8 @@ const OAUTH = 'https://oauth.yandex.ru'
 const API = 'https://api.music.yandex.net'
 const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\//, ''))
 const TOKEN_FILE = path.join(HERE, '.ym-token.json')
-const LIBRARY = 'D:/Music/library'
-const STAGING = 'D:/Music/staging'
+const LIBRARY = cfg().paths.library
+const STAGING = cfg().paths.staging
 
 const UA = 'MangoMusic/0.1 (Windows)'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))

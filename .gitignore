@@ -43,6 +43,9 @@ mango-crash.log
 nohup.out
 
 # secrets
+# data/config.json содержит пароль Navidrome и пути машины — в git не едет.
+# Шаблон для нового пользователя: config.example.json в корне.
+data/config.json
 tools/.ym-token.json
 .env
 *.pem
@@ -55,3 +58,6 @@ pip-*
 .cache/
 embedder/.muq.tar.gz
 .hf/
+
+# ONNX-веса: 1.2 ГБ, качаются/экспортируются локально
+embedder/models/

@@ -1,0 +1,23 @@
+{
+  "_comment": "Скопируйте в data/config.json и заполните. Пустое поле = автопоиск при запуске (ffmpeg, ffprobe, python).",
+  "navidrome": {
+    "base": "http://127.0.0.1:4533/rest",
+    "user": "admin",
+    "password": "",
+    "client": "Mango",
+    "version": "1.16.1"
+  },
+  "paths": {
+    "library": "",
+    "staging": "",
+    "audioCache": "",
+    "ffmpeg": "",
+    "ffprobe": "",
+    "python": "",
+    "ymToken": ""
+  },
+  "catalog": {
+    "minTracks": 100,
+    "center": true
+  }
+}

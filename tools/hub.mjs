@@ -4,14 +4,18 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
+import { cfg } from './config.mjs'
 
 const run = promisify(execFile)
-const FF = 'C:/ffmpeg/bin/ffmpeg.exe'
-const FFMPEG_DIR = 'C:/ffmpeg/bin'
-const STAGING = 'D:/Music/staging'
-const LIBRARY = 'D:/Music/library/Import'
-const PY = 'python'
-const YM_TOKEN_FILE = 'C:/Users/bkmz214/Desktop/deep/musichub/tools/.ym-token.json'
+// Пути и бинари — из настроек: data/config.json, env или автопоиск (tools/config.mjs).
+const C = cfg()
+const FF = C.paths.ffmpeg
+const FFMPEG_DIR = FF ? path.dirname(FF) : ''
+const STAGING = C.paths.staging
+// Импорт кладём в подкаталог библиотеки: так его видно отдельно от основного фонда.
+const LIBRARY = path.join(C.paths.library, 'Import')
+const PY = C.paths.python || 'python'
+const YM_TOKEN_FILE = C.paths.ymToken
 const YM_API = 'https://api.music.yandex.net'
 
 // недавно сыгранное: повторный запуск волны/станции не должен начинать с того же трека
@@ -622,7 +626,7 @@ export async function ymPlaylistTracks(url) {
 
 
 export async function libraryHas(title, artist) {
-  const q = 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+  const q = cfg().navidrome.query
   const norm = (x) => String(x || '').toLowerCase().replace(/[^a-zа-я0-9]+/gi, ' ').trim()
   const toks = (x) => norm(x).split(' ').filter((w) => w.length > 1)
   try {
@@ -641,7 +645,7 @@ export async function libraryHas(title, artist) {
 
 
 export async function libraryTitles() {
-  const q = 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+  const q = cfg().navidrome.query
   const set = new Set()
   try {
     const j = await (await fetch('http://127.0.0.1:4533/rest/getRandomSongs?size=2000&' + q)).json()
@@ -655,7 +659,7 @@ export async function libraryTitles() {
 }
 
 export async function scanLibrary() {
-  const q = 'u=admin&p=REDACTED_PWD&v=1.16.1&c=Mango&f=json'
+  const q = cfg().navidrome.query
   try {
     await fetch('http://127.0.0.1:4533/rest/startScan?' + q)
     return true

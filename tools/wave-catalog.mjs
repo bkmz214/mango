@@ -1,8 +1,13 @@
 import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog.mjs';
-import { matrixFor, cosineAt, cosinePair } from './vector-cache.mjs'
+import { matrixFor, cosineAt, cosinePair, centerVector } from './vector-cache.mjs'
+// Вес события — общий с rank.mjs: иначе played_ratio считается по-разному в двух местах.
+import { eventWeight, READY_EVIDENCE } from './rank.mjs'
 
-const WEIGHTS = { finish: 1, like: 2, start: 0.15, skip: -0.5, dislike: -2 };
 const DAY = 86400000;
+
+// Порог готовности — общий с rank.mjs (одна единица измерения на проект).
+// Реэкспорт, чтобы не менять импорты в hub-server.mjs.
+export { READY_EVIDENCE };
 
 export function cosine(a, b) {
   if (!a || !b) return 0;
@@ -52,7 +57,7 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
   const artists = new Map();
   for (const ev of events || []) {
     const type = ev.type || ev.kind;
-    const weight = WEIGHTS[type];
+    const weight = eventWeight(ev);
     if (!weight) continue;
     const vec = ev.catalogId
       ? getVector(db, ev.catalogId)
@@ -77,7 +82,9 @@ function aggregateRows(rows, dim) {
     if (!acc) acc = new Float32Array(dim);
     const w = r.weight * r.decay;
     for (let i = 0; i < dim; i += 1) acc[i] += r.vec[i] * w;
-    evidence += r.weight * r.decay;
+    // Вектор — со знаком (дизлайк уводит в сторону), evidence — по модулю:
+    // это мера количества сигнала, а не его направления.
+    evidence += Math.abs(w);
   }
   return { vec: acc ? normalize(acc) : null, evidence };
 }
@@ -301,7 +308,7 @@ export function blendProfiles(prior, live, { half = 12 } = {}) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт' }) {
+export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, novelty = 0 }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -322,7 +329,7 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       const p = sorted[pi];
       if (out.length >= limit) break;
       const take = Math.min(quotas[pi], limit - out.length);
-      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty });
+      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, novelty });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -334,18 +341,37 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
     }
     return out;
   }
-  const profileVec = profile && profile.vec ? profile.vec : profile
+  const rawProfile = profile && profile.vec ? profile.vec : profile
   // Одна плоская матрица на каталог вместо чтения всех строк на каждый запрос:
   // раньше это давало 571 МБ RSS и 518 мс на 50k.
   const m = matrixFor(db)
   const n = m.count
   if (!n) return []
+  // Матрица и профиль должны жить в одном пространстве. Строки матрицы центрированы
+  // по среднему каталога, значит профиль центрируем здесь же, на границе.
+  // Вырожденный профиль (совпал со средним) откатывается на сырой.
+  const profileVec = rawProfile ? (centerVector(m, rawProfile) || rawProfile) : null
+
+  // Жанровый фильтр: жанр лежит в meta, но раньше в ранжировании не участвовал вообще.
+  // Принимаем строку или массив, сравниваем без регистра и лишних пробелов.
+  const wantGenres = (Array.isArray(genres) ? genres : genres ? String(genres).split(',') : [])
+    .map((g) => String(g).trim().toLowerCase())
+    .filter(Boolean)
+  const genreOk = wantGenres.length
+    ? (row) => {
+        const g = String((row && row.genre) || '').trim().toLowerCase()
+        if (!g) return false
+        return wantGenres.some((w) => g === w || g.includes(w) || w.includes(g))
+      }
+    : null
 
   if (!profile) {
     // Без профиля порядка нет: отдаём детерминированную выборку, а не «популярность»,
     // которой в каталоге на самом деле нет.
     return m.meta
-      .map((row, i) => ({ row, h: (row.id * 2654435761) % 4294967296, i }))
+      .map((row, i) => ({ row, i }))
+      .filter(({ row }) => !genreOk || genreOk(row))
+      .map(({ row, i }) => ({ row, h: (row.id * 2654435761) % 4294967296, i }))
       .sort((a, b) => a.h - b.h)
       .slice(0, limit)
       .map(({ row }) => ({ ...row, score: 0, reason: reasonWhenEmpty }))
@@ -355,21 +381,30 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
   const order = []
   for (let i = 0; i < n; i += 1) {
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
+    if (genreOk && !genreOk(m.meta[i])) { base[i] = Infinity; continue }
     base[i] = cosineAt(m, i, profileVec)
     order.push(i)
   }
   order.sort((a, b) => base[b] - base[a])
 
   // Предфильтр: MMR по всему каталогу — O(N · limit² · 512), на 50k это ~12 с (замер Фазы A).
-  const shortlist = Math.max(limit * 25, 500)
+  // Новизна расширяет пул: сэмплировать есть из чего только в широком хвосте.
+  const shortlist = Math.max(limit * 25, 500) * (1 + Math.min(1, novelty))
   const pool = order.length > shortlist ? order.slice(0, shortlist) : order
 
   const chosen = []
   const artistCount = new Map()
 
+  // Ползунок новизны: 0 — детерминированный топ по вкусу, 1 — сэмплинг по softmax
+  // с широкой температурой. Не «чистый рандом»: вкус остаётся, но перестаёт быть
+  // единственным голосом, и в выдачу попадает то, что cosine задвинул в хвост.
+  // Квадратичная кривая, а не линейная: на 0.3 (дефолт) ползунок должен слегка
+  // раздвигать вкус, а не перемешивать всё в кашу. Полная свобода — только к 1.
+  const nv = Math.max(0, Math.min(1, Number(novelty) || 0))
+  const T = nv > 0 ? Math.max(0.002, nv * nv * 0.05) : 0
+
   while (chosen.length < limit && pool.length > 0) {
-    let bestPos = -1
-    let bestScore = -Infinity
+    const cands = []
     for (let p = 0; p < pool.length; p += 1) {
       const i = pool[p]
       const cand = m.meta[i]
@@ -379,10 +414,22 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
         const sim = cosinePair(m, i, chosen[c].i)
         if (sim > maxSim) maxSim = sim
       }
-      const score = 0.75 * base[i] + 0.25 * (1 - maxSim)
-      if (score > bestScore) { bestScore = score; bestPos = p }
+      cands.push({ p, score: 0.75 * base[i] + 0.25 * (1 - maxSim) })
     }
-    if (bestPos === -1) break
+    if (!cands.length) break
+    let pick = cands[0]
+    if (T > 0) {
+      let maxScore = -Infinity
+      for (const c of cands) if (c.score > maxScore) maxScore = c.score
+      let sum = 0
+      for (const c of cands) { c.w = Math.exp((c.score - maxScore) / T); sum += c.w }
+      let rnd = Math.random() * sum
+      for (const c of cands) { rnd -= c.w; if (rnd <= 0) { pick = c; break } }
+    } else {
+      for (const c of cands) if (c.score > pick.score) pick = c
+    }
+    const bestScore = pick.score
+    const bestPos = pick.p
     const picked = pool.splice(bestPos, 1)[0]
     const row = m.meta[picked]
     artistCount.set(row.artist, (artistCount.get(row.artist) || 0) + 1)
