@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 20:50:14 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 20:50:24 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -55,3 +55,4 @@
 - 2026-11-27 19:09:29 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Техдолг buildProfile унифицирован: weightedEvidence в rank.mjs (взвешенная сумма с затуханием), один READY_EVIDENCE=3 (wave-catalog реэкспортирует), evidence копится только по событиям с вектором. Найден и исправлен скрытый дефект: evidence был знаковым, лайк и дизлайк гасились в 0 — теперь по модулю. tools/profile-consistency.test.mjs (9 тестов) доказывает совпадение evidence до 1e-6 на синтетике. Осталось: rankMix читает features.json (49 треков от 18.11), волна — каталог (4705); масштаб evidence расходится, это смена источника, а не формулы. Тесты 107/107, python 6/6.
 - 2026-11-27 20:25:18 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · docs/HANDOFF-2026-11-28.md: передача в новый чат — правила, ledger, таблица сделанного (пункты 1-5, 7.1, техдолг), числа, три оставшиеся задачи (приоритет: /mix на матрицу каталога вместо features.json 49 треков; мастер первого запуска; sidecar Node), грабли окружения (CRLF/LF, bash ломает шаблонные строки, yt_dlp только в C:/Python313, Deezer флапает).
 - 2026-11-27 20:50:14 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · tools/rank.mjs: rankMix принимает внешний profile и daySalt (суточный сдвиг); buildFeatureIndex терпит Float32Array; SIMILAR_HI 0.96 -> 0.45 (калибровка под центрированное 512-мерное пространство, старое значение недостижимо)
+- 2026-11-27 20:50:24 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · tools/hub-server.mjs: новый localMix (пул = локальные файлы с вектором, профиль = buildProfile по каталогу, добор rankCatalog при нехватке); /mix и /wave?scope=own переведены на него; data/library-vectors.json: +29 записей (покрытие локальных 15/49 -> 44/49), бэкап .bak-20261128
