@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 14:35:16 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 17:24:10 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -43,3 +43,4 @@
 - 2026-11-27 13:45:14 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · docs/HANDOFF-2026-11-27.md: передача состояния в новый чат — правила, ledger, что сделано (волна/жанры/настроения/модель), замеры, 9 нерешённых пунктов, архитектура ПК-сервер+телефон-клиент, грабли (HF CDN блок, pip, CRLF, TDZ), команды проверки.
 - 2026-11-27 14:35:15 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · hub-server.mjs: /grow починен — GROW был объявлен внутри тела обработчика (новая копия на каждый запрос), теперь globalThis.__grow
 - 2026-11-27 14:35:16 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · hub-server.mjs: /grow — разбор коллабораций artistQueries, deezerJson с 3 повторами, growTracksFor (top+search с проверкой артиста), досчёт вектора для уже существующих треков; /audio?noMark=1
+- 2026-11-27 17:24:10 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · onboarding.mjs: холодный старт — buildStyleTiles без каталога отдаёт 16 базовых жанров вместо пустого списка; buildOnboardingProfile больше не выбрасывает векторы артистов при пустом каталоге (dim выводится из artistExtras/styleExtras); resolveChoiceTags вынесен; styleExtras — жанровые векторы из сети
