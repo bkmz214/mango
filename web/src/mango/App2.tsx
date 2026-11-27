@@ -691,7 +691,7 @@ export default function App2() {
   }, [])
 
   // Популярное: список стран берём один раз, чарт — при открытии вкладки и смене страны.
-  // Хабу отдаём кэш на час, поэтому переключение туда-обратно не дёргает Apple.
+  // Хабу отдаём кэш на час, поэтому переключение туда-обратно не дёргает источник.
   useEffect(() => {
     hubChartCountries().then((list) => { if (list.length) setChartCountries(list) }).catch(() => {})
   }, [])
@@ -1090,7 +1090,7 @@ export default function App2() {
   )
   const plItems = useMemo(() => plSongs.map(songToItem), [plSongs])
   // Чарт в элементы плеера. songId нет: треки не из библиотеки, играем через yt-dlp
-  // (механизм тот же, что у волны). Обложка есть сразу — Apple её отдаёт.
+  // (механизм тот же, что у волны). Обложка есть сразу — фид её отдаёт.
   const chartItems = useMemo<Item[]>(
     () => (chart?.results ?? []).map((t) => ({
       key: t.id || 'chart:' + (t.artist || '') + '|' + (t.title || ''),
@@ -1379,7 +1379,7 @@ export default function App2() {
           {tab === 'charts' && (
             <>
               <div className="src-line">
-                Топы Apple Music по странам
+                Топ песен сегодня
                 {chart?.feedUpdated ? ' · обновлено ' + fmtUpdated(chart.feedUpdated) : ''}
               </div>
               {chartCountries.length > 0 && (
@@ -1394,7 +1394,7 @@ export default function App2() {
                 </div>
               )}
               <div className="rail-head">
-                <div className="rail-title">{chart?.countryName || 'Популярное'}</div>
+                <div className="rail-title">{chart?.countryName || 'Топ песен сегодня'}</div>
                 <div className="rail-more">{chartLoading ? '…' : chartItems.length}</div>
               </div>
               {chartLoading && <div className="empty">Собираю топ…</div>}
