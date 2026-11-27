@@ -22,7 +22,11 @@ MODEL_DEFAULT = "OpenMuQ/MuQ-MuLan-large"
 SAMPLE_RATE = 24000
 # Модель ждёт ровно 10 секунд: длинное аудио режем на клипы и усредняем латенты.
 CLIP_SAMPLES = SAMPLE_RATE * 10
-MAX_BYTES = 8 * 1024 * 1024
+# Потолок скачивания. 8 МБ не хватало: локальные файлы библиотеки доходят до 9 МБ,
+# и они выпадали из профиля вкуса (422 «файл больше 8 МБ»). Превью iTunes в разы меньше,
+# так что лимит нужен только против случайного гигабайтного файла, а не против трека.
+# 24 МБ — это ~10 минут в 320 kbps; задаётся через EMBEDDER_MAX_BYTES.
+MAX_BYTES = int(os.environ.get("EMBEDDER_MAX_BYTES", str(24 * 1024 * 1024)))
 UA = "MangoMusic/1.0 (+local personal music app)"
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -47,7 +51,7 @@ def download_audio(url: str, attempts: int = 3) -> bytes:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = resp.read(MAX_BYTES + 1)
             if len(data) > MAX_BYTES:
-                raise ValueError("файл больше 8 МБ")
+                raise ValueError(f"файл больше {MAX_BYTES // (1024 * 1024)} МБ")
             if not data:
                 raise ValueError("пустой ответ")
             return data

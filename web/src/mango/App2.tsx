@@ -22,7 +22,7 @@ type Item = {
   ymId?: string; songId?: string; preview?: string; source?: string; reason?: string
 }
 type Dl = { id: string; title: string; artist: string; pct: number; status: string }
-type MixTrack = { artist: string; title: string; songId?: string; score: number; reason: string }
+type MixTrack = { artist: string; title: string; songId?: string; cover?: string; score: number; reason: string }
 type MixState = { ready: boolean; evidence: number; results: MixTrack[] }
 type PickItem = { key?: string; title: string; artist: string; songId?: string; mediaId?: string; cover?: string; preview?: string }
 type CtxState = { x: number; y: number; item: PickItem; fromPlaylist?: boolean; index?: number }
@@ -73,6 +73,17 @@ function SourceBadge({ item, card }: { item: Item; card?: boolean }) {
 }
 
 const fmt = (s?: number) => (!s ? '-:--' : Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'))
+
+/**
+ * Обложка любого происхождения. В разных местах `cover` — то id Navidrome
+ * (`mf-…`), то готовый http-URL (каталог, чарты). Один помощник вместо двух веток
+ * в каждой карточке: http идёт через прокси хаба, id — в getCoverArt.
+ */
+function artUrl(cover?: string): string {
+  const s = String(cover || '')
+  if (!s) return ''
+  return /^https?:\/\//i.test(s) ? hubImg(s) : coverUrl(s)
+}
 
 /** Время обновления чарта: «сегодня 14:20» / «27.11 14:20». Пусто — строки нет. */
 function fmtUpdated(iso?: string): string {
@@ -1084,6 +1095,8 @@ export default function App2() {
       title: m.title || '',
       artist: m.artist || '',
       songId: m.songId,
+      // Без обложки карточка рисует монограмму — хаб её уже отдаёт, терялась здесь.
+      cover: m.cover || '',
       reason: m.reason,
     })),
     [mix],
@@ -1288,7 +1301,7 @@ export default function App2() {
                       ))
                     : mixItems.map((it, i) => (
                         <button key={it.key} className="card" data-tip={it.reason || 'из твоего вкуса'} aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')} onClick={() => playItem(mixItems, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview })}>
-                          <div className="card-art mix-art" style={it.cover ? { ...monoGrad(it.title), backgroundImage: 'url(' + coverUrl(it.cover) + ')', backgroundSize: 'cover', backgroundPosition: 'center' } : monoGrad(it.title)}>
+                          <div className="card-art mix-art" style={it.cover ? { ...monoGrad(it.title), backgroundImage: 'url(' + artUrl(it.cover) + ')', backgroundSize: 'cover', backgroundPosition: 'center' } : monoGrad(it.title)}>
                             <span className="mix-mono">{monoOf(it.title)}</span>
                             <SourceBadge card item={it} />
                             <span className="card-play" aria-hidden="true" />
@@ -1403,7 +1416,7 @@ export default function App2() {
               {!chartLoading && chartItems.map((it, i) => (
                 <div key={it.key} className="track" onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, cover: it.cover })}>
                   <div className="chart-rank">{i + 1}</div>
-                  <div className="cover" style={it.cover ? { backgroundImage: 'url(' + coverUrl(it.cover) + ')' } : undefined} onClick={() => playItem(chartItems, i)} />
+                  <div className="cover" style={it.cover ? { backgroundImage: 'url(' + artUrl(it.cover) + ')' } : undefined} onClick={() => playItem(chartItems, i)} />
                   <div className="track-main" onClick={() => playItem(chartItems, i)}>
                     <div className="track-title">{it.title}</div>
                     <div className="track-sub">{it.artist}{chart?.results[i]?.genre ? ' · ' + chart.results[i].genre : ''}</div>

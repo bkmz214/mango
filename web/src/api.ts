@@ -476,7 +476,7 @@ export function hubListen(e: ListenEvent): void {
   }
 }
 
-export type MixItem = { artist: string; title: string; songId?: string; file?: string; score: number; reason: string }
+export type MixItem = { artist: string; title: string; songId?: string; file?: string; cover?: string; id?: string; score: number; reason: string }
 export type MixResult = { ready: boolean; evidence: number; results: MixItem[] }
 
 /** GET /mix — микс дня по вкусовому профилю. Пусто/404 — тихая деградация. */

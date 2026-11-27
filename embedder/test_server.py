@@ -86,3 +86,11 @@ def test_pause_blocks_embed_and_batch():
     assert r.status_code == 503
     client.post("/resume")
     assert client.get("/state").json()["paused"] is False
+
+
+def test_max_bytes_covers_real_library_files():
+    """Лимит скачивания больше 8 МБ: локальные файлы доходили до 9 МБ и выпадали
+    из профиля вкуса с 422 «файл больше 8 МБ». Проверяем порог, а не конкретное число:
+    важно, что он выше самого большого трека библиотеки и всё ещё ограничен."""
+    assert server.MAX_BYTES > 9 * 1024 * 1024, "лимит снова режет обычные mp3"
+    assert server.MAX_BYTES <= 64 * 1024 * 1024, "лимит вырос до «качай что угодно»"
