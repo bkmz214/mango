@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 14:35:15 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 14:35:16 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -42,3 +42,4 @@
 - 2026-11-27 13:35:34 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · embedder/server.py: torch-бэкенд теперь без текстовой башни (mulan.text=None) — VRAM 4→1.35 ГБ, 591 трек/мин; pick_backend() auto (GPU→torch, иначе onnx, иначе torch CPU); прогрев на старте (torch 15.3с, onnx); download_audio с 3 повторами и отказом на 4xx; /healthz отдаёт backend. Замеры после прогрева: некэшированный трек 0.62с модель / 0.72с всего (ONNX было 6.5с). 2 битых превью Deezer (4845,4846) обнулены — seed для них 2.38с и 0.17с вместо 19с. Тесты 74/74 + 6/6.
 - 2026-11-27 13:45:14 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · docs/HANDOFF-2026-11-27.md: передача состояния в новый чат — правила, ledger, что сделано (волна/жанры/настроения/модель), замеры, 9 нерешённых пунктов, архитектура ПК-сервер+телефон-клиент, грабли (HF CDN блок, pip, CRLF, TDZ), команды проверки.
 - 2026-11-27 14:35:15 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · hub-server.mjs: /grow починен — GROW был объявлен внутри тела обработчика (новая копия на каждый запрос), теперь globalThis.__grow
+- 2026-11-27 14:35:16 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · hub-server.mjs: /grow — разбор коллабораций artistQueries, deezerJson с 3 повторами, growTracksFor (top+search с проверкой артиста), досчёт вектора для уже существующих треков; /audio?noMark=1
