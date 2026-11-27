@@ -1,5 +1,6 @@
 {
   "tasks": {
+    "live-wave": {"category": null, "created": "2026-11-27 11:14:33", "creator": "e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57", "creator_name": "bkmz214", "finished": null, "owner": null, "owner_name": null, "started": null, "status": "open", "tags": ["wave", "signals", "first-run"], "title": "Live wave: signals, catalog growth, first-run, packaging", "updated": "2026-11-27 11:14:33", "worklog": "worklog/202611/live-wave.md"}
   },
   "version": "20261022000000"
 }
