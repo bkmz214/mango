@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-27 11:32:46 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-27 11:32:47 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -35,3 +35,4 @@
      Backfill with: progress log --id live-wave --note "...". -->
 - 2026-11-27 11:14:33 · new · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · created
 - 2026-11-27 11:32:46 · claim · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · claimed → doing
+- 2026-11-27 11:32:47 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · hub-server.mjs: warmTrackVector — вектор по artist+title для не-библиотечных треков; /listen досчитывает их. Побочно: CATALOG_FILE/CATALOG_MIN/catalogDb перенесены выше createServer (TDZ при фоновом вызове). Бэкфилл: library-vectors 47->71, события с вектором 14->70 из 84, evidence -0.28->15.4, priorShare 100%->28%. Тесты 74/74.
