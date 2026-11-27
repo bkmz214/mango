@@ -15,6 +15,7 @@ import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
+import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
 const PORT = 4540
@@ -2609,6 +2610,36 @@ if (url.pathname === '/yt-url') {
   }
   if (url.pathname === '/grow') {
     return json(res, 200, { ...GROW })
+  }
+
+  if (url.pathname === '/charts/countries') {
+    return json(res, 200, { results: COUNTRIES })
+  }
+
+  if (url.pathname === '/charts') {
+    const country = normalizeCountry(url.searchParams.get('country'))
+    const limit = Math.max(1, Math.min(100, Number(url.searchParams.get('limit') || 50) || 50))
+    // Кэш свой, не общий searchCache: у чарта срок жизни час, а не десять минут,
+    // и ключ должен учитывать лимит — 20 и 50 дают разные фиды.
+    const chartCache = (globalThis.__chartCache ||= new Map())
+    const key = country + ':' + limit
+    const hit = chartCache.get(key)
+    if (hit && Date.now() - hit.at < 60 * 60 * 1000) {
+      return json(res, 200, { ...hit.data, cached: true })
+    }
+    markPlayback()
+    const { items, error, updated } = await fetchChart(country, { limit })
+    if (!items.length) {
+      // Сеть до Apple флапает: лучше отдать старый чарт, чем пустой экран.
+      if (hit) return json(res, 200, { ...hit.data, cached: true, stale: true })
+      return json(res, 502, { error: error || 'чарт недоступен', country, countryName: countryName(country) })
+    }
+    // updatedAt — когда Apple обновил свой фид, fetchedAt — когда мы сходили.
+    // Без первого фронт не может показать честное «обновлено …».
+    const data = { country, countryName: countryName(country), results: items, updatedAt: Date.now(), feedUpdated: updated || '' }
+    if (chartCache.size >= 100) chartCache.delete(chartCache.keys().next().value)
+    chartCache.set(key, { at: Date.now(), data })
+    return json(res, 200, data)
   }
 
   if (url.pathname === '/stations') {

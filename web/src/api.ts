@@ -775,3 +775,45 @@ export async function hubSetupConfig(): Promise<SetupConfig | null> {
 export async function hubSetupSave(patch: unknown): Promise<SetupSaveResult> {
   try { return JSON.parse(await hubCall('/config', JSON.stringify(patch))) } catch (e) { return { ok: false, error: String(e) } }
 }
+
+// --- популярное по странам ---
+export type ChartCountry = { code: string; name: string }
+
+export type ChartTrack = {
+  id: string
+  artist: string
+  title: string
+  album?: string
+  genre?: string
+  cover?: string
+  rank: number
+  source?: string
+  url?: string
+}
+
+export type ChartResult = {
+  country: string
+  countryName: string
+  results: ChartTrack[]
+  updatedAt?: number
+  feedUpdated?: string
+  cached?: boolean
+  stale?: boolean
+  error?: string
+}
+
+/** GET /charts/countries — список стран для фильтра. */
+export async function hubChartCountries(): Promise<ChartCountry[]> {
+  try { return JSON.parse(await hubCall('/charts/countries')).results ?? [] } catch { return [] }
+}
+
+/** GET /charts — популярное в стране. Пусто при недоступности сети. */
+export async function hubCharts(country: string, limit = 50): Promise<ChartResult> {
+  const empty: ChartResult = { country, countryName: '', results: [] }
+  try {
+    const j = JSON.parse(await hubCall('/charts?country=' + encodeURIComponent(country) + '&limit=' + limit))
+    return { ...empty, ...j, results: Array.isArray(j?.results) ? j.results : [] }
+  } catch {
+    return { ...empty, error: 'чарт недоступен' }
+  }
+}

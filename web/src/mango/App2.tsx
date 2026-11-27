@@ -1,21 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AudioLines, AudioWaveform, ChevronDown, ChevronLeft, ChevronRight, CloudRain, Disc2, Disc3, Download,
-  Film, Flame, Flower2, FolderInput, Guitar, Heart, Leaf, Library, ListMusic, Maximize2, Mic2, Moon,
+  Film, Flame, Flower2, FolderInput, Globe, Guitar, Heart, Leaf, Library, ListMusic, Maximize2, Mic2, Moon,
   Music, PartyPopper, Pause, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Settings, Shuffle,
   SkipBack, SkipForward, Snowflake, Sparkles, Sunrise, ThumbsDown, Volume2, Waves, X, Zap,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import type { Album, HubMedia, Playlist, Song } from './../api'
+import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from './../api'
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
+  hubChartCountries, hubCharts,
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
 import Setup from './Setup'
 
-type Tab = 'wave' | 'search' | 'library' | 'playlists' | 'import'
+type Tab = 'wave' | 'search' | 'library' | 'playlists' | 'charts' | 'import'
 type Item = {
   key: string; title: string; artist: string; cover?: string; duration?: number
   ymId?: string; songId?: string; preview?: string; source?: string; reason?: string
@@ -72,6 +73,17 @@ function SourceBadge({ item, card }: { item: Item; card?: boolean }) {
 }
 
 const fmt = (s?: number) => (!s ? '-:--' : Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'))
+
+/** Время обновления чарта: «сегодня 14:20» / «27.11 14:20». Пусто — строки нет. */
+function fmtUpdated(iso?: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (!Number.isFinite(d.getTime())) return ''
+  const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
+  const today = new Date()
+  const same = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate()
+  return same ? 'сегодня ' + hm : String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0') + ' ' + hm
+}
 /** «01 - Artist - Title.mp3» -> «01artisttitle»: сравнение имени файла с названием трека. */
 const normName = (s: string) => String(s || '').toLowerCase().replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[^a-zа-яё0-9]+/gi, '')
 
@@ -90,6 +102,7 @@ function songToItem(s: Song): Item {
 const NAV: { id: Tab; label: string; icon: LucideIcon }[] = [
   { id: 'wave', label: 'Моя волна', icon: AudioWaveform },
   { id: 'search', label: 'Поиск', icon: Search },
+  { id: 'charts', label: 'Популярное', icon: Globe },
   { id: 'library', label: 'Библиотека', icon: Library },
   { id: 'playlists', label: 'Плейлисты', icon: ListMusic },
   { id: 'import', label: 'Импорт', icon: FolderInput },
@@ -269,6 +282,11 @@ export default function App2() {
   // Мастер первого запуска. По умолчанию true: на настроенной машине его быть не должно,
   // и мигать оверлеем при каждом старте нельзя. Флаг опускает только непустой missing.
   const [setupDone, setSetupDone] = useState<boolean>(true)
+  // Популярное по странам: список стран и текущий чарт.
+  const [chartCountries, setChartCountries] = useState<ChartCountry[]>([])
+  const [chartCountry, setChartCountry] = useState<string>('us')
+  const [chart, setChart] = useState<ChartResult | null>(null)
+  const [chartLoading, setChartLoading] = useState(false)
   const [stars, setStars] = useState<Record<string, boolean>>({})
   const [likedList, setLikedList] = useState<Song[]>([])
   const [weekly, setWeekly] = useState<{ artist: string; title: string; score: number }[]>([])
@@ -672,6 +690,23 @@ export default function App2() {
     hubSetupConfig().then((c) => { if (c && Array.isArray(c.missing) && c.missing.length) setSetupDone(false) }).catch(() => {})
   }, [])
 
+  // Популярное: список стран берём один раз, чарт — при открытии вкладки и смене страны.
+  // Хабу отдаём кэш на час, поэтому переключение туда-обратно не дёргает Apple.
+  useEffect(() => {
+    hubChartCountries().then((list) => { if (list.length) setChartCountries(list) }).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (tab !== 'charts') return
+    let alive = true
+    setChartLoading(true)
+    hubCharts(chartCountry, 50)
+      .then((r) => { if (alive) setChart(r) })
+      .catch(() => { if (alive) setChart({ country: chartCountry, countryName: '', results: [], error: 'чарт недоступен' }) })
+      .finally(() => { if (alive) setChartLoading(false) })
+    return () => { alive = false }
+  }, [tab, chartCountry])
+
   useEffect(() => {
     if (tab !== 'wave' || !queue.length) return
     if (idx < queue.length - 4) return
@@ -1054,6 +1089,19 @@ export default function App2() {
     [mix],
   )
   const plItems = useMemo(() => plSongs.map(songToItem), [plSongs])
+  // Чарт в элементы плеера. songId нет: треки не из библиотеки, играем через yt-dlp
+  // (механизм тот же, что у волны). Обложка есть сразу — Apple её отдаёт.
+  const chartItems = useMemo<Item[]>(
+    () => (chart?.results ?? []).map((t) => ({
+      key: t.id || 'chart:' + (t.artist || '') + '|' + (t.title || ''),
+      title: t.title || '',
+      artist: t.artist || '',
+      cover: t.cover || '',
+      source: 'charts',
+      reason: t.rank ? '№' + t.rank + ' в ' + (chart?.countryName || 'топе') : undefined,
+    })),
+    [chart],
+  )
   const liked = !!current && !!likes[current.key]
   const disliked = !!current && !!dislikes[dislikeKeyOf(current.artist, current.title)]
 
@@ -1323,6 +1371,44 @@ export default function App2() {
                   </div>
                   <SourceBadge item={it} />
                   <div className="track-dur">{fmt(it.duration)}</div>
+                </div>
+              ))}
+            </>
+          )}
+
+          {tab === 'charts' && (
+            <>
+              <div className="src-line">
+                Топы Apple Music по странам
+                {chart?.feedUpdated ? ' · обновлено ' + fmtUpdated(chart.feedUpdated) : ''}
+              </div>
+              {chartCountries.length > 0 && (
+                <div className="chart-countries">
+                  {chartCountries.map((c) => (
+                    <button
+                      key={c.code}
+                      className={'chip' + (c.code === chartCountry ? ' on' : '')}
+                      onClick={() => setChartCountry(c.code)}
+                    >{c.name}</button>
+                  ))}
+                </div>
+              )}
+              <div className="rail-head">
+                <div className="rail-title">{chart?.countryName || 'Популярное'}</div>
+                <div className="rail-more">{chartLoading ? '…' : chartItems.length}</div>
+              </div>
+              {chartLoading && <div className="empty">Собираю топ…</div>}
+              {!chartLoading && chart?.error && <div className="empty">{chart.error}</div>}
+              {!chartLoading && !chart?.error && !chartItems.length && <div className="empty">Здесь пока пусто</div>}
+              {!chartLoading && chartItems.map((it, i) => (
+                <div key={it.key} className="track" onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, cover: it.cover })}>
+                  <div className="chart-rank">{i + 1}</div>
+                  <div className="cover" style={it.cover ? { backgroundImage: 'url(' + coverUrl(it.cover) + ')' } : undefined} onClick={() => playItem(chartItems, i)} />
+                  <div className="track-main" onClick={() => playItem(chartItems, i)}>
+                    <div className="track-title">{it.title}</div>
+                    <div className="track-sub">{it.artist}{chart?.results[i]?.genre ? ' · ' + chart.results[i].genre : ''}</div>
+                  </div>
+                  <button className="ghost-btn icon-btn" data-tip="В плейлист" aria-label="В плейлист" onClick={(e) => { e.stopPropagation(); openPick({ title: it.title, artist: it.artist, cover: it.cover }, e.clientX, e.clientY) }}><Plus size={16} strokeWidth={STROKE} /></button>
                 </div>
               ))}
             </>

@@ -477,6 +477,10 @@ button:focus:not(:focus-visible) { outline: none; }
 .chip:hover { background: rgba(255,255,255,.07); }
 .chip.on { background: color-mix(in srgb, var(--accent) 20%, transparent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); color: color-mix(in srgb, var(--accent) 45%, #fff); }
 
+/* Фильтр стран в «Популярном»: чипы переносятся по строкам, своих цветов не вводят. */
+.chart-countries { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+.chart-rank { width: 28px; text-align: right; color: var(--txt-3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+
 /* ===== загрузки ===== */
 .dl-panel {
   position: fixed; right: 24px; bottom: 108px; width: 360px;
