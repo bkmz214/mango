@@ -48,3 +48,4 @@ test('список ограничен 500 записями', () => {
   for (let i = 0; i < 520; i++) list = addAiMark(list, { artist: 'A', title: 'T' + i })
   assert.equal(list.length, 500)
 })
+

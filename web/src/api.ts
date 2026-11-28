@@ -398,6 +398,18 @@ export type HistoryItem = { artist: string; title: string; cover?: string; songI
  * на lossy-перекодировке врут, так что автоматику не обещаем: помечает пользователь.
  * Ключ — artist|title в нижнем регистре (см. tools/ai-marks.mjs).
  */
+/**
+ * Тумблер «скрывать ИИ-треки»: хаб фильтрует выдачу, когда клиент попросит.
+ * Флаг живёт в модуле, чтобы не тащить его через каждый вызов.
+ */
+let NO_AI = false
+export function setNoAi(v: boolean): void { NO_AI = v }
+
+/** Добавить noAi=1 к уже собранному query-строке. */
+function withNoAi(q: string): string {
+  return NO_AI ? q + (q.includes('?') ? '&' : '?') + 'noAi=1' : q
+}
+
 export function aiKeyOf(artist?: string, title?: string): string {
   const norm = (s?: string) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim()
   return norm(artist) + '|' + norm(title)
@@ -458,7 +470,7 @@ export type TasteInfo = { plays: number; artists: { name: string; count: number 
 
 /** Микс недели: локальные треки по вкусовому профилю. */
 export async function hubWeekly(limit = 18): Promise<WeeklyItem[]> {
-  try { return (JSON.parse(await hubCall('/weekly?limit=' + limit)).results ?? []) } catch { return [] }
+  try { return (JSON.parse(await hubCall(withNoAi('/weekly?limit=' + limit))).results ?? []) } catch { return [] }
 }
 
 /** Статистика вкуса по истории прослушиваний. */
@@ -513,7 +525,7 @@ export type MixResult = { ready: boolean; evidence: number; results: MixItem[] }
 /** GET /mix — микс дня по вкусовому профилю. Пусто/404 — тихая деградация. */
 export async function hubMix(limit = 20): Promise<MixResult> {
   try {
-    const j = JSON.parse(await hubCall('/mix?limit=' + limit))
+    const j = JSON.parse(await hubCall(withNoAi('/mix?limit=' + limit)))
     return {
       ready: !!j?.ready,
       evidence: Number(j?.evidence || 0),
@@ -544,7 +556,7 @@ export async function hubHealth(): Promise<boolean> {
 
 export async function hubSearch(q: string): Promise<HubMedia[]> {
   try {
-    const raw = await hubCall('/search?q=' + encodeURIComponent(q))
+    const raw = await hubCall(withNoAi('/search?q=' + encodeURIComponent(q)))
     const j = JSON.parse(raw)
     return j.results ?? []
   } catch {
@@ -564,7 +576,7 @@ export async function hubSuggest(q: string): Promise<HubMedia[]> {
 
 export async function hubSearchYT(q: string): Promise<HubMedia[]> {
   try {
-    const raw = await hubCall('/search-yt?q=' + encodeURIComponent(q))
+    const raw = await hubCall(withNoAi('/search-yt?q=' + encodeURIComponent(q)))
     return JSON.parse(raw).results ?? []
   } catch {
     return []
@@ -686,7 +698,7 @@ export function setWaveNovelty(v: number) {
 export async function hubWave(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number): Promise<HubMedia[]> {
   const nov = novelty == null ? waveNovelty() : novelty
   const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov))
-  try { return (JSON.parse(await hubCall(q)).results ?? []) } catch { return [] }
+  try { return (JSON.parse(await hubCall(withNoAi(q))).results ?? []) } catch { return [] }
 }
 
 /**
@@ -700,7 +712,7 @@ export async function hubWave(limit = 20, seed?: string | number, scope: 'all' |
 export async function hubWaveSeed(artist: string, title: string, limit = 20, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, scUrl?: string): Promise<HubMedia[]> {
   const nov = novelty == null ? waveNovelty() : novelty
   const q = '/wave?limit=' + limit + '&seedArtist=' + encodeURIComponent(artist || '') + '&seedTitle=' + encodeURIComponent(title || '') + (scUrl ? '&scUrl=' + encodeURIComponent(scUrl) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov))
-  try { return (JSON.parse(await hubCall(q)).results ?? []) } catch { return [] }
+  try { return (JSON.parse(await hubCall(withNoAi(q))).results ?? []) } catch { return [] }
 }
 
 export type LocalSimilar = { artist: string; title: string; file: string; score: number }
@@ -867,7 +879,7 @@ export async function hubChartCountries(): Promise<ChartCountry[]> {
 export async function hubCharts(country: string, limit = 50): Promise<ChartResult> {
   const empty: ChartResult = { country, countryName: '', results: [] }
   try {
-    const j = JSON.parse(await hubCall('/charts?country=' + encodeURIComponent(country) + '&limit=' + limit))
+    const j = JSON.parse(await hubCall(withNoAi('/charts?country=' + encodeURIComponent(country) + '&limit=' + limit)))
     return { ...empty, ...j, results: Array.isArray(j?.results) ? j.results : [] }
   } catch {
     return { ...empty, error: 'чарт недоступен' }

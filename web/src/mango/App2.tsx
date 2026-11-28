@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isAiTagged } from '../ai-tags'
-import { aiKeyOf, hubAiMarks, hubAiMarkAdd, hubAiMarkRemove } from '../api'
+import { aiKeyOf, hubAiMarks, hubAiMarkAdd, hubAiMarkRemove, setNoAi } from '../api'
+import { rebuildQueueForAi } from '../ai-queue'
 import {
   AudioLines, AudioWaveform, ChevronDown, ChevronLeft, ChevronRight, CloudRain, Disc2, Disc3, Download,
   Film, Flame, Flower2, FolderInput, FolderOpen, Globe, Guitar, Heart, Image as ImageIcon, Leaf, Library,
@@ -406,6 +407,8 @@ export default function App2() {
   // Скрывать треки, помеченные как сгенерированные ИИ (по тегам файла).
   // Ключи треков, помеченных вручную через хаб (/ai-marks).
   const [aiKeys, setAiKeys] = useState<Set<string>>(new Set())
+  // Флаг выставляем сразу при инициализации: иначе первые запросы уходят без него.
+  setNoAi((() => { try { return localStorage.getItem('hide-ai') === '1' } catch { return false } })())
   const [hideAi, setHideAi] = useState<boolean>(() => {
     try { return localStorage.getItem('hide-ai') === '1' } catch { return false }
   })
@@ -519,7 +522,15 @@ export default function App2() {
   const [sim, setSim] = useState<{ artist: string; title: string; score: number }[]>([])
 
   // история прослушиваний: подтягиваем при старте
-  useEffect(() => { hubHistory(14).then(setHist).catch(() => {}); hubSearches().then(setSHist).catch(() => {}); hubWeekly(18).then(setWeekly).catch(() => {}); hubTaste().then(setTaste).catch(() => {}); hubMix(20).then(setMix).catch(() => {}) }, [])
+  // hideAi в зависимостях: тумблер меняет то, что отдаёт хаб, поэтому данные
+  // перезапрашиваем, а не только фильтруем уже загруженное на клиенте.
+  useEffect(() => {
+    hubHistory(14).then(setHist).catch(() => {})
+    hubSearches().then(setSHist).catch(() => {})
+    hubWeekly(18).then(setWeekly).catch(() => {})
+    hubTaste().then(setTaste).catch(() => {})
+    hubMix(20).then(setMix).catch(() => {})
+  }, [hideAi])
 
   // прогреваем звук следующих треков, чтобы play не ждал yt-dlp
   useEffect(() => {
@@ -1016,6 +1027,7 @@ export default function App2() {
     })
     setPlaying(true)
   }
+
   function prev(fromUser = false) {
     if (!queue.length) return
     if (audio.current && audio.current.currentTime > 4) { audio.current.currentTime = 0; return }
@@ -1393,13 +1405,35 @@ export default function App2() {
   }, [])
 
   // Библиотека — единственный список с тегами файла, поэтому фильтр ИИ живёт здесь.
-  useEffect(() => { void hubAiMarks().then((keys) => setAiKeys(new Set(keys))) }, [])
+  useEffect(() => {
+    setNoAi(hideAi)
+    void hubAiMarks().then((keys) => setAiKeys(new Set(keys)))
+  }, [hideAi])
 
   /** Трек считается ИИ, если помечен вручную или по тегам файла. */
   const isAiItem = useCallback((it: { artist?: string; title?: string; ai?: boolean }) => {
     if (it.ai) return true
     return aiKeys.has(aiKeyOf(it.artist, it.title))
   }, [aiKeys])
+
+  /**
+   * Тумблер включили, пока играет помеченный ИИ-трек: уходим на следующий.
+   *
+   * Очередь индексируется по idx, поэтому вырезать элементы на ходу нельзя —
+   * иначе сдвинутся указатели и текущий трек поедет. Пропускаем по одному.
+   * Если в очереди вообще нет не-ИИ треков, не дёргаемся: иначе бесконечный цикл.
+   */
+  // Решение вынесено в rebuildQueueForAi (tools/ai-marks.mjs) и покрыто тестами:
+  // в headless-браузере audio.play() падает, playing остаётся false, и проверить
+  // скип «вживую» нельзя — а логику проверить нужно.
+  useEffect(() => {
+    if (!hideAi || !queue.length) return
+    const r = rebuildQueueForAi(queue, idx, isAiItem)
+    if (!r.skipped) return
+    setQueue(r.queue)
+    setIdx(r.idx)
+    setPlaying(true)
+  }, [hideAi, queue, idx, isAiItem])
 
   /** Пометка/снятие пометки ИИ: пишем в хаб, состояние берём из ответа. */
   async function toggleAiMark(it: { artist?: string; title?: string }) {
@@ -1537,15 +1571,18 @@ export default function App2() {
           <button
             className={'ai-toggle' + (hideAi ? ' on' : '')}
             aria-pressed={hideAi}
-            data-tip={hideAi ? 'ИИ-треки скрыты из библиотеки' : 'Показывать и ИИ-треки'}
+            data-tip={hideAi ? 'Помеченные ИИ-треки скрыты везде: библиотека, волна, микс, поиск, чарты' : 'Показывать помеченные ИИ-треки'}
             onClick={() => {
               const next = !hideAi
+              // Синхронно, до setState: загрузчики данных объявлены выше этого
+              // эффекта и на переключении успевают уйти без флага noAi.
+              setNoAi(next)
               setHideAi(next)
               try { localStorage.setItem('hide-ai', next ? '1' : '0') } catch { /* приватный режим */ }
             }}
           >
             <Sparkles size={15} strokeWidth={STROKE} />
-            <span>{hideAi ? 'ИИ скрыты' : 'ИИ видны'}</span>
+            <span>Скрывать ИИ</span>
             <span className="ai-switch" aria-hidden="true" />
           </button>
           <button className="btn btn-primary" data-tip="Собрать волну заново" onClick={() => startWave()} disabled={waveLoading}>

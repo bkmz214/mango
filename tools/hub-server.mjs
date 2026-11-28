@@ -12,7 +12,7 @@ import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile,
 import { openCatalog, countWithVectors, findByKey, getVector, normalizeKey, listWithVectors, upsertTrack, setVector } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru.mjs'
-import { addAiMark, removeAiMark, aiKeySet } from './ai-marks.mjs'
+import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, READY_EVIDENCE } from './wave-catalog.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
@@ -31,6 +31,15 @@ const C = cfg()
 const audioCacheDir = () => C.paths.audioCache
 const pyBin = () => C.paths.python || 'python'
 const FEATURES = path.join(C.root, 'data', 'features.json')
+// Пометки «сгенерировано ИИ» объявлены здесь, а не рядом с /dislikes: обработчики
+// вида /search стоят в этом же теле выше по файлу, и объявленный ниже const был для
+// них в TDZ — readAiMarks() молча возвращал пустой список, фильтр не работал.
+// Ручные пометки «сгенерировано ИИ»: в файлах нет ни тегов, ни C2PA (всё
+// перекодировано ffmpeg), поэтому признак ведёт пользователь. Логика и ключи —
+// tools/ai-marks.mjs, покрыты tools/ai-marks.test.mjs.
+const AI_MARKS_FILE = path.join(path.dirname(FEATURES), 'ai-marks.json')
+function readAiMarks() { try { return JSON.parse(fs.readFileSync(AI_MARKS_FILE, 'utf8')) } catch { return [] } }
+function writeAiMarks(list) { try { fs.writeFileSync(AI_MARKS_FILE, JSON.stringify(list)) } catch { /* ignore */ } }
 const jobs = new Map()
 const searchCache = new Map()
 function cacheGet(k) {
@@ -1131,11 +1140,16 @@ if (url.pathname === '/ym-import' && req.method === 'POST') {
   markPlayback()
     const q = (url.searchParams.get('q') || '').trim()
     if (!q) return json(res, 200, { results: [] })
-    const hit = cacheGet('cat:' + q)
+    // Кэш ключуется и флагом noAi: иначе отфильтрованная выдача одного режима
+    // отдавалась другому, и тумблер «скрывать ИИ» переставал работать после
+    // первого же закэшированного запроса.
+    const noAi = wantsNoAi(url)
+    const cacheKey = 'cat:' + q + (noAi ? '|noai' : '')
+    const hit = cacheGet(cacheKey)
     if (hit) return json(res, 200, { results: hit, cached: true })
     try {
-      const items = applyTrackCovers(await catalogSearch(q))
-      cacheSet('cat:' + q, items)
+      const items = filterAiMarked(applyTrackCovers(await catalogSearch(q)), noAi)
+      cacheSet(cacheKey, items)
       return json(res, 200, { results: items, total: items.length })
     } catch (e) {
       return json(res, 500, { error: e.message })
@@ -1295,13 +1309,7 @@ function ytDownload(artist, title, out, quality) {
   })
 }
 
-const DISLIKES_FILE = path.join(path.dirname(FEATURES), 'dislikes.json')
-// Ручные пометки «сгенерировано ИИ»: в файлах нет ни тегов, ни C2PA (всё
-// перекодировано ffmpeg), поэтому признак ведёт пользователь. Логика и ключи —
-// tools/ai-marks.mjs, покрыты tools/ai-marks.test.mjs.
-const AI_MARKS_FILE = path.join(path.dirname(FEATURES), 'ai-marks.json')
-function readAiMarks() { try { return JSON.parse(fs.readFileSync(AI_MARKS_FILE, 'utf8')) } catch { return [] } }
-function writeAiMarks(list) { try { fs.writeFileSync(AI_MARKS_FILE, JSON.stringify(list)) } catch { /* ignore */ } }
+const DISLIKES_FILE = path.join(path.dirname(FEATURES), 'dislikes.json')
 
 /**
  * Журнал событий + ручные дизлайки из data/dislikes.json.
@@ -1325,6 +1333,23 @@ function filterDisliked(list) {
   const bad = new Set(readDislikes().map(dislikeKey))
   return list.filter((t) => !bad.has(dislikeKey(t)))
 }
+
+/**
+ * Убрать треки, помеченные пользователем как сгенерированные ИИ.
+ *
+ * Вызывается только когда клиент прислал noAi=1: тумблер «скрывать ИИ» — это
+ * выбор пользователя, а не постоянная политика. Ключ тот же, что у пометок
+ * (tools/ai-marks.mjs), поэтому фильтр совпадает с бейджем на карточке.
+ */
+function filterAiMarked(list, noAi) {
+  if (!noAi || !Array.isArray(list)) return list
+  const bad = aiKeySet(readAiMarks())
+  if (!bad.size) return list
+  return list.filter((t) => !bad.has(aiKey(t)))
+}
+
+/** Флаг из запроса: клиент просит скрыть ИИ-треки. */
+function wantsNoAi(url) { return url.searchParams.get('noAi') === '1' }
 
 if (url.pathname === '/dislikes' && req.method === 'POST') {
   let raw = ''
@@ -1358,44 +1383,44 @@ if (url.pathname === '/dislikes' && req.method === 'DELETE') {
   return
 }
 
-if (url.pathname === '/dislikes') {
-  return json(res, 200, { results: readDislikes() })
-}
-
-// Пометки ИИ: GET — список и готовые ключи, POST — пометить, DELETE — снять.
-if (url.pathname === '/ai-marks' && req.method === 'POST') {
-  let raw = ''
-  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
-  req.on('end', () => {
-    try {
-      const b = JSON.parse(raw || '{}')
-      if (!b.title) return json(res, 400, { error: 'no title' })
-      const list = addAiMark(readAiMarks(), b)
-      writeAiMarks(list)
-      return json(res, 200, { ok: true, total: list.length })
-    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
-  })
-  return
-}
-
-if (url.pathname === '/ai-marks' && req.method === 'DELETE') {
-  let raw = ''
-  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
-  req.on('end', () => {
-    try {
-      const b = JSON.parse(raw || '{}')
-      if (!b.title) return json(res, 400, { error: 'no title' })
-      const list = removeAiMark(readAiMarks(), b)
-      writeAiMarks(list)
-      return json(res, 200, { ok: true, total: list.length })
-    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
-  })
-  return
-}
-
-if (url.pathname === '/ai-marks') {
-  const list = readAiMarks()
-  return json(res, 200, { results: list, keys: [...aiKeySet(list)], total: list.length })
+if (url.pathname === '/dislikes') {
+  return json(res, 200, { results: readDislikes() })
+}
+
+// Пометки ИИ: GET — список и готовые ключи, POST — пометить, DELETE — снять.
+if (url.pathname === '/ai-marks' && req.method === 'POST') {
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
+  req.on('end', () => {
+    try {
+      const b = JSON.parse(raw || '{}')
+      if (!b.title) return json(res, 400, { error: 'no title' })
+      const list = addAiMark(readAiMarks(), b)
+      writeAiMarks(list)
+      return json(res, 200, { ok: true, total: list.length })
+    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+  })
+  return
+}
+
+if (url.pathname === '/ai-marks' && req.method === 'DELETE') {
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
+  req.on('end', () => {
+    try {
+      const b = JSON.parse(raw || '{}')
+      if (!b.title) return json(res, 400, { error: 'no title' })
+      const list = removeAiMark(readAiMarks(), b)
+      writeAiMarks(list)
+      return json(res, 200, { ok: true, total: list.length })
+    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+  })
+  return
+}
+
+if (url.pathname === '/ai-marks') {
+  const list = readAiMarks()
+  return json(res, 200, { results: list, keys: [...aiKeySet(list)], total: list.length })
 }
 
 const SEARCH_HIST = path.join(path.dirname(FEATURES), 'searches.json')
@@ -2520,14 +2545,14 @@ if (url.pathname === '/wave') {
       perf.record('wave:' + scope, Date.now() - tWave)
       // Ручные дизлайки (data/dislikes.json) отсекаем здесь: rankCatalog про них не знает,
       // и раньше трек с кнопки «дизлайк» спокойно возвращался в волну.
-      const clean = filterDisliked(fromCatalog.results)
+      const clean = filterAiMarked(filterDisliked(fromCatalog.results), wantsNoAi(url))
       return json(res, 200, { ...fromCatalog, results: applyTrackCovers(clean) })
     }
     // scope=own — тот же пул, что у /mix: локальные файлы, профиль из каталога.
     const mix = await localMix(events, limit)
     let map = null
     try { map = await navidromeSongMap() } catch { map = null }
-    const results = filterDisliked(resolveSongIds(mix.results, map))
+    const results = filterAiMarked(filterDisliked(resolveSongIds(mix.results, map)), wantsNoAi(url))
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
     return json(res, 200, { results: applyTrackCovers(results), ready: mix.ready, evidence: mix.evidence, threshold: READY_EVIDENCE })
   } catch (e) {
@@ -2557,7 +2582,7 @@ if (url.pathname === '/mix') {
   }
   // localPool — сколько треков с диска реально участвовало в выборе.
   // Без него не видно, работает ли добор каталога и не сузился ли пул.
-  return json(res, 200, { ready: mix.ready, evidence: mix.evidence, localPool: mix.localPool || 0, results: applyTrackCovers(results) })
+  return json(res, 200, { ready: mix.ready, evidence: mix.evidence, localPool: mix.localPool || 0, results: applyTrackCovers(filterAiMarked(results, wantsNoAi(url))) })
 }
 
 if (url.pathname === '/weekly') {
@@ -2578,7 +2603,7 @@ if (url.pathname === '/weekly') {
   const fresh = rows.filter((r) => !played.has(norm(r.artist, r.title)))
   const scored = fresh.map((r) => ({ artist: r.artist, title: r.title, score: prof && r.v.length ? cos(prof, r.v) : 0.5 }))
   scored.sort((a, b) => b.score - a.score)
-  return json(res, 200, { results: scored.slice(0, limit).map((r) => ({ ...r, score: Math.round(r.score * 1000) / 1000 })), source: prof ? 'vectors' : 'random' })
+  return json(res, 200, { results: filterAiMarked(scored, wantsNoAi(url)).slice(0, limit).map((r) => ({ ...r, score: Math.round(r.score * 1000) / 1000 })), source: prof ? 'vectors' : 'random' })
 }
 
 if (url.pathname === '/delete-file') {
@@ -2958,7 +2983,9 @@ if (url.pathname === '/yt-url') {
     // Негативный кэш: если страна не отдалась, не ходим в сеть снова минуту.
     // Иначе каждый заход на вкладку = до 15 с ожидания из-за флапающего CDN.
     const chartFails = (globalThis.__chartFails ||= new Map())
-    const key = country + ':' + limit
+    // Флаг noAi входит в ключ кэша: иначе чарт, закэшированный с фильтром,
+    // отдавался бы и без него (и наоборот).
+    const key = country + ':' + limit + (wantsNoAi(url) ? '|noai' : '')
     const hit = chartCache.get(key)
     if (hit && Date.now() - hit.at < 60 * 60 * 1000) {
       return json(res, 200, { ...hit.data, cached: true })
@@ -2980,7 +3007,7 @@ if (url.pathname === '/yt-url') {
     chartFails.delete(key)
     // updatedAt — когда Apple обновил свой фид, fetchedAt — когда мы сходили.
     // Без первого фронт не может показать честное «обновлено …».
-    const data = { country, countryName: countryName(country), results: items, updatedAt: Date.now(), feedUpdated: updated || '' }
+    const data = { country, countryName: countryName(country), results: filterAiMarked(items, wantsNoAi(url)), updatedAt: Date.now(), feedUpdated: updated || '' }
     if (chartCache.size >= 100) chartCache.delete(chartCache.keys().next().value)
     chartCache.set(key, { at: Date.now(), data })
     return json(res, 200, data)
@@ -3110,12 +3137,18 @@ if (url.pathname === '/yt-url') {
   if (url.pathname === '/search-yt') {
     const q = url.searchParams.get('q') || ''
     if (!q.trim()) return json(res, 200, { results: [] })
-    const hit = cacheGet('yt:' + q)
+    // Тот же флаг, что у /search: фронт склеивает каталог и youtube в одну выдачу,
+    // поэтому фильтр должен работать в обоих источниках, иначе помеченный трек
+    // возвращается через youtube.
+    const noAi = wantsNoAi(url)
+    const cacheKey = 'yt:' + q + (noAi ? '|noai' : '')
+    const hit = cacheGet(cacheKey)
     if (hit) return json(res, 200, { results: hit })
     ytSearch(q, 8).catch(() => []).then(async (yt) => (yt.length >= 4 ? yt : yt.concat(await scSearch(q, 6).catch(() => []))))
       .then((items) => {
-        cacheSet('yt:' + q, items)
-        json(res, 200, { results: items })
+        const clean = filterAiMarked(items, noAi)
+        cacheSet(cacheKey, clean)
+        json(res, 200, { results: clean })
       })
       .catch((e) => json(res, 500, { error: e.message }))
     return
