@@ -182,6 +182,33 @@ button:focus:not(:focus-visible) { outline: none; }
 .hero-actions-2 { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
 .hero-actions-2 .wave-novelty { margin-left: 0; }
 
+/* Тумблер «ИИ-треки»: вид читается и без наведения, цель 44px по высоте. */
+.ai-toggle {
+  height: 44px; padding: 0 14px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 8px;
+  border: 1px solid var(--line-2); color: var(--txt-2);
+  font-size: 13.5px; font-weight: 600;
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+.ai-toggle:hover { color: var(--txt); border-color: rgba(255,255,255,.3); }
+.ai-toggle.on { color: #ffc9ac; border-color: rgba(255,122,61,.5); background: rgba(255,122,61,.1); }
+.ai-switch { width: 30px; height: 17px; border-radius: 999px; background: rgba(255,255,255,.16); position: relative; flex: none; transition: background var(--dur-1) var(--ease); }
+.ai-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--txt-2); transition: transform var(--dur-1) var(--ease), background var(--dur-1) var(--ease); }
+.ai-toggle.on .ai-switch { background: var(--accent); }
+.ai-toggle.on .ai-switch::after { transform: translateX(13px); background: #140a04; }
+/* Пометка ИИ: только значок, третьей строки текста нет (правило владельца). */
+.ai-mark {
+  display: inline-flex; align-items: center; margin-left: 7px; padding: 1px 5px;
+  border-radius: 4px; background: var(--accent); color: #140a04;
+  font-size: 9.5px; font-weight: 800; letter-spacing: .06em; vertical-align: 1px;
+}
+.cover[data-ai]::after {
+  content: 'ИИ'; position: absolute; right: 3px; bottom: 3px;
+  padding: 1px 4px; border-radius: 3px; background: var(--accent); color: #140a04;
+  font-size: 8px; font-weight: 800; letter-spacing: .04em;
+}
+.cover { position: relative; }
+
 .rail-head { display: flex; align-items: baseline; justify-content: space-between; margin: 28px 0 16px; }.rail-title { font-size: 24px; font-weight: 800; letter-spacing: -.025em; }
 .rail-more { font-size: 13px; color: var(--txt-3); font-weight: 600; }
 .rail-hint { font-size: 12.5px; color: var(--txt-3); margin: -6px 0 12px; }

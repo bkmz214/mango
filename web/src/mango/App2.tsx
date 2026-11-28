@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { isAiTagged } from '../ai-tags'
 import {
   AudioLines, AudioWaveform, ChevronDown, ChevronLeft, ChevronRight, CloudRain, Disc2, Disc3, Download,
   Film, Flame, Flower2, FolderInput, FolderOpen, Globe, Guitar, Heart, Image as ImageIcon, Leaf, Library,
@@ -28,6 +29,8 @@ type Item = {
   // «Почему этот трек»: конкретика из rank.buildWhy (совпадение, прослушивания,
   // дизлайки). Может отсутствовать — тогда показываем ярлык reason.
   why?: Why
+  // Трек помечен как сгенерированный ИИ (по тегам файла).
+  ai?: boolean
 }
 type Dl = { id: string; title: string; artist: string; pct: number; status: string }
 type MixTrack = { artist: string; title: string; songId?: string; cover?: string; score: number; reason: string; why?: Why }
@@ -133,7 +136,7 @@ function songToItem(s: Song): Item {
   if (String(s.id || '').startsWith('cat:')) {
     return { key: String(s.id), title: s.title || '', artist: s.artist || '', cover: s.cover || '', duration: s.duration, preview: s.preview, source: 'catalog' }
   }
-  return { key: 's:' + s.id, title: s.title || '', artist: s.artist || '', cover: s.coverArt ? coverUrl(s.coverArt) : '', duration: s.duration, songId: s.id }
+  return { key: 's:' + s.id, title: s.title || '', artist: s.artist || '', cover: s.coverArt ? coverUrl(s.coverArt) : '', duration: s.duration, songId: s.id, ai: isAiTagged(s) }
 }
 
 const NAV: { id: Tab; label: string; icon: LucideIcon }[] = [
@@ -399,6 +402,10 @@ export default function App2() {
   const [note, setNote] = useState('')
 
   const [query, setQuery] = useState('')
+  // Скрывать треки, помеченные как сгенерированные ИИ (по тегам файла).
+  const [hideAi, setHideAi] = useState<boolean>(() => {
+    try { return localStorage.getItem('hide-ai') === '1' } catch { return false }
+  })
   const [sugg, setSugg] = useState<HubMedia[]>([])
   const [suggOpen, setSuggOpen] = useState(true)
   const [sHist, setSHist] = useState<string[]>([])
@@ -1382,11 +1389,12 @@ export default function App2() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  // Библиотека — единственный список с тегами файла, поэтому фильтр ИИ живёт здесь.
   const libItems = useMemo(() => lib.map((s) => {
     const it = songToItem(s)
     const own = coverMap[coverKeyOf(it.artist, it.title)]
     return own ? { ...it, cover: own } : it
-  }), [lib, coverMap])
+  }).filter((it) => !(hideAi && it.ai)), [lib, coverMap, hideAi])
   const mixItems = useMemo<(Item & { reason?: string })[]>(
     () => (mix?.results ?? []).map((m) => ({
       key: 'mx:' + (m.songId || (m.artist || '') + '|' + (m.title || '')),
@@ -1505,6 +1513,20 @@ export default function App2() {
               </div>
             )}
           </div>
+          <button
+            className={'ai-toggle' + (hideAi ? ' on' : '')}
+            aria-pressed={hideAi}
+            data-tip={hideAi ? 'ИИ-треки скрыты из библиотеки' : 'Показывать и ИИ-треки'}
+            onClick={() => {
+              const next = !hideAi
+              setHideAi(next)
+              try { localStorage.setItem('hide-ai', next ? '1' : '0') } catch { /* приватный режим */ }
+              setNote(next ? 'ИИ-треки скрыты' : 'ИИ-треки показываются') }}
+          >
+            <Sparkles size={15} strokeWidth={STROKE} />
+            <span>{hideAi ? 'ИИ скрыты' : 'ИИ видны'}</span>
+            <span className="ai-switch" aria-hidden="true" />
+          </button>
           <button className="btn btn-primary" data-tip="Собрать волну заново" onClick={() => startWave()} disabled={waveLoading}>
             {waveLoading ? '…' : 'Новая волна'}
           </button>
@@ -1822,9 +1844,9 @@ export default function App2() {
               {libItems.map((it, i) => (
                 <div key={it.key} className="track" onClick={() => playItem(libItems, i)} onContextMenu={(e) => openCtx(e, { title: it.title, artist: it.artist, songId: it.songId })}>
                   <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
-                  <div className="cover" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
+                  <div className="cover" data-ai={it.ai ? '1' : undefined} style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
                   <div className="track-main">
-                    <div className="track-title">{it.title}</div>
+                    <div className="track-title">{it.title}{it.ai && <span className="ai-mark" data-tip="Сгенерировано ИИ — по тегам файла">ИИ</span>}</div>
                     <div className="track-sub">{it.artist}</div>
                   </div>
                   <SourceBadge item={it} />

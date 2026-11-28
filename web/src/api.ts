@@ -100,6 +100,10 @@ export type Song = {
   cover?: string
   preview?: string
   source?: string
+  // Теги файла: по ним фильтр отличает треки, сгенерированные ИИ (ai-tags.ts).
+  genres?: { name?: string }[]
+  comment?: string
+  moods?: string[]
 }
 
 export type Playlist = {
