@@ -78,7 +78,7 @@ button:focus:not(:focus-visible) { outline: none; }
   font-size: 20px;
 }
 .brand-name { font-size: 18px; font-weight: 800; letter-spacing: .06em; }
-.brand-sub { font-size: 10px; letter-spacing: .22em; color: var(--txt-3); text-transform: uppercase; }
+.brand-sub { font-size: 11px; letter-spacing: .22em; color: var(--txt-3); text-transform: uppercase; }
 
 .nav { display: flex; flex-direction: column; gap: 2px; }
 .nav-btn {
@@ -166,7 +166,7 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 .hero-art {
   position: relative; overflow: hidden;
-  width: 196px; height: 196px; border-radius: 16px; flex: none;
+  width: 168px; height: 168px; border-radius: 16px; flex: none;
   background: var(--card-hi);
   box-shadow: 0 24px 50px -24px rgba(0,0,0,.9);
 }
@@ -178,9 +178,40 @@ button:focus:not(:focus-visible) { outline: none; }
 .hero-sub { margin-top: 10px; font-size: 15px; color: var(--txt-2); }
 /* Два ряда: основное действие + выбор источника, ниже — тонкая настройка.
    Один общий flex-wrap на 1100px менял порядок («Большой экран» выше «новизны»). */
-.hero-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.hero-actions-2 { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
-.hero-actions-2 .wave-novelty { margin-left: 0; }
+/* Hero — одна работа: личность волны и «играть». Настройки вынесены
+   в .wave-bar ниже: два ряда кнопок разной высоты давали рваный ритм. */
+.hero-play { display: flex; align-items: center; gap: 14px; margin-top: 22px; flex-wrap: wrap; }
+
+/* Полоса настроек волны: один ряд, все цели 40 px по высоте. */
+.wave-bar {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 9px 12px; margin: -4px 0 26px;
+  border-radius: 14px; background: rgba(255,255,255,.028); border: 1px solid var(--line);
+}
+.wave-bar-sep { width: 1px; height: 22px; background: var(--line); flex: none; }
+.wave-bar-spacer { flex: 1; }
+.wave-seg {
+  height: 34px; padding: 0 14px; border-radius: 8px;
+  font-size: 13px; font-weight: 600; color: var(--txt-2);
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.wave-seg:hover { color: var(--txt); background: rgba(255,255,255,.06); }
+.wave-seg.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: #ffc9ac; }
+.wave-bar-btn {
+  height: 40px; padding: 0 16px; border-radius: 10px; flex: none;
+  display: inline-flex; align-items: center; gap: 8px;
+  border: 1px solid var(--line-2); color: var(--txt-2);
+  font-size: 13.5px; font-weight: 600;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.wave-bar-btn:hover { background: rgba(255,255,255,.06); color: var(--txt); }
+.wave-bar-btn[disabled] { opacity: .5; pointer-events: none; }
+.wave-bar-icon {
+  width: 40px; height: 40px; border-radius: 10px; flex: none;
+  display: grid; place-items: center; color: var(--txt-2);
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.wave-bar-icon:hover { background: rgba(255,255,255,.07); color: var(--txt); }
 
 /* Тумблер «ИИ-треки»: вид читается и без наведения, цель 44px по высоте. */
 .ai-toggle {
@@ -257,7 +288,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .rail::-webkit-scrollbar { height: 10px; }
 .rail::-webkit-scrollbar-thumb { background: rgba(255,255,255,.22); border-radius: 8px; border: 3px solid transparent; background-clip: content-box; }
 .rail::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.42); background-clip: content-box; }
-.settings-btn { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 12px; margin-bottom: 10px; border-radius: 10px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); color: var(--txt-2); font: inherit; font-size: 13px; cursor: pointer; }
+.settings-btn { min-height: 40px; width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 12px; margin-bottom: 10px; border-radius: 10px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); color: var(--txt-2); font: inherit; font-size: 13px; cursor: pointer; }
 .settings-btn:hover { color: var(--txt); background: rgba(255,255,255,.1); }
 .settings-panel { position: fixed; right: 24px; bottom: 108px; width: min(420px, calc(100vw - 48px)); z-index: 220; padding: 16px 18px; border-radius: 18px; background: var(--card); border: 1px solid rgba(255,255,255,.09); box-shadow: 0 24px 60px -20px #000; animation: fadeIn var(--dur-2) var(--ease); }
 .set-head { display: flex; align-items: center; justify-content: space-between; font-size: 15px; font-weight: 700; margin-bottom: 14px; }
@@ -317,7 +348,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .rail-toggle:hover { color: var(--mango); }
 .rail-chev { transition: transform var(--dur-2) var(--ease); }
 .rail-toggle.open .rail-chev { transform: rotate(90deg); }
-.rail-arrow { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09); color: var(--txt-2); cursor: pointer; transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
+.rail-arrow { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09); color: var(--txt-2); cursor: pointer; transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
 .rail-arrow:hover { background: rgba(255,255,255,.13); color: var(--txt); }
 /* disabled: глушим и убираем реакцию на курсор */
 .btn[disabled], .btn.is-disabled,
@@ -498,6 +529,9 @@ button:focus:not(:focus-visible) { outline: none; }
 .bar::after { content: ''; position: absolute; top: 50%; left: var(--p, 0%); width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; background: var(--accent); box-shadow: 0 1px 4px rgba(0,0,0,.5); opacity: 0; transition: opacity var(--dur-1) var(--ease); pointer-events: none; }
 .bar:hover::after, .bar:focus-visible::after { opacity: 1; }
 .bar[data-idle] { pointer-events: none; opacity: .5; }
+/* Пустой плеер: ♥ и дизлайк без трека гаснут, а не выглядят живыми. */
+.now .ghost-btn { width: 40px; height: 40px; }
+.now .ghost-btn[data-idle] { opacity: .32; cursor: default; }
 
 .right { display: flex; align-items: center; gap: 12px; justify-content: flex-end; }
 .vol { display: flex; align-items: center; gap: 8px; color: var(--txt-2); }
@@ -755,34 +789,41 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 
 
-/* Ползунок новизны: 0 — по вкусу, 1 — исследовать. Ручка нативная, стили минимальные. */
+/* Ползунок новизны: 0 — по вкусу, 1 — исследовать. */
 .wave-novelty {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  margin-left: 4px;
-  font-size: 12px;
-  color: var(--muted, #8b8b93);
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--txt-3);
 }
+/* 24 px по высоте — это зона попадания, сам трек рисует браузер тонким. */
 .wave-novelty input[type="range"] {
-  width: 96px;
-  height: 3px;
-  accent-color: var(--accent, #ff7a3d);
+  width: 120px;
+  height: 24px;
+  accent-color: var(--accent);
   cursor: pointer;
 }
 .wave-novelty output {
-  min-width: 30px;
+  min-width: 34px;
   font-variant-numeric: tabular-nums;
-  color: var(--fg, #e8e8ea);
+  color: var(--txt);
+  font-size: 12.5px;
+  font-weight: 600;
 }
+/* «?» рядом с новизной: слово из мира рекомендаций, человеку оно не говорит ничего. */
+.wave-help {
+  width: 18px; height: 18px; border-radius: 50%; flex: none;
+  display: grid; place-items: center;
+  font-size: 11px; font-weight: 700; line-height: 1;
+  color: var(--txt-3); background: rgba(255,255,255,.07);
+  border: 1px solid rgba(255,255,255,.12);
+  cursor: help; transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+.wave-help:hover, .wave-help:focus-visible { color: var(--txt); background: rgba(255,255,255,.14); }
 
-/* Переключатель источника волны: активный режим видно сразу. */
-.wave-scope { display: inline-flex; gap: 6px; margin-left: 4px; }
-.wave-scope .btn.on {
-  border-color: var(--accent, #ff7a3d);
-  color: var(--accent, #ff7a3d);
-  background: rgba(255, 122, 61, .14);
-}
+/* Переключатель источника волны: три кнопки в общей рамке, не три пилюли. */
+.wave-scope { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: rgba(0,0,0,.3); border: 1px solid var(--line); }
 
 /* Затравка волны: видно, от какого трека она идёт, и можно снять. */
 .seed-pill { display: inline-flex; align-items: center; gap: 8px; padding: 4px 6px 4px 4px; border: 1px solid var(--line, rgba(255,255,255,.14)); border-radius: 999px; background: rgba(255,255,255,.05); max-width: 340px; }

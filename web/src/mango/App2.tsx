@@ -7,7 +7,7 @@ import {
   Film, Flame, Flower2, FolderInput, FolderOpen, Globe, Guitar, Heart, Image as ImageIcon, Leaf, Library,
   ListMusic, ListPlus, Maximize2, Mic2, Moon, Music, PartyPopper, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1,
   Search, Settings, Shuffle, SkipBack, SkipForward, Snowflake, Sparkles, Sunrise, ThumbsDown, Trash2, Volume2,
-  Waves, X, Zap, GripVertical, MoreHorizontal, Pin,
+  Waves, X, Zap, GripVertical, MoreHorizontal, Pin, RefreshCw,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from './../api'
@@ -40,6 +40,12 @@ type MixState = { ready: boolean; evidence: number; results: MixTrack[] }
 type PickItem = { key?: string; title: string; artist: string; songId?: string; mediaId?: string; cover?: string; preview?: string; scUrl?: string; source?: string }
 type CtxState = {
   x: number; y: number; item: PickItem
+  // Меню от кнопки «⋯» привязано к её прямоугольнику, а не к точке клика:
+  // при активации с клавиатуры (Enter/Space) clientX/clientY приходят нулями,
+  // и меню улетало в левый нижний угол. anchor='button' => x это правый край
+  // кнопки, up — кромка, от которой разворачиваемся вверх.
+  anchor?: 'cursor' | 'button'
+  up?: number
   // У трека, альбома и плейлиста разные действия: один общий набор врал бы.
   // playlistPage — меню из шапки открытого плейлиста, там набор шире.
   kind: 'track' | 'album' | 'playlist' | 'playlistPage'
@@ -604,18 +610,20 @@ export default function App2() {
   useDismiss(!!plPick, () => setPlPick(null), pickRef, true)
   useDismiss(settingsOpen, () => setSettingsOpen(false), setRef, true)
   // Меню мерим по факту: константа «innerHeight - 200» не знала, что пунктов семь.
+  // anchor='button' выравнивает меню по правому краю кнопки «⋯» и разворачивает
+  // его вверх от кнопки, а не от точки клика.
   useLayoutEffect(() => {
     const el = ctxMenuRef.current
     if (!el || !ctxMenu) return
     const pad = 12
     const w = el.offsetWidth || 210
     const h = el.offsetHeight || 160
+    const x = ctxMenu.anchor === 'button' ? ctxMenu.x - w : ctxMenu.x
     let y = ctxMenu.y
-    if (y + h + pad > window.innerHeight) y = ctxMenu.y - h
-    if (y < pad) y = window.innerHeight - h - pad
-    const x = Math.min(ctxMenu.x, window.innerWidth - w - pad)
-    el.style.left = Math.max(pad, x) + 'px'
-    el.style.top = Math.max(pad, y) + 'px'
+    if (y + h + pad > window.innerHeight) y = (ctxMenu.up ?? ctxMenu.y) - h
+    if (y < pad) y = pad
+    el.style.left = Math.max(pad, Math.min(x, window.innerWidth - w - pad)) + 'px'
+    el.style.top = y + 'px'
   }, [ctxMenu])
   const [crossfade, setCrossfade] = useState<number>(() => { try { return Math.max(0, Math.min(8, Number(localStorage.getItem('mango.crossfade') || 0) || 0)) } catch { return 0 } })
   const [quality, setQuality] = useState<'high' | 'eco'>(() => (localStorage.getItem('mango.quality') === 'eco' ? 'eco' : 'high'))
@@ -1296,6 +1304,16 @@ export default function App2() {
     setNote('Вернём в рекомендации: «' + current.title + '»')
   }
 
+  /** Лайк не только текущему треку: на экранах ≤1200 кнопка ♥ в плеере скрыта,
+   *  и единственный вход в «Нравится» — меню трека. */
+  async function likeItem(it: Item) {
+    const on = !likes[it.key]
+    setLikes((m) => ({ ...m, [it.key]: on }))
+    if (on) listen(it, 'like', 0, it.duration)
+    if (it.ymId && on) await hubFeedback(it.ymId, 'like')
+    setNote(on ? 'Волна запомнит: «' + (it.title || '') + '»' : 'Лайк убран')
+  }
+
   // --- search ---
   async function runSearch() {
     const q = query.trim()
@@ -1440,9 +1458,13 @@ export default function App2() {
     setVerBusy(false)
   }
 
-  /** Весь плейлист сразу после текущего трека или в конец очереди. */
-  function enqueuePlaylist(mode: 'next' | 'end') {
-    const items = plItems.slice()
+  /** Весь плейлист сразу после текущего трека или в конец очереди.
+   *  Треки тянем по id: меню плейлиста открывается и с карточки в списке,
+   *  где plItems относится к другому (или вовсе не открытому) плейлисту. */
+  async function enqueuePlaylist(mode: 'next' | 'end', pl?: Playlist) {
+    const items = pl
+      ? (await playlistSongs(pl.id).catch(() => [] as Song[])).map(songToItem)
+      : plItems.slice()
     if (!items.length) { setNote('В плейлисте пока нет треков'); return }
     if (mode === 'end') {
       setQueue((q) => [...q, ...items])
@@ -1586,6 +1608,20 @@ export default function App2() {
     e.stopPropagation()
     setPlPick(null)
     setCtxMenu({ x: e.clientX, y: e.clientY, item, kind: 'track', ...extra })
+  }
+  /** Меню от кнопки «⋯»: позиция считается от её прямоугольника, а не от курсора. */
+  function openCtxAt(el: HTMLElement | null, item: PickItem, extra: Partial<CtxState> = {}) {
+    setPlPick(null)
+    const r = el ? el.getBoundingClientRect() : null
+    setCtxMenu({
+      x: r ? r.right : 0,
+      y: r ? r.bottom + 6 : 0,
+      up: r ? r.top - 6 : 0,
+      anchor: 'button',
+      item,
+      kind: 'track',
+      ...extra,
+    })
   }
   async function toggleStar(s: Song) {
     const v = !stars[s.id]
@@ -1901,9 +1937,6 @@ export default function App2() {
             <span>Скрывать ИИ</span>
             <span className="ai-switch" aria-hidden="true" />
           </button>
-          <button className="btn btn-primary" data-tip="Собрать волну заново" onClick={() => startWave()} disabled={waveLoading}>
-            {waveLoading ? '…' : 'Новая волна'}
-          </button>
         </div>
 
         <div className="content tab-in" ref={contentRef} key={tab}>
@@ -1958,6 +1991,9 @@ export default function App2() {
           {tab === 'wave' && (
             <>
               <h1 className="greet">{greetFor()}, <span>что послушаем?</span></h1>
+              {/* Hero делает одну работу: личность волны и «играть».
+                  Настройки (источник, новизна, пересборка) — отдельной полосой ниже:
+                  два ряда кнопок разной высоты давали рваный ритм. */}
               <section
                 className="hero"
                 onContextMenu={(e) => current && openCtx(e, { key: current.key, title: current.title, artist: current.artist, songId: current.songId, cover: current.cover, preview: current.preview })}
@@ -1967,7 +2003,10 @@ export default function App2() {
                   <div className="hero-kicker">{waveSeed ? 'волна по треку' : 'персональный поток'}</div>
                   <div className="hero-title">{current ? current.title : 'Моя волна'}</div>
                   <p className="hero-sub">{current ? shortArtists(current.artist) : 'Волна по твоему вкусу — из твоей библиотеки и истории'}</p>
-                  <div className="hero-actions" style={{ marginTop: 18 }}>
+                  <div className="hero-play">
+                    <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}>
+                      <PlayGlyph />
+                    </button>
                     {waveSeed && (
                       <span className="seed-pill" data-tip="Волна идёт от этого трека">
                         {waveSeed.cover && <img className="seed-pill-art" src={waveSeed.cover} alt="" />}
@@ -1975,57 +2014,69 @@ export default function App2() {
                         <button className="seed-pill-x" aria-label="Снять затравку" data-tip="Вернуть обычную волну" onClick={() => startWave()}>×</button>
                       </span>
                     )}
-                    <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}>
-                      <PlayGlyph />
-                    </button>
-                    <span className="wave-scope" role="group" aria-label="Источник волны">
-                      <button
-                        className={'btn' + (waveScope === 'all' ? ' on' : '')}
-                        aria-pressed={waveScope === 'all'}
-                        data-tip="Свои треки и новое из фонда"
-                        onClick={() => { setWaveScope('all'); startWave(undefined, 'all') }}
-                      >
-                        С новым
-                      </button>
-                      <button
-                        className={'btn' + (waveScope === 'own' ? ' on' : '')}
-                        aria-pressed={waveScope === 'own'}
-                        data-tip="Только библиотека и история"
-                        onClick={() => { setWaveScope('own'); startWave(undefined, 'own') }}
-                      >
-                        Только моё
-                      </button>
-                      <button
-                        className={'btn' + (waveScope === 'new' ? ' on' : '')}
-                        aria-pressed={waveScope === 'new'}
-                        data-tip="Только то, что ты ещё ни разу не слушал"
-                        onClick={() => { setWaveScope('new'); startWave(undefined, 'new') }}
-                      >
-                        Только новое
-                      </button>
-                    </span>
-                  </div>
-                  <div className="hero-actions-2">
-                    <button className="btn" onClick={() => startWave()}>Обновить</button>
-                    <label className="wave-novelty" data-tip="0 — строго по вкусу, 1 — исследовать">
-                      <span>новизна</span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.1}
-                        value={novelty}
-                        aria-label="Новизна волны"
-                        onChange={(e) => setNovelty(Number(e.target.value))}
-                        onPointerUp={() => startWave()}
-                        onKeyUp={() => startWave()}
-                      />
-                      <output>{Math.round(novelty * 100)}%</output>
-                    </label>
-                    <button className="btn" onClick={() => setBig(true)}>Большой экран</button>
                   </div>
                 </div>
               </section>
+
+              {/* Тонкая полоса настроек волны: один ряд, все контролы 40 px. */}
+              <div className="wave-bar">
+                <span className="wave-scope" role="group" aria-label="Источник волны">
+                  <button
+                    className={'wave-seg' + (waveScope === 'all' ? ' on' : '')}
+                    aria-pressed={waveScope === 'all'}
+                    data-tip="Свои треки и новое из фонда"
+                    onClick={() => { setWaveScope('all'); startWave(undefined, 'all') }}
+                  >
+                    С новым
+                  </button>
+                  <button
+                    className={'wave-seg' + (waveScope === 'own' ? ' on' : '')}
+                    aria-pressed={waveScope === 'own'}
+                    data-tip="Только библиотека и история"
+                    onClick={() => { setWaveScope('own'); startWave(undefined, 'own') }}
+                  >
+                    Только моё
+                  </button>
+                  <button
+                    className={'wave-seg' + (waveScope === 'new' ? ' on' : '')}
+                    aria-pressed={waveScope === 'new'}
+                    data-tip="Только то, что ты ещё ни разу не слушал"
+                    onClick={() => { setWaveScope('new'); startWave(undefined, 'new') }}
+                  >
+                    Только новое
+                  </button>
+                </span>
+                <span className="wave-bar-sep" />
+                <label className="wave-novelty">
+                  <span>новизна</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.1}
+                    value={novelty}
+                    aria-label="Новизна волны"
+                    onChange={(e) => setNovelty(Number(e.target.value))}
+                    onPointerUp={() => startWave()}
+                    onKeyUp={() => startWave()}
+                  />
+                  <output>{Math.round(novelty * 100)}%</output>
+                  {/* Пояснение простым языком: «новизна» — слово из мира рекомендаций,
+                      обычному человеку оно ничего не говорит. */}
+                  <span className="wave-help" tabIndex={0} role="button" aria-label="Что такое новизна"
+                    data-tip="Насколько волна уходит от привычного. 0% — почти всё знакомое, как ты обычно слушаешь. 100% — больше незнакомых треков, чтобы найти новое. Двигай и отпусти — волна пересоберётся.">?</span>
+                </label>
+                <span className="wave-bar-spacer" />
+                {/* Единственный вход в пересборку волны: кнопку из топбара убрали,
+                    она дублировала эту и работала с любой вкладки. */}
+                <button className="wave-bar-btn" disabled={waveLoading} onClick={() => startWave()}>
+                  <RefreshCw size={15} strokeWidth={STROKE} />
+                  <span>{waveLoading ? '…' : 'Обновить'}</span>
+                </button>
+                <button className="wave-bar-icon" data-tip="Большой экран" aria-label="Открыть большой экран" onClick={() => setBig(true)}>
+                  <Maximize2 size={18} strokeWidth={STROKE} />
+                </button>
+              </div>
 
               {(mix === null || mixItems.length > 0) && (
                 <Rail
@@ -2328,7 +2379,7 @@ export default function App2() {
                       </div>
                       <div className="pl-hero-actions">
                         <button className="btn btn-primary" disabled={!plItems.length} onClick={() => plItems.length && playItem(plItems, 0)}><Play size={15} strokeWidth={STROKE} /><span>Слушать</span></button>
-                        <button className="ghost-btn pl-dots" aria-label="Действия с плейлистом" data-tip="Ещё" onClick={(e) => openCtx(e, { title: plOpen.name, artist: plSongs.length + ' треков' }, { kind: 'playlistPage', pl: plOpen })}><MoreHorizontal size={18} strokeWidth={STROKE} /></button>
+                        <button className="ghost-btn pl-dots" aria-label="Действия с плейлистом" data-tip="Ещё" onClick={(e) => openCtxAt(e.currentTarget, { title: plOpen.name, artist: plSongs.length + ' треков' }, { kind: 'playlistPage', pl: plOpen })}><MoreHorizontal size={18} strokeWidth={STROKE} /></button>
                         <button className="btn" data-tip="Добавить файлы с компьютера в этот плейлист" onClick={() => { pendingPl.current = plOpen.id; fileRef.current?.click() }}><FolderInput size={15} strokeWidth={STROKE} /><span>Загрузить трек</span></button>
                         <button className="btn" onClick={() => { setPlOpen(null); setPlSongs([]); setPlQuery('') }}><ChevronLeft size={15} strokeWidth={STROKE} /><span>Все плейлисты</span></button>
                       </div>
@@ -2428,7 +2479,7 @@ export default function App2() {
                           <button className="pl-play" aria-label={'Слушать «' + p.name + '»'} data-tip="Слушать плейлист" onClick={() => { void playPlaylist(p) }}>
                             <Play size={18} strokeWidth={STROKE} />
                           </button>
-                          <button className="pl-more" aria-label={'Действия: ' + p.name} data-tip="Действия" onClick={(e) => openCtx(e, { title: p.name, artist: (p.songCount || 0) + ' треков' }, { kind: 'playlist', pl: p })}>
+                          <button className="pl-more" aria-label={'Действия: ' + p.name} data-tip="Действия" onClick={(e) => openCtxAt(e.currentTarget, { title: p.name, artist: (p.songCount || 0) + ' треков' }, { kind: 'playlist', pl: p })}>
                             <MoreHorizontal size={16} strokeWidth={STROKE} />
                           </button>
                         </div>
@@ -2475,14 +2526,15 @@ export default function App2() {
       <footer className="player">
         <div className="now">
           <button className="now-cover" aria-label={current ? 'Все версии: ' + current.title : 'Ничего не играет'} data-tip={current ? 'Все версии трека' : undefined} disabled={!current} style={current?.cover ? { backgroundImage: 'url(' + current.cover + ')' } : undefined} onClick={() => { if (current) void openSong(current.artist, current.title, current.cover, current.songId) }} />
+          {/* Пустой плеер: одна заглушка, а не три. Без трека подпись молчит. */}
           <div className="now-info">
             <div className="now-title">{current?.title || 'Ничего не играет'}</div>
-            <div className="now-sub">{current ? shortArtists(current.artist) : 'включи любой трек'}</div>
+            {current && <div className="now-sub">{shortArtists(current.artist)}</div>}
           </div>
-          <button className={'ghost-btn icon-btn heart' + (liked ? ' on' : '')} data-tip={liked ? 'Убрать лайк' : 'Нравится'} aria-label={liked ? 'Убрать лайк' : 'Нравится'} disabled={!current} aria-pressed={liked} onClick={toggleLike}>
+          <button className={'ghost-btn icon-btn heart' + (liked ? ' on' : '')} data-idle={current ? undefined : ''} data-tip={liked ? 'Убрать лайк' : 'Нравится'} aria-label={liked ? 'Убрать лайк' : 'Нравится'} disabled={!current} aria-pressed={liked} onClick={toggleLike}>
             <Heart size={18} strokeWidth={STROKE} />
           </button>
-          <button className={'ghost-btn icon-btn dislike' + (disliked ? ' on' : '')} data-tip={disliked ? 'Убрать дизлайк' : 'Не нравится'} aria-label={disliked ? 'Убрать дизлайк' : 'Не нравится'} disabled={!current} aria-pressed={disliked} onClick={dislike}>
+          <button className={'ghost-btn icon-btn dislike' + (disliked ? ' on' : '')} data-idle={current ? undefined : ''} data-tip={disliked ? 'Убрать дизлайк' : 'Не нравится'} aria-label={disliked ? 'Убрать дизлайк' : 'Не нравится'} disabled={!current} aria-pressed={disliked} onClick={dislike}>
             <ThumbsDown size={16} strokeWidth={STROKE} />
           </button>
         </div>
@@ -2500,7 +2552,7 @@ export default function App2() {
             </button>
           </div>
           <div className="progress">
-            <span className="time">{fmt(pos)}</span>
+            <span className="time">{current ? fmt(pos) : ''}</span>
             <div
               className="bar"
               data-idle={current ? undefined : ''}
@@ -2515,7 +2567,7 @@ export default function App2() {
               onClick={seek}
               onKeyDown={seekKey}
             ><i style={{ width: dur ? (pos / dur) * 100 + '%' : '0%' }} /></div>
-            <span className="time">{fmt(dur || current?.duration)}</span>
+            <span className="time">{current ? fmt(dur || current.duration) : ''}</span>
           </div>
         </div>
 
@@ -2534,7 +2586,7 @@ export default function App2() {
             <Volume2 size={16} strokeWidth={STROKE} />
             <input type="range" min={0} max={1} step={0.01} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
           </div>
-          <span className="time">{queue.length ? idx + 1 + '/' + queue.length : '—'}</span>
+          <span className="time">{queue.length ? idx + 1 + '/' + queue.length : ''}</span>
         </div>
 
         <audio
@@ -2698,10 +2750,20 @@ export default function App2() {
             tabIndex={-1}
             aria-label="Действия"
             onKeyDown={menuNav}
-            style={{ left: Math.min(ctxMenu.x, Math.max(16, window.innerWidth - 240)), top: Math.min(ctxMenu.y, Math.max(16, window.innerHeight - 200)) }}
+            style={{
+              left: Math.min(ctxMenu.anchor === 'button' ? ctxMenu.x - 240 : ctxMenu.x, Math.max(16, window.innerWidth - 240)),
+              top: Math.min(ctxMenu.y, Math.max(16, window.innerHeight - 200)),
+            }}
           >
-            {ctxMenu.kind === 'playlistPage' && ctxMenu.pl ? (
+            {(ctxMenu.kind === 'playlist' || ctxMenu.kind === 'playlistPage') && ctxMenu.pl ? (
               <>
+                {/* Одно меню на два входа: «⋯» на карточке в списке и «⋯» в шапке
+                    открытого плейлиста. «Открыть» имеет смысл только снаружи. */}
+                {ctxMenu.kind === 'playlist' && (
+                  <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) openPlaylist(c.pl) }}><FolderOpen size={15} strokeWidth={STROKE} /><span>Открыть</span></button>
+                )}
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) renamePlaylistAsk(c.pl) }}><Pencil size={15} strokeWidth={STROKE} /><span>Переименовать…</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) playlistCoverAsk(c.pl) }}><ImageIcon size={15} strokeWidth={STROKE} /><span>Своя обложка…</span></button>
                 <button className="ctx-row" role="menuitem" onClick={() => {
                   const c = ctxMenu
                   if (!c?.pl) return
@@ -2710,12 +2772,12 @@ export default function App2() {
                   togglePin(c.pl.id)
                   setNote(was ? 'Плейлист откреплён от сайдбара' : 'Плейлист закреплён в сайдбаре')
                 }}><Pin size={15} strokeWidth={STROKE} /><span>{pinned.includes(ctxMenu.pl.id) ? 'Открепить от сайдбара' : 'Закрепить в сайдбаре'}</span></button>
-                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) renamePlaylistAsk(c.pl) }}><Pencil size={15} strokeWidth={STROKE} /><span>Переименовать…</span></button>
+                <div className="ctx-sep" />
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) setCopyTo(c.pl) }}><ListPlus size={15} strokeWidth={STROKE} /><span>Добавить в другой плейлист…</span></button>
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) void waveByPlaylist(c.pl) }}><Waves size={15} strokeWidth={STROKE} /><span>Моя волна по плейлисту</span></button>
                 <div className="ctx-sep" />
-                <button className="ctx-row" role="menuitem" onClick={() => { setCtxMenu(null); enqueuePlaylist('next') }}><ListPlus size={15} strokeWidth={STROKE} /><span>Играть следующим</span></button>
-                <button className="ctx-row" role="menuitem" onClick={() => { setCtxMenu(null); enqueuePlaylist('end') }}><Plus size={15} strokeWidth={STROKE} /><span>В конец очереди</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const pl = c?.pl; setCtxMenu(null); if (pl) void enqueuePlaylist('next', pl) }}><ListPlus size={15} strokeWidth={STROKE} /><span>Играть следующим</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const pl = c?.pl; setCtxMenu(null); if (pl) void enqueuePlaylist('end', pl) }}><Plus size={15} strokeWidth={STROKE} /><span>Добавить в конец очереди</span></button>
                 <div className="ctx-sep" />
                 <button className="ctx-row danger" role="menuitem" onClick={() => {
                   const c = ctxMenu
@@ -2731,43 +2793,7 @@ export default function App2() {
                         await deletePlaylist(pl.id)
                         await deleteCatalogPlaylist(pl.id)
                         setPls(await playlists())
-                        setPlOpen(null); setPlSongs([]); setPlQuery('')
-                        setNote('Плейлист удалён')
-                      } catch (e) { setNote(String(e)) }
-                    },
-                  })
-                }}><Trash2 size={15} strokeWidth={STROKE} /><span>Удалить плейлист</span></button>
-              </>
-            ) : ctxMenu.kind === 'playlist' && ctxMenu.pl ? (
-              <>
-                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) openPlaylist(c.pl) }}><FolderOpen size={15} strokeWidth={STROKE} /><span>Открыть</span></button>
-                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) renamePlaylistAsk(c.pl) }}><Pencil size={15} strokeWidth={STROKE} /><span>Переименовать…</span></button>
-                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) playlistCoverAsk(c.pl) }}><ImageIcon size={15} strokeWidth={STROKE} /><span>Своя обложка…</span></button>
-                <button className="ctx-row" role="menuitem" onClick={() => {
-                  const c = ctxMenu
-                  if (!c?.pl) return
-                  const pl = c.pl
-                  const was = pinned.includes(pl.id)
-                  setCtxMenu(null)
-                  togglePin(pl.id)
-                  setNote(was ? 'Плейлист откреплён от сайдбара' : 'Плейлист закреплён в сайдбаре')
-                }}><Pin size={15} strokeWidth={STROKE} /><span>{ctxMenu.pl && pinned.includes(ctxMenu.pl.id) ? 'Открепить от сайдбара' : 'Закрепить в сайдбаре'}</span></button>
-                <div className="ctx-sep" />
-                <button className="ctx-row danger" role="menuitem" onClick={() => {
-                  const c = ctxMenu
-                  if (!c?.pl) return
-                  const pl = c.pl
-                  setCtxMenu(null)
-                  setAsk({
-                    text: 'Удалить плейлист «' + pl.name + '»?',
-                    hint: 'Треки останутся в библиотеке — удалится только список.',
-                    ok: 'Удалить',
-                    run: async () => {
-                      try {
-                        await deletePlaylist(pl.id)
-                        await deleteCatalogPlaylist(pl.id)
-                        setPls(await playlists())
-                        if (plOpen?.id === pl.id) { setPlOpen(null); setPlSongs([]) }
+                        if (plOpen?.id === pl.id) { setPlOpen(null); setPlSongs([]); setPlQuery('') }
                         setNote('Плейлист удалён')
                       } catch (e) { setNote(String(e)) }
                     },
@@ -2796,6 +2822,13 @@ export default function App2() {
               <>
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = { ...c.item, key: c.item.key || 'ctx:' + (c.item.title || '') + '|' + (c.item.artist || '') }; setCtxMenu(null); playItem([it], 0) }}><Play size={15} strokeWidth={STROKE} /><span>Играть</span></button>
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = c.item; setCtxMenu(null); playNext(it) }}><ListPlus size={15} strokeWidth={STROKE} /><span>Играть следующим</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => {
+                  const c = ctxMenu
+                  if (!c) return
+                  const it = { ...c.item, key: c.item.key || 'ctx:' + (c.item.title || '') + '|' + (c.item.artist || '') } as Item
+                  setCtxMenu(null)
+                  void likeItem(it)
+                }}><Heart size={15} strokeWidth={STROKE} /><span>{likes[ctxMenu.item.key || 'ctx:' + (ctxMenu.item.title || '') + '|' + (ctxMenu.item.artist || '')] ? 'Убрать лайк' : 'Нравится'}</span></button>
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (c) openPick({ ...c.item }, c.x, c.y) }}><Plus size={15} strokeWidth={STROKE} /><span>В плейлист…</span></button>
                 {ctxMenu.item.title && (
                   <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = c.item; setCtxMenu(null); void toggleAiMark({ artist: it.artist, title: it.title }) }}><Sparkles size={15} strokeWidth={STROKE} /><span>{aiKeys.has(aiKeyOf(ctxMenu.item.artist, ctxMenu.item.title)) ? 'Это не ИИ — снять пометку' : 'Пометить как ИИ'}</span></button>
@@ -2807,9 +2840,6 @@ export default function App2() {
                   setCtxMenu(null)
                   coverPickRef.current?.click()
                 }}><ImageIcon size={15} strokeWidth={STROKE} /><span>Своя обложка…</span></button>
-                {String(ctxMenu.item.key || '').startsWith('cat:') && (
-                  <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const id = String(c.item.key || '').slice(4); setCtxMenu(null); startWave(id) }}><Radio size={15} strokeWidth={STROKE} /><span>Радио от трека</span></button>
-                )}
                 {ctxMenu.item.title && (
                   <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c?.item.title) return; const artist = c.item.artist || ''; const title = c.item.title; const cover = c.item.cover; setCtxMenu(null); startWaveByTrack(artist, title, cover, c.item.scUrl) }}><Waves size={15} strokeWidth={STROKE} /><span>Моя волна по треку</span></button>
                 )}
