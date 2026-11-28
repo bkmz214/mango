@@ -1522,7 +1522,8 @@ export default function App2() {
         cover: 'http://127.0.0.1:4540/playlist-cover?id=' + encodeURIComponent(p.id),
       })
       setQueue(r.map(hubToItem)); setIdx(0); setPlaying(true); setTab('wave'); setSongOpen(null)
-      setNote('Волна по плейлисту «' + p.name + '»')
+      // Тост не нужен: источник волны уже виден в кикере и в затравке рядом с кнопкой.
+      setNote('')
     } catch { setNote('Не получилось собрать волну по плейлисту') } finally { setWaveLoading(false) }
   }
 
