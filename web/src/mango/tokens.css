@@ -257,12 +257,31 @@ button:focus:not(:focus-visible) { outline: none; }
 .pick-menu:focus, .ctx-menu:focus, .settings-panel:focus { outline: none; }
 .pick-menu, .ctx-menu { position: fixed; z-index: 210; min-width: 210px; max-height: 60vh; overflow-y: auto; padding: 6px; border-radius: 14px; background: var(--card); border: 1px solid rgba(255,255,255,.09); box-shadow: 0 24px 60px -20px #000; }
 .pick-head { padding: 8px 10px 6px; font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: rgba(255,255,255,.4); }
-.pick-row, .ctx-row { display: block; width: 100%; text-align: left; padding: 9px 10px; border-radius: 9px; font: inherit; font-size: 13.5px; color: var(--txt); background: none; border: 0; cursor: pointer; }
+.pick-row, .ctx-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 10px; border-radius: 9px; font: inherit; font-size: 13.5px; color: var(--txt); background: none; border: 0; cursor: pointer; }
+.ctx-row svg, .pick-row svg { flex: none; opacity: .72; }
+.ctx-row:hover svg { opacity: 1; }
 .pick-row:hover, .ctx-row:hover { background: rgba(255,255,255,.07); }
 .pick-empty { padding: 6px 10px 10px; font-size: 12.5px; color: var(--txt-3); }
 .pick-new { color: var(--mango); }
 .ctx-row.danger { color: #ff6b7f; }
 .ctx-sep { height: 1px; margin: 5px 6px; background: rgba(255,255,255,.08); }
+
+/* Своё подтверждение вместо window.confirm: системный диалог выбивается из темы. */
+.confirm-back { position: fixed; inset: 0; z-index: 229; background: rgba(4,4,6,.55); animation: fadeIn var(--dur-2) var(--ease); }
+.confirm-sheet {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  z-index: 230; width: min(400px, calc(100vw - 32px));
+  padding: 18px 20px 16px; border-radius: 18px;
+  background: var(--card); border: 1px solid rgba(255,255,255,.1);
+  box-shadow: 0 30px 80px -24px #000;
+  animation: fadeIn var(--dur-2) var(--ease);
+}
+.confirm-sheet:focus { outline: none; }
+.confirm-text { font-size: 15px; font-weight: 650; line-height: 1.35; }
+.confirm-hint { margin-top: 8px; font-size: 12.5px; color: var(--txt-2); line-height: 1.4; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.btn-danger { border-color: color-mix(in srgb, #ff6b7f 45%, transparent); color: #ff6b7f; }
+.btn-danger:hover { background: color-mix(in srgb, #ff6b7f 16%, transparent); color: #ff8b9a; }
 .rail-tools { display: flex; align-items: center; gap: 8px; }
 .rail-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 6px 0; margin: -6px 0; background: none; border: 0; color: var(--txt); font: inherit; cursor: pointer; }
 .rail-toggle:hover { color: var(--mango); }

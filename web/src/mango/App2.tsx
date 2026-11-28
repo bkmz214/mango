@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   AudioLines, AudioWaveform, ChevronDown, ChevronLeft, ChevronRight, CloudRain, Disc2, Disc3, Download,
-  Film, Flame, Flower2, FolderInput, Globe, Guitar, Heart, Leaf, Library, ListMusic, Maximize2, Mic2, Moon,
-  Music, PartyPopper, Pause, Piano, Play, Plus, Radio, Repeat, Repeat1, Search, Settings, Shuffle,
-  SkipBack, SkipForward, Snowflake, Sparkles, Sunrise, ThumbsDown, Volume2, Waves, X, Zap,
+  Film, Flame, Flower2, FolderInput, FolderOpen, Globe, Guitar, Heart, Image as ImageIcon, Leaf, Library,
+  ListMusic, ListPlus, Maximize2, Mic2, Moon, Music, PartyPopper, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1,
+  Search, Settings, Shuffle, SkipBack, SkipForward, Snowflake, Sparkles, Sunrise, ThumbsDown, Trash2, Volume2,
+  Waves, X, Zap,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from './../api'
@@ -418,6 +419,11 @@ export default function App2() {
   const [taste, setTaste] = useState<{ plays: number; artists: { name: string; count: number }[] } | null>(null)
   const [likedOpen, setLikedOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // Своё подтверждение вместо window.confirm: системный диалог выбивается из темы
+  // и блокирует поток, пока его не закроют.
+  const [ask, setAsk] = useState<{ text: string; hint?: string; ok: string; run: () => void | Promise<void> } | null>(null)
+  const askRef = useRef<HTMLDivElement>(null)
+  useDismiss(!!ask, () => setAsk(null), askRef, true)
   const tip = useTipLayer()
   const ctxMenuRef = useRef<HTMLDivElement>(null)
   const pickRef = useRef<HTMLDivElement>(null)
@@ -2103,7 +2109,7 @@ export default function App2() {
           >
             {ctxMenu.kind === 'playlist' && ctxMenu.pl ? (
               <>
-                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) openPlaylist(c.pl) }}>Открыть</button>
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) openPlaylist(c.pl) }}><FolderOpen size={15} strokeWidth={STROKE} /><span>Открыть</span></button>
                 <button className="ctx-row" role="menuitem" onClick={async () => {
                   const c = ctxMenu
                   if (!c?.pl) return
@@ -2111,7 +2117,7 @@ export default function App2() {
                   setCtxMenu(null)
                   if (!name || !name.trim() || name.trim() === c.pl.name) return
                   try { await renamePlaylist(c.pl.id, name.trim()); setPls(await playlists()); setNote('Плейлист переименован') } catch (e) { setNote(String(e)) }
-                }}>Переименовать…</button>
+                }}><Pencil size={15} strokeWidth={STROKE} /><span>Переименовать…</span></button>
                 <button className="ctx-row" role="menuitem" onClick={async () => {
                   const c = ctxMenu
                   if (!c?.pl) return
@@ -2119,21 +2125,28 @@ export default function App2() {
                   setCtxMenu(null)
                   if (url === null) return
                   try { await setPlaylistCover(c.pl.id, url.trim()); setCoverVer((v) => v + 1); setNote(url.trim() ? 'Обложка обновлена' : 'Вернул автоматическую обложку') } catch (e) { setNote(String(e)) }
-                }}>Своя обложка…</button>
+                }}><ImageIcon size={15} strokeWidth={STROKE} /><span>Своя обложка…</span></button>
                 <div className="ctx-sep" />
-                <button className="ctx-row danger" role="menuitem" onClick={async () => {
+                <button className="ctx-row danger" role="menuitem" onClick={() => {
                   const c = ctxMenu
                   if (!c?.pl) return
+                  const pl = c.pl
                   setCtxMenu(null)
-                  if (!window.confirm('Удалить плейлист «' + c.pl.name + '»?')) return
-                  try {
-                    await deletePlaylist(c.pl.id)
-                    await deleteCatalogPlaylist(c.pl.id)
-                    setPls(await playlists())
-                    if (plOpen?.id === c.pl.id) { setPlOpen(null); setPlSongs([]) }
-                    setNote('Плейлист удалён')
-                  } catch (e) { setNote(String(e)) }
-                }}>Удалить плейлист</button>
+                  setAsk({
+                    text: 'Удалить плейлист «' + pl.name + '»?',
+                    hint: 'Треки останутся в библиотеке — удалится только список.',
+                    ok: 'Удалить',
+                    run: async () => {
+                      try {
+                        await deletePlaylist(pl.id)
+                        await deleteCatalogPlaylist(pl.id)
+                        setPls(await playlists())
+                        if (plOpen?.id === pl.id) { setPlOpen(null); setPlSongs([]) }
+                        setNote('Плейлист удалён')
+                      } catch (e) { setNote(String(e)) }
+                    },
+                  })
+                }}><Trash2 size={15} strokeWidth={STROKE} /><span>Удалить плейлист</span></button>
               </>
             ) : ctxMenu.kind === 'album' && ctxMenu.albumId ? (
               <>
@@ -2143,7 +2156,7 @@ export default function App2() {
                   if (!id) return
                   const t = await albumTracks(id)
                   if (t.length) playItem(t.map(songToItem), 0)
-                }}>Слушать альбом</button>
+                }}><Play size={15} strokeWidth={STROKE} /><span>Слушать альбом</span></button>
                 <button className="ctx-row" role="menuitem" onClick={async () => {
                   const id = ctxMenu?.albumId
                   setCtxMenu(null)
@@ -2151,25 +2164,25 @@ export default function App2() {
                   const arr = (await albumTracks(id)).map(songToItem)
                   for (let k = arr.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); const t = arr[k]; arr[k] = arr[j]; arr[j] = t }
                   if (arr.length) playItem(arr, 0)
-                }}>Перемешать альбом</button>
+                }}><Shuffle size={15} strokeWidth={STROKE} /><span>Перемешать альбом</span></button>
               </>
             ) : (
               <>
-                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = { ...c.item, key: c.item.key || 'ctx:' + (c.item.title || '') + '|' + (c.item.artist || '') }; setCtxMenu(null); playItem([it], 0) }}>Играть</button>
-                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = c.item; setCtxMenu(null); playNext(it) }}>Играть следующим</button>
-                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (c) openPick({ ...c.item }, c.x, c.y) }}>В плейлист…</button>
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = { ...c.item, key: c.item.key || 'ctx:' + (c.item.title || '') + '|' + (c.item.artist || '') }; setCtxMenu(null); playItem([it], 0) }}><Play size={15} strokeWidth={STROKE} /><span>Играть</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = c.item; setCtxMenu(null); playNext(it) }}><ListPlus size={15} strokeWidth={STROKE} /><span>Играть следующим</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (c) openPick({ ...c.item }, c.x, c.y) }}><Plus size={15} strokeWidth={STROKE} /><span>В плейлист…</span></button>
                 <button className="ctx-row" role="menuitem" onClick={() => {
                   const c = ctxMenu
                   if (!c) return
                   coverTargetRef.current = { artist: c.item.artist || '', title: c.item.title || '' }
                   setCtxMenu(null)
                   coverPickRef.current?.click()
-                }}>Своя обложка…</button>
+                }}><ImageIcon size={15} strokeWidth={STROKE} /><span>Своя обложка…</span></button>
                 {String(ctxMenu.item.key || '').startsWith('cat:') && (
-                  <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const id = String(c.item.key || '').slice(4); setCtxMenu(null); startWave(id) }}>Радио от трека</button>
+                  <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const id = String(c.item.key || '').slice(4); setCtxMenu(null); startWave(id) }}><Radio size={15} strokeWidth={STROKE} /><span>Радио от трека</span></button>
                 )}
                 {ctxMenu.item.title && (
-                  <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c?.item.title) return; const artist = c.item.artist || ''; const title = c.item.title; const cover = c.item.cover; setCtxMenu(null); startWaveByTrack(artist, title, cover, c.item.scUrl) }}>Моя волна по треку</button>
+                  <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c?.item.title) return; const artist = c.item.artist || ''; const title = c.item.title; const cover = c.item.cover; setCtxMenu(null); startWaveByTrack(artist, title, cover, c.item.scUrl) }}><Waves size={15} strokeWidth={STROKE} /><span>Моя волна по треку</span></button>
                 )}
                 {ctxMenu.fromPlaylist && plOpen && (
                   <button className="ctx-row" role="menuitem" onClick={async () => {
@@ -2181,12 +2194,28 @@ export default function App2() {
                     else await removeFromPlaylist(plOpen.id, c.index || 0)
                     setPlSongs(await playlistSongs(plOpen.id))
                     setNote(isCat ? 'Убрано из плейлиста' : 'Удалено из плейлиста')
-                  }}>Удалить из плейлиста</button>
+                  }}><X size={15} strokeWidth={STROKE} /><span>Удалить из плейлиста</span></button>
                 )}
                 {ctxMenu.item.songId && (
                   <>
                     <div className="ctx-sep" />
-                    <button className="ctx-row danger" role="menuitem" onClick={async () => { const c = ctxMenu; if (!c?.item.songId) return; if (!window.confirm('Удалить файл с диска?')) return; const gone = await deleteLocalFile(c.item.songId); setCtxMenu(null); setNote(gone ? 'Файл удалён' : 'Не удалось удалить'); if (gone) getAllSongs().then(setLib).catch(() => {}) }}>Удалить с диска</button>
+                    <button className="ctx-row danger" role="menuitem" onClick={() => {
+                      const c = ctxMenu
+                      const sid = c?.item.songId
+                      if (!sid) return
+                      const title = c?.item.title || 'этот трек'
+                      setCtxMenu(null)
+                      setAsk({
+                        text: 'Удалить «' + title + '» с диска?',
+                        hint: 'Файл пропадёт из библиотеки. Отменить это будет нельзя.',
+                        ok: 'Удалить',
+                        run: async () => {
+                          const gone = await deleteLocalFile(sid)
+                          setNote(gone ? 'Файл удалён' : 'Не удалось удалить')
+                          if (gone) getAllSongs().then(setLib).catch(() => {})
+                        },
+                      })
+                    }}><Trash2 size={15} strokeWidth={STROKE} /><span>Удалить с диска</span></button>
                   </>
                 )}
               </>
@@ -2288,6 +2317,20 @@ export default function App2() {
           } catch (err) { setNote(String(err)) }
         }}
       />
+
+      {ask && (
+        <>
+          <div className="confirm-back" onClick={() => setAsk(null)} />
+          <div className="confirm-sheet" ref={askRef} role="alertdialog" aria-modal="true" aria-label={ask.text} tabIndex={-1}>
+            <div className="confirm-text">{ask.text}</div>
+            {ask.hint && <div className="confirm-hint">{ask.hint}</div>}
+            <div className="confirm-actions">
+              <button className="btn" onClick={() => setAsk(null)}>Отмена</button>
+              <button className="btn btn-danger" onClick={() => { const a = ask; setAsk(null); void a?.run() }}>{ask.ok}</button>
+            </div>
+          </div>
+        </>
+      )}
 
       {tip && (
         <div
