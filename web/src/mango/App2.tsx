@@ -1408,7 +1408,6 @@ export default function App2() {
     try {
       const keys = on ? await hubAiMarkRemove(it) : await hubAiMarkAdd(it)
       setAiKeys(new Set(keys))
-      setNote(on ? 'Пометка ИИ снята: ' + it.title : 'Помечено как ИИ: ' + it.title)
     } catch (e) { setNote(String(e)) }
   }
 
@@ -1543,7 +1542,7 @@ export default function App2() {
               const next = !hideAi
               setHideAi(next)
               try { localStorage.setItem('hide-ai', next ? '1' : '0') } catch { /* приватный режим */ }
-              setNote(next ? 'ИИ-треки скрыты' : 'ИИ-треки показываются') }}
+            }}
           >
             <Sparkles size={15} strokeWidth={STROKE} />
             <span>{hideAi ? 'ИИ скрыты' : 'ИИ видны'}</span>
