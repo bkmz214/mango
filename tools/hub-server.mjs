@@ -12,6 +12,7 @@ import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile,
 import { openCatalog, countWithVectors, findByKey, getVector, normalizeKey, listWithVectors, upsertTrack, setVector } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru.mjs'
+import { addAiMark, removeAiMark, aiKeySet } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, READY_EVIDENCE } from './wave-catalog.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
@@ -1294,7 +1295,13 @@ function ytDownload(artist, title, out, quality) {
   })
 }
 
-const DISLIKES_FILE = path.join(path.dirname(FEATURES), 'dislikes.json')
+const DISLIKES_FILE = path.join(path.dirname(FEATURES), 'dislikes.json')
+// Ручные пометки «сгенерировано ИИ»: в файлах нет ни тегов, ни C2PA (всё
+// перекодировано ffmpeg), поэтому признак ведёт пользователь. Логика и ключи —
+// tools/ai-marks.mjs, покрыты tools/ai-marks.test.mjs.
+const AI_MARKS_FILE = path.join(path.dirname(FEATURES), 'ai-marks.json')
+function readAiMarks() { try { return JSON.parse(fs.readFileSync(AI_MARKS_FILE, 'utf8')) } catch { return [] } }
+function writeAiMarks(list) { try { fs.writeFileSync(AI_MARKS_FILE, JSON.stringify(list)) } catch { /* ignore */ } }
 
 /**
  * Журнал событий + ручные дизлайки из data/dislikes.json.
@@ -1351,8 +1358,44 @@ if (url.pathname === '/dislikes' && req.method === 'DELETE') {
   return
 }
 
-if (url.pathname === '/dislikes') {
-  return json(res, 200, { results: readDislikes() })
+if (url.pathname === '/dislikes') {
+  return json(res, 200, { results: readDislikes() })
+}
+
+// Пометки ИИ: GET — список и готовые ключи, POST — пометить, DELETE — снять.
+if (url.pathname === '/ai-marks' && req.method === 'POST') {
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
+  req.on('end', () => {
+    try {
+      const b = JSON.parse(raw || '{}')
+      if (!b.title) return json(res, 400, { error: 'no title' })
+      const list = addAiMark(readAiMarks(), b)
+      writeAiMarks(list)
+      return json(res, 200, { ok: true, total: list.length })
+    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+  })
+  return
+}
+
+if (url.pathname === '/ai-marks' && req.method === 'DELETE') {
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
+  req.on('end', () => {
+    try {
+      const b = JSON.parse(raw || '{}')
+      if (!b.title) return json(res, 400, { error: 'no title' })
+      const list = removeAiMark(readAiMarks(), b)
+      writeAiMarks(list)
+      return json(res, 200, { ok: true, total: list.length })
+    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+  })
+  return
+}
+
+if (url.pathname === '/ai-marks') {
+  const list = readAiMarks()
+  return json(res, 200, { results: list, keys: [...aiKeySet(list)], total: list.length })
 }
 
 const SEARCH_HIST = path.join(path.dirname(FEATURES), 'searches.json')

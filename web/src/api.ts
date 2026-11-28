@@ -350,7 +350,7 @@ export type HubMedia = {
   explicit?: number
 }
 
-export async function hubCall(path: string, body?: string): Promise<string> {
+export async function hubCall(path: string, body?: string, method?: string): Promise<string> {
   const tauri = (window as any).__TAURI__
   let lastErr = 'hub недоступен'
   for (let i = 0; i < 3; i++) {
@@ -360,7 +360,7 @@ export async function hubCall(path: string, body?: string): Promise<string> {
           ? await tauri.core.invoke('hub_post', { url: 'http://127.0.0.1:4540' + path, body })
           : await tauri.core.invoke('hub_get', { url: 'http://127.0.0.1:4540' + path })
       }
-      const r = await fetch('http://127.0.0.1:4540' + path, body ? { method: 'POST', body } : undefined)
+      const r = await fetch('http://127.0.0.1:4540' + path, body || method ? { method: method || 'POST', body } : undefined)
       return await r.text()
     } catch (e) {
       lastErr = String(e)
@@ -389,6 +389,33 @@ export async function deleteLocalFile(songId: string): Promise<boolean> {
 }
 
 export type HistoryItem = { artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string; scUrl?: string; at?: number }
+
+/**
+ * Ручные пометки «этот трек сгенерирован ИИ».
+ *
+ * Почему ручные: в библиотеке все файлы перекодированы ffmpeg (TSSE=Lavf), поэтому
+ * ни тегов генератора, ни C2PA-подписи не осталось — читать нечего. Аудио-детекторы
+ * на lossy-перекодировке врут, так что автоматику не обещаем: помечает пользователь.
+ * Ключ — artist|title в нижнем регистре (см. tools/ai-marks.mjs).
+ */
+export function aiKeyOf(artist?: string, title?: string): string {
+  const norm = (s?: string) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim()
+  return norm(artist) + '|' + norm(title)
+}
+
+export async function hubAiMarks(): Promise<string[]> {
+  try { return JSON.parse(await hubCall('/ai-marks')).keys ?? [] } catch { return [] }
+}
+
+export async function hubAiMarkAdd(item: { artist?: string; title?: string }): Promise<string[]> {
+  const raw = JSON.parse(await hubCall('/ai-marks', JSON.stringify(item)))
+  return hubAiMarks().catch(() => raw?.keys ?? [])
+}
+
+export async function hubAiMarkRemove(item: { artist?: string; title?: string }): Promise<string[]> {
+  await hubCall('/ai-marks', JSON.stringify(item), 'DELETE')
+  return hubAiMarks()
+}
 
 /** История прослушиваний из хаба (последние N). */
 export async function hubHistory(limit = 12): Promise<HistoryItem[]> {

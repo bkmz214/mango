@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isAiTagged } from '../ai-tags'
+import { aiKeyOf, hubAiMarks, hubAiMarkAdd, hubAiMarkRemove } from '../api'
 import {
   AudioLines, AudioWaveform, ChevronDown, ChevronLeft, ChevronRight, CloudRain, Disc2, Disc3, Download,
   Film, Flame, Flower2, FolderInput, FolderOpen, Globe, Guitar, Heart, Image as ImageIcon, Leaf, Library,
@@ -403,6 +404,8 @@ export default function App2() {
 
   const [query, setQuery] = useState('')
   // Скрывать треки, помеченные как сгенерированные ИИ (по тегам файла).
+  // Ключи треков, помеченных вручную через хаб (/ai-marks).
+  const [aiKeys, setAiKeys] = useState<Set<string>>(new Set())
   const [hideAi, setHideAi] = useState<boolean>(() => {
     try { return localStorage.getItem('hide-ai') === '1' } catch { return false }
   })
@@ -1390,13 +1393,32 @@ export default function App2() {
   }, [])
 
   // Библиотека — единственный список с тегами файла, поэтому фильтр ИИ живёт здесь.
+  useEffect(() => { void hubAiMarks().then((keys) => setAiKeys(new Set(keys))) }, [])
+
+  /** Трек считается ИИ, если помечен вручную или по тегам файла. */
+  const isAiItem = useCallback((it: { artist?: string; title?: string; ai?: boolean }) => {
+    if (it.ai) return true
+    return aiKeys.has(aiKeyOf(it.artist, it.title))
+  }, [aiKeys])
+
+  /** Пометка/снятие пометки ИИ: пишем в хаб, состояние берём из ответа. */
+  async function toggleAiMark(it: { artist?: string; title?: string }) {
+    if (!it.title) return
+    const on = aiKeys.has(aiKeyOf(it.artist, it.title))
+    try {
+      const keys = on ? await hubAiMarkRemove(it) : await hubAiMarkAdd(it)
+      setAiKeys(new Set(keys))
+      setNote(on ? 'Пометка ИИ снята: ' + it.title : 'Помечено как ИИ: ' + it.title)
+    } catch (e) { setNote(String(e)) }
+  }
+
   const libItems = useMemo(() => lib.map((s) => {
     const it = songToItem(s)
     const own = coverMap[coverKeyOf(it.artist, it.title)]
     return own ? { ...it, cover: own } : it
-  }).filter((it) => !(hideAi && it.ai)), [lib, coverMap, hideAi])
+  }).filter((it) => !(hideAi && (it.ai || aiKeys.has(aiKeyOf(it.artist, it.title))))), [lib, coverMap, hideAi, aiKeys])
   const mixItems = useMemo<(Item & { reason?: string })[]>(
-    () => (mix?.results ?? []).map((m) => ({
+    () => (mix?.results ?? []).filter((m) => !(hideAi && aiKeys.has(aiKeyOf(m.artist, m.title)))).map((m) => ({
       key: 'mx:' + (m.songId || (m.artist || '') + '|' + (m.title || '')),
       title: m.title || '',
       artist: m.artist || '',
@@ -1406,9 +1428,9 @@ export default function App2() {
       reason: m.reason,
       why: m.why,
     })),
-    [mix],
+    [mix, hideAi, aiKeys],
   )
-  const plItems = useMemo(() => plSongs.map(songToItem), [plSongs])
+  const plItems = useMemo(() => plSongs.map(songToItem).filter((it) => !(hideAi && (it.ai || aiKeys.has(aiKeyOf(it.artist, it.title))))), [plSongs, hideAi, aiKeys])
   // Чарт в элементы плеера. songId нет: треки не из библиотеки, играем через yt-dlp
   // (механизм тот же, что у волны). Обложка есть сразу — фид её отдаёт.
   const chartItems = useMemo<Item[]>(
@@ -1819,7 +1841,7 @@ export default function App2() {
                   </button>
                 ))}
               </div>
-              <div className="rail-head"><div className="rail-title">Все треки</div><div className="rail-more">{lib.length}</div></div>
+              <div className="rail-head"><div className="rail-title">Все треки</div><div className="rail-more">{libItems.length}</div></div>
 
               {sim.length > 0 && (
                 <>
@@ -1844,9 +1866,9 @@ export default function App2() {
               {libItems.map((it, i) => (
                 <div key={it.key} className="track" onClick={() => playItem(libItems, i)} onContextMenu={(e) => openCtx(e, { title: it.title, artist: it.artist, songId: it.songId })}>
                   <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
-                  <div className="cover" data-ai={it.ai ? '1' : undefined} style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
+                  <div className="cover" data-ai={isAiItem(it) ? '1' : undefined} style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
                   <div className="track-main">
-                    <div className="track-title">{it.title}{it.ai && <span className="ai-mark" data-tip="Сгенерировано ИИ — по тегам файла">ИИ</span>}</div>
+                    <div className="track-title">{it.title}{isAiItem(it) && <span className="ai-mark" data-tip="Сгенерировано ИИ — по тегам файла">ИИ</span>}</div>
                     <div className="track-sub">{it.artist}</div>
                   </div>
                   <SourceBadge item={it} />
@@ -2261,6 +2283,9 @@ export default function App2() {
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = { ...c.item, key: c.item.key || 'ctx:' + (c.item.title || '') + '|' + (c.item.artist || '') }; setCtxMenu(null); playItem([it], 0) }}><Play size={15} strokeWidth={STROKE} /><span>Играть</span></button>
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = c.item; setCtxMenu(null); playNext(it) }}><ListPlus size={15} strokeWidth={STROKE} /><span>Играть следующим</span></button>
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (c) openPick({ ...c.item }, c.x, c.y) }}><Plus size={15} strokeWidth={STROKE} /><span>В плейлист…</span></button>
+                {ctxMenu.item.title && (
+                  <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = c.item; setCtxMenu(null); void toggleAiMark({ artist: it.artist, title: it.title }) }}><Sparkles size={15} strokeWidth={STROKE} /><span>{aiKeys.has(aiKeyOf(ctxMenu.item.artist, ctxMenu.item.title)) ? 'Это не ИИ — снять пометку' : 'Пометить как ИИ'}</span></button>
+                )}
                 <button className="ctx-row" role="menuitem" onClick={() => {
                   const c = ctxMenu
                   if (!c) return
