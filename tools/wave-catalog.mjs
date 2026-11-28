@@ -39,7 +39,7 @@ function normalize(vec) {
  * (совпадение по нормализованному artist+title).
  */
 /** События → векторы с весами и затуханием. Общая часть для одного и для нескольких профилей. */
-function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVectors = null } = {}) {
+function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVectors = null, seedVectors = null } = {}) {
   const byKey = new Map();
   for (const row of listWithVectors(db)) byKey.set(normalizeKey(row.artist, row.title), row.vec);
   // Локальные треки (PC-загрузки, импорт из Яндекса) в каталог не попадают — их векторы
@@ -53,6 +53,16 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
     if (entry.artist && entry.title) libByKey.set(normalizeKey(entry.artist, entry.title), v);
   }
 
+  // Треки, которых нет в каталоге: SoundCloud и всё, что эмбеддилось «на месте».
+  // Векторы лежат в data/seed-vectors.json, ключ — normalizeKey(artist, title).
+  // Без этого блока прослушивание SC-трека не влияло на профиль вообще: событие
+  // есть, вектора нет, строка молча выбрасывалась.
+  const seedByKey = new Map();
+  for (const [key, entry] of Object.entries(seedVectors || {})) {
+    if (!entry || !Array.isArray(entry.vec) || !entry.vec.length) continue;
+    seedByKey.set(key, Float32Array.from(entry.vec));
+  }
+
   const rows = [];
   const artists = new Map();
   for (const ev of events || []) {
@@ -63,7 +73,8 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
       ? getVector(db, ev.catalogId)
       : byKey.get(normalizeKey(ev.artist, ev.title))
         || (ev.songId ? libById.get(String(ev.songId)) : null)
-        || libByKey.get(normalizeKey(ev.artist, ev.title));
+        || libByKey.get(normalizeKey(ev.artist, ev.title))
+        || seedByKey.get(normalizeKey(ev.artist, ev.title));
     if (!vec) continue;
     const ageDays = Math.max(0, (now - (ev.ts || now)) / DAY);
     const decay = Math.exp(-ageDays / decayDays);
@@ -177,7 +188,10 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
   // k-means пересчитывается на каждый запрос волны: на 81 событии это 47 мс, а на пределе
   // истории (5000 событий) выросло бы до секунд. Кэш по отпечатку журнала событий, TTL 60 с.
   const list = events || [];
-  const memoKey = `${list.length}:${(list[list.length - 1] || {}).ts || 0}:${maxProfiles}:${minShare}:${opts.decayDays || 21}`;
+  // Число seed-векторов в ключе: вектор трека появляется ПОЗЖЕ события, и без
+  // этого кэш мог отдать профиль, посчитанный до его появления.
+  const seedCount = opts.seedVectors ? Object.keys(opts.seedVectors).length : 0;
+  const memoKey = `${list.length}:${(list[list.length - 1] || {}).ts || 0}:${maxProfiles}:${minShare}:${opts.decayDays || 21}:${seedCount}`;
   const memoHit = profilesMemo.get(db);
   if (memoHit && memoHit.key === memoKey && Date.now() - memoHit.at < 60000) return memoHit.value;
 

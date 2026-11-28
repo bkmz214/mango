@@ -15,6 +15,15 @@ const STAGING = C.paths.staging
 // Импорт кладём в подкаталог библиотеки: так его видно отдельно от основного фонда.
 const LIBRARY = path.join(C.paths.library, 'Import')
 const PY = C.paths.python || 'python'
+// С 2025.11 yt-dlp требует внешний JS-рантайм для YouTube: без него не
+// расшифровывается n-sig и часть форматов пропадает (симптом — «медленно»
+// и 403). deno включён по умолчанию, но его нет — передаём тот node, что
+// запустил хаб. Проверено: с этим флагом yt-dlp пишет «[jsc:node] Solving
+// JS challenges using node», без него — «No supported JavaScript runtime».
+const JS_RUNTIME = (() => {
+  const exe = String(process.execPath || '')
+  return /node(\.exe)?$/i.test(exe) ? ['--js-runtimes', 'node:' + exe] : []
+})()
 const YM_TOKEN_FILE = C.paths.ymToken
 const YM_API = 'https://api.music.yandex.net'
 
@@ -40,6 +49,50 @@ export function artistParts(name) {
 
 function cleanArtist(name) {
   return artistParts(name)[0] || String(name || '').trim()
+}
+
+/**
+ * Убрать из названия повторённого артиста: на SoundCloud трек часто назван
+ * «Artist - Track», и в библиотеке получалось «Artist - Artist - Track».
+ *
+ * Сравнение по префиксу строки, а не через RegExp из имени артиста: имя может
+ * содержать точки, скобки и звёзды, и собранная из него регулярка ломается.
+ */
+export function stripArtistPrefix(title, artist) {
+  const t = String(title || '')
+  const a = String(artist || '').trim()
+  if (!t || !a) return t
+  if (t.slice(0, a.length).toLowerCase() !== a.toLowerCase()) return t
+  // После имени должен идти разделитель, иначе это просто трек с тем же началом.
+  const rest = t.slice(a.length).replace(/^[\s]*[-\u2013\u2014][\s]*/, '')
+  if (rest === t.slice(a.length)) return t
+  return rest.trim() || t
+}
+
+/**
+ * Разобрать название SoundCloud на артиста и трек.
+ *
+ * На SC настоящий артист часто стоит в названии, а uploader — это канал:
+ * «Ural Mountains - Hardtekk (Slowed)» у uploader «Rukaasuu». Если показать это
+ * как есть, в плеере будет «Rukaasuu — Ural Mountains - Hardtekk (Slowed)»,
+ * то есть чужое имя вместо артиста.
+ *
+ * Режем только при явном разделителе и только если левая часть похожа на имя
+ * артиста: без скобок и квадратных скобок (иначе «Track (Remix) - Radio» сломается).
+ */
+export function splitScTitle(title, uploader) {
+  const t = String(title || '').trim()
+  const up = String(uploader || '').trim()
+  if (!t) return { artist: up, title: t }
+  // Сначала пробуем убрать uploader-префикс: тогда artist остаётся uploader.
+  const stripped = stripArtistPrefix(t, up)
+  if (stripped !== t) return { artist: up, title: stripped }
+  const m = /^([^-–—()\[\]]{2,60}?)\s*[-–—]\s*(.+)$/.exec(t)
+  if (!m) return { artist: up, title: t }
+  const left = m[1].trim()
+  const right = m[2].trim()
+  if (left.length < 2 || right.length < 2) return { artist: up, title: t }
+  return { artist: left, title: right }
 }
 
 function scoreCandidate(c, wantTitle, wantArtists, wantDur) {
@@ -96,6 +149,9 @@ function withDownloadLock(fn) {
 }
 
 const YT_DL_TIMEOUT = 20 * 60 * 1000
+// Сколько раз перезапускать yt-dlp на отказе. Каждый запуск = свежий
+// ре-экстракт URL, то есть другой edge-сервер googlevideo.
+const YT_ATTEMPTS = 3
 function runWithProgress(args, onProgress, timeoutMs = YT_DL_TIMEOUT) {
   return new Promise((resolve, reject) => {
     const child = spawn(PY, args, { windowsHide: true })
@@ -354,16 +410,23 @@ export async function scSearch(q, limit = 6) {
     '-m', 'yt_dlp', 'scsearch' + limit + ':' + q,
     '--flat-playlist', '--dump-json', '--no-warnings', '--quiet',
   ], { timeout: 45000, maxBuffer: 1024 * 1024 * 12 })
-  return flatFromJson(stdout, (j) => ({
+  return flatFromJson(stdout, (j) => {
+    const uploader = j.uploader || ''
+    const rawTitle = j.title || ''
+    // На SoundCloud название часто начинается с артиста: «Artist - Track».
+    // Без чистки файл в библиотеке получался «Artist - Artist - Track».
+    const parsed = splitScTitle(rawTitle, uploader)
+    return {
     id: 'sc:' + j.id,
     url: j.url || '',
-    title: j.title || '',
-    artist: j.uploader || '',
+    title: parsed.title || rawTitle,
+    artist: parsed.artist || uploader,
     cover: (j.thumbnails && j.thumbnails.length ? j.thumbnails[j.thumbnails.length - 1].url : '') || '',
     duration: Math.round(j.duration || 0),
     explicit: 0,
     source: 'soundcloud',
-  }))
+    }
+  })
 }
 
 
@@ -460,17 +523,37 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
   const outTpl = path.join(STAGING, stag + '.%(ext)s')
   onLog('качаю: ' + base)
 
-  await runWithProgress([
-    '-m', 'yt_dlp',
-    query,
-    '-x', '--audio-format', 'mp3', '--audio-quality', '0',
-    '--no-playlist', '--no-warnings', '--newline',
-    '--ffmpeg-location', FFMPEG_DIR,
-    '-o', outTpl,
-  ], onProgress)
-
+  // Ретрай с РЕ-ЭКСТРАКТОМ. Внутренние повторы yt-dlp долбят тот же битый
+  // URL, поэтому «Giving up after 10 retries» ничего не лечит: отказ приходит
+  // от конкретного edge-сервера googlevideo (rr1---sn-...), а новый запуск
+  // разрешает URL заново и обычно попадает на рабочий.
   const raw = path.join(STAGING, stag + '.mp3')
-  if (!fs.existsSync(raw)) throw new Error('файл не появился: ' + raw)
+  let dlErr = null
+  for (let attempt = 1; attempt <= YT_ATTEMPTS; attempt++) {
+    try {
+      if (attempt > 1) onLog('повтор ' + attempt + '/' + YT_ATTEMPTS + ': ' + base)
+      await runWithProgress([
+        '-m', 'yt_dlp',
+        ...JS_RUNTIME,
+        query,
+        '-x', '--audio-format', 'mp3', '--audio-quality', '0',
+        '--no-playlist', '--no-warnings', '--newline',
+        '--retries', '2', '--fragment-retries', '2',
+        '--ffmpeg-location', FFMPEG_DIR,
+        '-o', outTpl,
+      ], onProgress)
+      // Код выхода 0 ещё не значит «скачалось»: ytsearch может выбрать мёртвый
+      // ролик, yt-dlp завершится успешно, а файла не будет. Раньше это вылетало
+      // наружу без повтора — теперь считается поводом попробовать снова.
+      if (!fs.existsSync(raw)) throw new Error('файл не появился после yt-dlp')
+      dlErr = null
+      break
+    } catch (e) {
+      dlErr = e
+      if (attempt < YT_ATTEMPTS) await new Promise((r) => setTimeout(r, 1200 * attempt))
+    }
+  }
+  if (dlErr) throw dlErr
 
   const final = path.join(LIBRARY, base + '.mp3')
   await run(FF, [

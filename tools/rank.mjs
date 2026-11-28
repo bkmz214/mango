@@ -331,6 +331,41 @@ export function dislikedArtistCounts(events = [], dislikes = []) {
   return m
 }
 
+/**
+ * Ручные дизлайки (data/dislikes.json) → события журнала.
+ *
+ * Зачем: ручной дизлайк раньше жил только в фильтре выдачи и не попадал в
+ * профиль вкуса вообще. Пользователь говорил «не надо этого артиста», выдача
+ * это соблюдала, а центроид вкуса оставался прежним — и алгоритм продолжал
+ * подсовывать похожих. Здесь дизлайк получает тот же вес, что и событие
+ * dislike (-2, см. WEIGHTS), а знак и затухание применяют уже
+ * buildProfile/buildProfiles.
+ *
+ * ts берётся из записи, если он сохранён, иначе — now: свежий дизлайк должен
+ * весить больше старого, как и любое другое событие.
+ */
+export function manualDislikeEvents(dislikes = [], now = Date.now()) {
+  const out = []
+  for (const d of dislikes || []) {
+    if (!d || !d.artist) continue
+    const ts = Number(d.ts || d.at || 0)
+    out.push({
+      type: 'dislike',
+      artist: d.artist,
+      title: d.title || '',
+      ts: Number.isFinite(ts) && ts > 0 ? ts : now,
+      manual: true,
+    })
+  }
+  return out
+}
+
+/** Журнал + ручные дизлайки. Одна точка, чтобы не забыть в новом месте. */
+export function withManualDislikes(events = [], dislikes = [], now = Date.now()) {
+  const extra = manualDislikeEvents(dislikes, now)
+  return extra.length ? [...(events || []), ...extra] : (events || [])
+}
+
 // --- songId/ymId, встречавшиеся в истории (только валидные) ---
 export function knownIds(events = []) {
   const m = new Map()
@@ -359,6 +394,48 @@ function dayJitter(key, salt) {
   return (((h >>> 0) % 1000) / 1000) * 0.02
 }
 
+const DAY_MS = 24 * 3600 * 1000
+
+/**
+ * «Почему этот трек» — конкретика вместо ярлыка «похоже на твой вкус».
+ *
+ * Ни один из 18 разобранных плееров не объясняет рекомендацию, а жалоба
+ * «непонятно, откуда это» есть в каждом втором треде. Данные для объяснения у
+ * нас уже посчитаны — здесь они просто собираются в один объект.
+ *
+ * Возвращает null, если объяснять нечем: UI обязан это уважать и не
+ * выдумывать текст, иначе получится враньё про «слушал 12 раз».
+ */
+export function buildWhy({ sim = 0, plays = 0, lastTrack = 0, lastArtist = 0, dislikes = 0, now = Date.now() } = {}) {
+  const s = Number(sim)
+  if (!Number.isFinite(s)) return null
+  const days = (ts) => (Number.isFinite(Number(ts)) && Number(ts) > 0 ? Math.floor((now - Number(ts)) / DAY_MS) : null)
+  const lastPlayedDays = days(lastTrack)
+  const artistLastDays = days(lastArtist)
+  const p = Number(plays) || 0
+  const kind = p === 0 ? 'new' : s >= SIMILAR_HI ? 'taste' : 'near'
+  // Текст собираем здесь, а не в UI: иначе каждый экран придумает свою
+  // формулировку и они разойдутся.
+  const parts = []
+  if (Number.isFinite(s) && s > 0) parts.push('совпадение с профилем ' + (Math.round(s * 100) / 100).toFixed(2))
+  if (p === 0) parts.push('ещё не играл')
+  else if (lastPlayedDays != null) parts.push('слушал ' + p + ' раз, последний ' + (lastPlayedDays === 0 ? 'сегодня' : lastPlayedDays + ' дн. назад'))
+  else parts.push('слушал ' + p + ' раз')
+  if (artistLastDays != null && (lastPlayedDays == null || artistLastDays < lastPlayedDays)) {
+    parts.push('артист был ' + (artistLastDays === 0 ? 'сегодня' : artistLastDays + ' дн. назад'))
+  }
+  if (dislikes > 0) parts.push('дизлайков артиста: ' + dislikes)
+  return {
+    kind,
+    similarity: Math.round(s * 1000) / 1000,
+    plays: p,
+    lastPlayedDays,
+    artistLastDays,
+    artistDislikes: Number(dislikes) || 0,
+    text: parts.join(' · '),
+  }
+}
+
 export function rankMix({ events = [], features = {}, dislikes = [], now = Date.now(), limit = 20, profile: externalProfile = null, daySalt = '' } = {}) {
   const lim = Math.max(1, Math.min(100, Number(limit) || 20))
   const index = buildFeatureIndex(features)
@@ -374,6 +451,17 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
   const badArtists = new Set([...artistDislikes].filter(([, n]) => n >= ARTIST_DISLIKE_BAN).map(([a]) => a))
   const stats = artistStats(events, now)
   const ids = knownIds(events)
+  // Для объяснения: когда артист и трек звучали последний раз.
+  const lastByArtist = new Map()
+  const lastByTrack = new Map()
+  for (const ev of events || []) {
+    const t = Number(ev && ev.ts)
+    if (!Number.isFinite(t) || t <= 0) continue
+    const an = normStr(firstArtist(ev.artist))
+    if (an && t > (lastByArtist.get(an) || 0)) lastByArtist.set(an, t)
+    const tk = trackKey(ev.artist, ev.title)
+    if (tk && tk !== '|' && t > (lastByTrack.get(tk) || 0)) lastByTrack.set(tk, t)
+  }
 
   const build = (dropRecent) => {
     const pool = []
@@ -444,6 +532,15 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
     if (best.row.file) item.file = best.row.file
     item.score = round3(bestScore)
     item.reason = reason
+    // Конкретика для «почему этот трек»: цифры, а не ярлык.
+    item.why = buildWhy({
+      sim: best.sim,
+      plays: best.row.plays,
+      lastTrack: lastByTrack.get(best.row.key),
+      lastArtist: best.row.artistNorm ? lastByArtist.get(best.row.artistNorm) : 0,
+      dislikes: best.row.artistNorm ? (artistDislikes.get(best.row.artistNorm) || 0) : 0,
+      now,
+    })
     selected.push({ ...item, v: best.row.v, sim: best.sim })
     const a = best.row.artistNorm
     if (a) used.set(a, (used.get(a) || 0) + 1)

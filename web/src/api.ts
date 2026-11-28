@@ -384,7 +384,7 @@ export async function deleteLocalFile(songId: string): Promise<boolean> {
   } catch { return false }
 }
 
-export type HistoryItem = { artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string; at?: number }
+export type HistoryItem = { artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string; scUrl?: string; at?: number }
 
 /** История прослушиваний из хаба (последние N). */
 export async function hubHistory(limit = 12): Promise<HistoryItem[]> {
@@ -649,10 +649,17 @@ export async function hubWave(limit = 20, seed?: string | number, scope: 'all' |
   try { return (JSON.parse(await hubCall(q)).results ?? []) } catch { return [] }
 }
 
-/** Волна от произвольного трека: artist+title -> /wave?seedArtist&seedTitle. Холодный старт ~2 с, потом кэш. */
-export async function hubWaveSeed(artist: string, title: string, limit = 20, scope: 'all' | 'own' | 'new' = 'all', novelty?: number): Promise<HubMedia[]> {
+/**
+ * Волна от произвольного трека: artist+title -> /wave?seedArtist&seedTitle.
+ * Холодный старт ~2 с, потом кэш.
+ *
+ * scUrl нужен для треков SoundCloud: их звука нет ни в каталоге, ни в превью,
+ * поэтому хаб эмбеддит сам файл по ссылке. Вектор вкуса при этом остаётся один —
+ * здесь считается вектор ОДНОГО трека, чтобы было с чем сравнивать.
+ */
+export async function hubWaveSeed(artist: string, title: string, limit = 20, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, scUrl?: string): Promise<HubMedia[]> {
   const nov = novelty == null ? waveNovelty() : novelty
-  const q = '/wave?limit=' + limit + '&seedArtist=' + encodeURIComponent(artist || '') + '&seedTitle=' + encodeURIComponent(title || '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov))
+  const q = '/wave?limit=' + limit + '&seedArtist=' + encodeURIComponent(artist || '') + '&seedTitle=' + encodeURIComponent(title || '') + (scUrl ? '&scUrl=' + encodeURIComponent(scUrl) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov))
   try { return (JSON.parse(await hubCall(q)).results ?? []) } catch { return [] }
 }
 
@@ -702,6 +709,15 @@ export async function hubStation(id: string, limit = 25): Promise<HubMedia[]> {
 
 export async function hubSimilar(id: string, limit = 20): Promise<HubMedia[]> {
   try { return (JSON.parse(await hubCall('/similar?id=' + encodeURIComponent(id) + '&limit=' + limit)).results ?? []) } catch { return [] }
+}
+
+/**
+ * Поток SoundCloud по ссылке трека. Хаб сам достаёт прямой URL через yt-dlp
+ * и редиректит на /audio-прокси (без прокси эквалайзер молчит на кросс-домене).
+ * Возвращает готовый src для <audio> — браузер пройдёт 302 сам.
+ */
+export function hubScStreamUrl(trackUrl: string): string {
+  return HUB_BASE + '/sc-audio?u=' + encodeURIComponent(trackUrl)
 }
 
 export async function hubStreamUrl(id: string): Promise<string> {

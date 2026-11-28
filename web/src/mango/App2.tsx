@@ -10,21 +10,27 @@ import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from 
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
-  deleteLocalFile, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
+  deleteLocalFile, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
   hubChartCountries, hubCharts,
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
 import Setup from './Setup'
 
 type Tab = 'wave' | 'search' | 'library' | 'playlists' | 'charts' | 'import'
+type Why = { kind: string; similarity: number; plays: number; lastPlayedDays: number | null; artistLastDays: number | null; artistDislikes: number; text: string }
 type Item = {
   key: string; title: string; artist: string; cover?: string; duration?: number
   ymId?: string; songId?: string; preview?: string; source?: string; reason?: string
+  // Ссылка трека SoundCloud: хаб достанет по ней прямой поток (/sc-stream).
+  scUrl?: string
+  // «Почему этот трек»: конкретика из rank.buildWhy (совпадение, прослушивания,
+  // дизлайки). Может отсутствовать — тогда показываем ярлык reason.
+  why?: Why
 }
 type Dl = { id: string; title: string; artist: string; pct: number; status: string }
-type MixTrack = { artist: string; title: string; songId?: string; cover?: string; score: number; reason: string }
+type MixTrack = { artist: string; title: string; songId?: string; cover?: string; score: number; reason: string; why?: Why }
 type MixState = { ready: boolean; evidence: number; results: MixTrack[] }
-type PickItem = { key?: string; title: string; artist: string; songId?: string; mediaId?: string; cover?: string; preview?: string }
+type PickItem = { key?: string; title: string; artist: string; songId?: string; mediaId?: string; cover?: string; preview?: string; scUrl?: string; source?: string }
 type CtxState = { x: number; y: number; item: PickItem; fromPlaylist?: boolean; index?: number }
 
 const EQ_BANDS = [60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000]
@@ -100,7 +106,10 @@ const normName = (s: string) => String(s || '').toLowerCase().replace(/\.[a-z0-9
 
 function hubToItem(h: HubMedia): Item {
   const ymId = String(h.id || '').startsWith('ym:') ? String(h.id).slice(3) : undefined
-  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason }
+  // SoundCloud-результат узнаём по id sc:… и храним его url: без него трек
+  // из поиска нельзя ни играть, ни скачать.
+  const scUrl = String(h.id || '').startsWith('sc:') ? String(h.url || '') : undefined
+  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl }
 }
 function songToItem(s: Song): Item {
   // Каталожный трек: нет songId, зато есть прямой cover/preview.
@@ -345,7 +354,7 @@ export default function App2() {
   }, [queue, idx])
   const [closed, setClosed] = useState<Record<string, boolean>>({})
   const toggleRail = (id: string) => setClosed((m) => ({ ...m, [id]: !m[id] }))
-  const [hist, setHist] = useState<{ artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string }[]>([])
+  const [hist, setHist] = useState<{ artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string; scUrl?: string }[]>([])
   const [lyrPlain, setLyrPlain] = useState('')
   const [lyrActive, setLyrActive] = useState(-1)
   const lyrRef = useRef<HTMLDivElement | null>(null)
@@ -402,7 +411,7 @@ export default function App2() {
   // пишем трек в историю прослушиваний
   useEffect(() => {
     if (!current?.title) return
-    hubHistoryAdd({ artist: current.artist, title: current.title, cover: current.cover, songId: current.songId, ymId: current.ymId, source: current.source })
+    hubHistoryAdd({ artist: current.artist, title: current.title, cover: current.cover, songId: current.songId, ymId: current.ymId, source: current.source, scUrl: current.scUrl })
       .then(() => hubHistory(14).then(setHist).catch(() => {}))
       .catch(() => {})
   }, [current?.key])
@@ -417,18 +426,62 @@ export default function App2() {
   }, [current?.songId, current?.title, current?.artist])
   const queueRef = useRef(queue)
   queueRef.current = queue
+  // Действия плеера в ref: медиа-клавиши и горячие клавиши регистрируются
+  // один раз, поэтому им нужны свежие next/prev/seek, а не замыкание
+  // первого рендера. Обновляется в конце тела компонента.
+  const playerActionsRef = useRef({
+    next: (_fromUser?: boolean) => {},
+    prev: (_fromUser?: boolean) => {},
+    playNext: (_it: PickItem) => {},
+    setPlaying: (_v: boolean) => {},
+    seekBy: (_sec: number) => {},
+    seekTo: (_sec: number) => {},
+  })
 
   useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(''), 6000); return () => clearTimeout(t) }, [note])
   useEffect(() => { try { localStorage.setItem('mango.eq', JSON.stringify(eq)) } catch { /* ignore */ } }, [eq])
   useEffect(() => { try { localStorage.setItem('mango.pre', String(pre)) } catch { /* ignore */ } }, [pre])
   useEffect(() => { try { localStorage.setItem('mango.recent', JSON.stringify(recent.slice(-80))) } catch { /* ignore */ } }, [recent])
   useEffect(() => { if (current?.key) setRecent((r) => [...r.filter((x) => x !== current.key), current.key]) }, [current?.key])
+  // Медиа-клавиши: клавиатура, наушники, панель ОС, экран блокировки.
+  // Раньше выставлялись только метаданные, а обработчиков не было — кнопки
+  // play/next на клавиатуре и в наушниках не работали вообще. Обработчики
+  // читают playerActionsRef, поэтому не пересоздаются на каждый рендер и не
+  // держат устаревшую очередь.
   useEffect(() => {
-    if (!('mediaSession' in navigator) || !current) return
-    try {
-      navigator.mediaSession.metadata = new MediaMetadata({ title: current.title, artist: current.artist, artwork: current.cover ? [{ src: current.cover, sizes: '512x512', type: 'image/jpeg' }] : [] })
-    } catch { /* ignore */ }
+    if (!('mediaSession' in navigator)) return
+    const ms = navigator.mediaSession
+    if (current) {
+      try {
+        ms.metadata = new MediaMetadata({ title: current.title, artist: current.artist, artwork: current.cover ? [{ src: current.cover, sizes: '512x512', type: 'image/jpeg' }] : [] })
+      } catch { /* ignore */ }
+    }
+    const act = (fn: () => void) => { try { fn() } catch { /* ignore */ } }
+    const handlers: [MediaSessionAction, MediaSessionActionHandler][] = [
+      ['play', () => act(() => playerActionsRef.current.setPlaying(true))],
+      ['pause', () => act(() => playerActionsRef.current.setPlaying(false))],
+      ['stop', () => act(() => playerActionsRef.current.setPlaying(false))],
+      ['previoustrack', () => act(() => playerActionsRef.current.prev(true))],
+      ['nexttrack', () => act(() => playerActionsRef.current.next(true))],
+      ['seekbackward', (d) => act(() => playerActionsRef.current.seekBy(-((d && d.seekOffset) || 10)))],
+      ['seekforward', (d) => act(() => playerActionsRef.current.seekBy((d && d.seekOffset) || 10))],
+      ['seekto', (d) => act(() => playerActionsRef.current.seekTo((d && d.seekTime) || 0))],
+    ]
+    for (const [name, fn] of handlers) {
+      try { ms.setActionHandler(name, fn) } catch { /* действие не поддерживается */ }
+    }
+    return () => {
+      for (const [name] of handlers) {
+        try { ms.setActionHandler(name, null) } catch { /* ignore */ }
+      }
+    }
   }, [current?.key])
+
+  // Состояние для панели ОС: иначе кнопка на экране блокировки врёт.
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return
+    try { navigator.mediaSession.playbackState = playing ? 'playing' : 'paused' } catch { /* ignore */ }
+  }, [playing])
 
   // --- bootstrap ---
   useEffect(() => {
@@ -558,6 +611,9 @@ export default function App2() {
         let url = ''
         if (current.songId) {
           url = streamUrl(current.songId)
+        } else if (current.scUrl) {
+          // SoundCloud: полный трек, а не 30-секундное превью.
+          url = hubScStreamUrl(current.scUrl)
         } else if (current.ymId) {
           // у Яндекса сначала прямой поток, yt-audio — только фолбэк
           try { url = await hubStreamUrl(current.ymId) } catch { url = '' }
@@ -677,12 +733,14 @@ export default function App2() {
   }
 
   /** «Моя волна по треку»: похожее на конкретный трек, даже если его нет на диске. */
-  async function startWaveByTrack(artist: string, title: string, cover?: string) {
+  async function startWaveByTrack(artist: string, title: string, cover?: string, scUrl?: string) {
     if (!title) return
     setWaveLoading(true)
     setNote('Собираю волну по треку…')
     try {
-      const r = await hubWaveSeed(artist, title, 24, waveScope, novelty)
+      // scUrl — только для треков SoundCloud: у них нет каталожного вектора,
+      // хаб считает его по самому файлу. Для остальных параметр пустой.
+      const r = await hubWaveSeed(artist, title, 24, waveScope, novelty, scUrl)
       if (!r.length) { setNote('Не нашёл похожих на этот трек'); return }
       setWaveSeed({ artist, title, cover })
       setQueue(r.map(hubToItem)); setIdx(0); setPlaying(true); setTab('wave')
@@ -774,6 +832,53 @@ export default function App2() {
     if (audio.current && audio.current.currentTime > 4) { audio.current.currentTime = 0; return }
     if (fromUser === true) skipEarly(current)
     setIdx((i) => (i - 1 + queue.length) % queue.length); setPlaying(true)
+  }
+
+  /**
+   * «Играть следующим» — та кнопка, которой нет у Spotify и на отсутствие
+   * которой жалуются чаще всего. Ставит трек СРАЗУ ПОСЛЕ текущего, а не в
+   * конец очереди. Если трек уже есть в очереди — переносит его, не дублируя.
+   */
+  function playNext(it: PickItem) {
+    const key = String(it.key || ((it.artist || '') + '|' + (it.title || '')))
+    const curKey = queue[idx]?.key
+    if (curKey && key === curKey) { setNote('Этот трек уже играет'); return }
+    const asItem: Item = {
+      key,
+      title: it.title || '',
+      artist: it.artist || '',
+      cover: it.cover,
+      songId: it.songId,
+      preview: it.preview,
+      source: (it as { source?: string }).source,
+    }
+    const without = queue.filter((x) => x.key !== key)
+    const curPos = curKey ? without.findIndex((x) => x.key === curKey) : -1
+    const at = curPos >= 0 ? curPos + 1 : without.length
+    const nextQueue = [...without.slice(0, at), asItem, ...without.slice(at)]
+    const nextIdx = curKey ? nextQueue.findIndex((x) => x.key === curKey) : at
+    setQueue(nextQueue)
+    if (nextIdx >= 0) setIdx(nextIdx)
+    setNote('Следующим: ' + (it.title || 'трек'))
+  }
+
+  // Обновляем ref после объявления функций (они хойстятся, но ссылки на
+  // state нужны свежие — поэтому присваивание идёт на каждом рендере).
+  playerActionsRef.current = {
+    next: (u?: boolean) => next(u),
+    prev: (u?: boolean) => prev(u),
+    playNext,
+    setPlaying: (v: boolean) => setPlaying(v),
+    seekBy: (sec: number) => {
+      const a = audio.current
+      if (!a || !Number.isFinite(a.duration)) return
+      a.currentTime = Math.max(0, Math.min(a.duration - 0.25, (a.currentTime || 0) + sec))
+    },
+    seekTo: (sec: number) => {
+      const a = audio.current
+      if (!a || !Number.isFinite(a.duration)) return
+      a.currentTime = Math.max(0, Math.min(a.duration - 0.25, sec))
+    },
   }
 
   /** Перемешать: перетасовываем хвост очереди после текущего трека. */
@@ -1072,13 +1177,27 @@ export default function App2() {
   }
 
   // --- shortcuts ---
+  // Space — пауза; ←/→ — перемотка 5 с, Shift+←/→ — 30 с; N/P — следующий/
+  // предыдущий; ↑/↓ — громкость; M — выключить/включить звук.
+  // Раньше работали только Space и Escape.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return
       if (el && el.closest && el.closest('button')) return
-      if (e.code === 'Space') { e.preventDefault(); setPlaying((v) => !v) }
-      if (e.code === 'Escape') { setBig(false); setEqOpen(false); setDlOpen(false) }
+      const step = e.shiftKey ? 30 : 5
+      switch (e.code) {
+        case 'Space': e.preventDefault(); setPlaying((v) => !v); return
+        case 'Escape': setBig(false); setEqOpen(false); setDlOpen(false); return
+        case 'ArrowRight': e.preventDefault(); playerActionsRef.current.seekBy(step); return
+        case 'ArrowLeft': e.preventDefault(); playerActionsRef.current.seekBy(-step); return
+        case 'ArrowUp': e.preventDefault(); setVolume((v) => Math.min(1, Math.round((v + 0.05) * 100) / 100)); return
+        case 'ArrowDown': e.preventDefault(); setVolume((v) => Math.max(0, Math.round((v - 0.05) * 100) / 100)); return
+        case 'KeyN': playerActionsRef.current.next(true); return
+        case 'KeyP': playerActionsRef.current.prev(true); return
+        case 'KeyM': setVolume((v) => (v > 0 ? 0 : 0.8)); return
+        default: return
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -1098,6 +1217,7 @@ export default function App2() {
       // Без обложки карточка рисует монограмму — хаб её уже отдаёт, терялась здесь.
       cover: m.cover || '',
       reason: m.reason,
+      why: m.why,
     })),
     [mix],
   )
@@ -1300,7 +1420,7 @@ export default function App2() {
                         </div>
                       ))
                     : mixItems.map((it, i) => (
-                        <button key={it.key} className="card" data-tip={it.reason || 'из твоего вкуса'} aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')} onClick={() => playItem(mixItems, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview })}>
+                        <button key={it.key} className="card" data-tip={it.why?.text || it.reason || 'из твоего вкуса'} aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')} onClick={() => playItem(mixItems, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview })}>
                           <div className="card-art mix-art" style={it.cover ? { ...monoGrad(it.title), backgroundImage: 'url(' + artUrl(it.cover) + ')', backgroundSize: 'cover', backgroundPosition: 'center' } : monoGrad(it.title)}>
                             <span className="mix-mono">{monoOf(it.title)}</span>
                             <SourceBadge card item={it} />
@@ -1321,7 +1441,8 @@ export default function App2() {
                       className="card"
                       aria-label={h.title + (h.artist ? ' — ' + h.artist : '')}
                       onClick={() => {
-                        const items = hist.map((x) => ({ key: 'h:' + x.artist + '|' + x.title, title: x.title, artist: x.artist, cover: x.cover, songId: x.songId, ymId: x.ymId, source: x.source }))
+                        // scUrl из истории: иначе SoundCloud-трек переигрывается через YouTube.
+                        const items = hist.map((x) => ({ key: 'h:' + x.artist + '|' + x.title, title: x.title, artist: x.artist, cover: x.cover, songId: x.songId, ymId: x.ymId, source: x.source, scUrl: x.scUrl }))
                         playItem(items, hist.findIndex((x) => x.artist === h.artist && x.title === h.title))
                       }}
                     >
@@ -1836,6 +1957,7 @@ export default function App2() {
         <>
           <div className="pick-back" onClick={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); setCtxMenu(null) }} />
           <div className="ctx-menu" style={{ left: Math.min(ctxMenu.x, Math.max(16, window.innerWidth - 240)), top: Math.min(ctxMenu.y, Math.max(16, window.innerHeight - 200)) }}>
+            <button className="ctx-row" onClick={() => { const c = ctxMenu; if (!c) return; const it = c.item; setCtxMenu(null); playNext(it) }}>Играть следующим</button>
             <button className="ctx-row" onClick={() => { const c = ctxMenu; if (c) openPick({ ...c.item }, c.x, c.y) }}>В плейлист…</button>
             <button className="ctx-row" onClick={() => {
               const c = ctxMenu
@@ -1848,7 +1970,7 @@ export default function App2() {
               <button className="ctx-row" onClick={() => { const c = ctxMenu; if (!c) return; const id = String(c.item.key || '').slice(4); setCtxMenu(null); startWave(id) }}>Радио от трека</button>
             )}
             {ctxMenu.item.title && (
-              <button className="ctx-row" onClick={() => { const c = ctxMenu; if (!c?.item.title) return; const artist = c.item.artist || ''; const title = c.item.title; const cover = c.item.cover; setCtxMenu(null); startWaveByTrack(artist, title, cover) }}>Моя волна по треку</button>
+              <button className="ctx-row" onClick={() => { const c = ctxMenu; if (!c?.item.title) return; const artist = c.item.artist || ''; const title = c.item.title; const cover = c.item.cover; setCtxMenu(null); startWaveByTrack(artist, title, cover, c.item.scUrl) }}>Моя волна по треку</button>
             )}
             {ctxMenu.fromPlaylist && plOpen && (
               <button className="ctx-row" onClick={async () => {

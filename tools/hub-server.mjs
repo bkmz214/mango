@@ -8,9 +8,11 @@ import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { indexAll } from './embed.mjs'
-import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey } from './rank.mjs'
+import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes } from './rank.mjs'
 import { openCatalog, countWithVectors, findByKey, getVector, normalizeKey, listWithVectors, upsertTrack, setVector } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
+import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru.mjs'
+import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, READY_EVIDENCE } from './wave-catalog.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
@@ -113,28 +115,28 @@ function pruneJobs() {
   }
 }
 
-// --- TTL кэша yt-аудио: .tmp/audio/yt не должен пухнуть ---
-const YT_CACHE_TTL = 48 * 3600 * 1000
-const YT_CACHE_MAX = 400
+// --- Кэш yt-аудио: вытеснение по ОБЪЁМУ, а не по возрасту ---
+// Правило площадок: сколько влезло — столько и живёт, вытесняется самый
+// давний. Логика вынесена в tools/cache-lru.mjs, чтобы её можно было
+// покрыть тестами (tools/cache-lru.test.mjs) и переиспользовать.
+const YT_CACHE_CAP_MB = capMbFromEnv()
+const YT_CACHE_CAP = YT_CACHE_CAP_MB * 1024 * 1024
+
+function ytCacheDir() {
+  return path.join(audioCacheDir(), 'yt')
+}
+
 function pruneAudioCache() {
-  try {
-    const dir = path.join(audioCacheDir(), 'yt')
-    const rows = []
-    for (const n of fs.readdirSync(dir)) {
-      try {
-        const p = path.join(dir, n)
-        const st = fs.statSync(p)
-        if (st.isFile()) rows.push({ p, t: st.mtimeMs })
-      } catch { /* пропуск */ }
-    }
-    rows.sort((a, b) => b.t - a.t)
-    const now = Date.now()
-    for (let i = 0; i < rows.length; i++) {
-      if (now - rows[i].t > YT_CACHE_TTL || i >= YT_CACHE_MAX) {
-        try { fs.rmSync(rows[i].p, { force: true }) } catch { /* ignore */ }
-      }
-    }
-  } catch { /* каталога ещё нет */ }
+  return evictLru(ytCacheDir(), YT_CACHE_CAP)
+}
+
+/** Сколько сейчас занято и сколько разрешено — для /perf и настроек. */
+function audioCacheStats() {
+  // Кэшей два: yt (файлы после yt-dlp) и sc (SoundCloud через HLS).
+  // Потолок общий — иначе они по отдельности не ограничивают диск.
+  const yt = dirCacheStats(ytCacheDir())
+  const sc = dirCacheStats(path.join(audioCacheDir(), 'sc'))
+  return { files: yt.files + sc.files, bytes: yt.bytes + sc.bytes, capBytes: YT_CACHE_CAP, capMb: YT_CACHE_CAP_MB }
 }
 
 // --- каталог: много песен, похожих по названию ---
@@ -401,7 +403,9 @@ async function handle(req, res) {
     const size = Object.keys(index).length
     if (!size) return { ready: false, evidence: 0, results: [], source: 'local' }
     // Профиль — из каталога: 84 события матчатся в 4705 треков, а не в 49 локальных.
-    const built = buildProfile(db, events, { libVectors: cache })
+    // seedVecs: векторы треков вне каталога (SoundCloud). Без них прослушивание
+    // SC-трека не влияло на профиль — событие есть, вектора не находилось.
+    const built = buildProfile(db, eventsWithDislikes(events), { libVectors: cache, seedVectors: seedVecs })
     const profile = built.vec ? { v: centerVector(m, built.vec) || built.vec, evidence: built.evidence } : null
     const mix = rankMix({
       events,
@@ -1270,23 +1274,11 @@ function ytFormat(quality) {
   return quality === 'eco' ? 'bestaudio[abr<=128]/bestaudio[ext=m4a]/bestaudio' : 'bestaudio[ext=m4a]/bestaudio'
 }
 
-// Кэш скачанного не растёт бесконечно: LRU по mtime, потолок из MANGO_YT_CACHE_MB.
-const YT_CACHE_CAP = Number(process.env.MANGO_YT_CACHE_MB || 4000) * 1024 * 1024
+// Чистка после каждой загрузки — тот же объёмный LRU, что и по расписанию.
+// (Раньше здесь был второй, независимый потолок 4000 МБ — два правила на один
+// каталог конфликтовали: TTL 48 ч удалял то, что объёмное правило сохраняло.)
 function evictYtCache(dir) {
-  try {
-    const files = fs.readdirSync(dir).map((f) => {
-      const p = path.join(dir, f)
-      const s = fs.statSync(p)
-      return { p, size: s.size, mtime: s.mtimeMs }
-    })
-    let total = files.reduce((a, b) => a + b.size, 0)
-    if (total <= YT_CACHE_CAP) return
-    files.sort((a, b) => a.mtime - b.mtime)
-    for (const f of files) {
-      if (total <= YT_CACHE_CAP * 0.85) break
-      try { fs.rmSync(f.p); total -= f.size } catch { /* файл занят — пропускаем */ }
-    }
-  } catch { /* без чистки кэш просто больше */ }
+  evictLru(dir, YT_CACHE_CAP)
 }
 
 function ytDownload(artist, title, out, quality) {
@@ -1303,6 +1295,22 @@ function ytDownload(artist, title, out, quality) {
 }
 
 const DISLIKES_FILE = path.join(path.dirname(FEATURES), 'dislikes.json')
+
+/**
+ * Журнал событий + ручные дизлайки из data/dislikes.json.
+ *
+ * Баг, который это лечит: ручной дизлайк учитывался ТОЛЬКО как фильтр выдачи
+ * (filterDisliked), а в профиль вкуса не попадал вообще. Пользователь говорил
+ * «не надо этого артиста», выдача это соблюдала, но центроид оставался прежним —
+ * и алгоритм продолжал подсовывать похожих.
+ *
+ * Само преобразование живёт в rank.mjs (withManualDislikes), чтобы его можно было
+ * покрыть тестом: вес дизлайка -2 применяют уже buildProfile/buildProfiles.
+ */
+function eventsWithDislikes(events) {
+  return withManualDislikes(events || [], readDislikes())
+}
+
 function readDislikes() { try { return JSON.parse(fs.readFileSync(DISLIKES_FILE, 'utf8')) } catch { return [] } }
 function writeDislikes(list) { try { fs.writeFileSync(DISLIKES_FILE, JSON.stringify(list.slice(0, 500))) } catch { /* ignore */ } }
 function dislikeKey(x) { return (String(x.artist || '') + '|' + String(x.title || '')).toLowerCase() }
@@ -1385,7 +1393,9 @@ if (url.pathname === '/history' && req.method === 'POST') {
       if (!b.title) return json(res, 400, { error: 'no title' })
       const nk = (String(b.artist || '') + '|' + String(b.title)).toLowerCase()
       const list = readHistory().filter((x) => (String(x.artist || '') + '|' + String(x.title)).toLowerCase() !== nk)
-      list.unshift({ artist: b.artist || '', title: b.title || '', cover: b.cover || '', songId: b.songId || '', ymId: b.ymId || '', source: b.source || '', at: Date.now() })
+      // scUrl обязателен: без него SoundCloud-трек из истории нечем воспроизвести,
+      // и он уезжает в поиск по YouTube — часто мимо.
+      list.unshift({ artist: b.artist || '', title: b.title || '', cover: b.cover || '', songId: b.songId || '', ymId: b.ymId || '', source: b.source || '', scUrl: b.scUrl || '', at: Date.now() })
       writeHistory(list)
       return json(res, 200, { ok: true })
     } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
@@ -2173,7 +2183,7 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   if (withVectors < CATALOG_MIN) return null
   const seedId = Number(seedParam || 0)
   // Готовый вектор затравки (онлайн-трек) важнее id каталога.
-  let profile = opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : seedId ? profileFromSeed(db, seedId) : buildProfile(db, events, { libVectors: loadLibVectors() })
+  let profile = opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
   if (!seedId && !opts.seedVec) {
     // Онбординг — prior, поведение вытесняет его по мере evidence (3 трека не перебивают выбор).
     let prior = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
@@ -2192,7 +2202,7 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   let multi = null
   if (!seedId && !opts.seedVec) {
     try {
-      const built = buildProfiles(db, events, { libVectors: loadLibVectors() })
+      const built = buildProfiles(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
       if (built && built.profiles && built.profiles.length > 1) multi = built.profiles
     } catch { /* не смогли — работаем одним профилем */ }
   }
@@ -2264,18 +2274,69 @@ if (url.pathname === '/config') {
   })
 }
 
+// --- Источники: какие отвечают прямо сейчас ---
+// Приложение НЕ спрашивает «включён ли VPN/zapret» и не даёт советов: оно
+// показывает факт — какой источник отвечает и с какой задержкой. Решение,
+// чем ходить в сеть, остаётся за пользователем.
+// Проба кэшируется на 10 минут: дёргать её на каждый трек нельзя, это лишние
+// запросы к тем же серверам, которые нас же и ограничивают.
+const sourceProbe = createProbeCache()
+
+if (url.pathname === '/sources') {
+  const force = url.searchParams.get('refresh') === '1'
+  try {
+    const snap = await sourceProbe.get({ force })
+    const probes = (snap.probes || []).map((p) => {
+      const meta = SOURCES.find((s) => s.id === p.id) || {}
+      return {
+        id: p.id,
+        name: p.name,
+        ok: p.ok,
+        status: p.status,
+        ms: p.ms,
+        slow: p.slow,
+        error: p.error,
+        format: meta.format || '',
+        needsToken: !!meta.needsToken,
+        note: meta.note || '',
+      }
+    })
+    const alive = probes.filter((p) => p.ok).length
+    return json(res, 200, {
+      at: snap.at,
+      order: snap.order,
+      probes,
+      // Готовый текст для интерфейса: без советов и без слов «VPN».
+      summary: alive === 0
+        ? 'Ни один источник не отвечает'
+        : (probes[0] && probes[0].ok ? probes[0].name : 'часть источников недоступна') + ': ' + alive + ' из ' + probes.length,
+      youtubeOk: !!(probes.find((p) => p.id === 'youtube') || {}).ok,
+    })
+  } catch (e) {
+    return json(res, 500, { error: String((e && e.message) || e).slice(0, 200) })
+  }
+}
+
+// Замер скорости отдачи конкретного URL: отличает «источник заблокирован» от
+// «источник замедлен». Нужен только диагностике, в обычном воспроизведении
+// не используется — лишний трафик.
+if (url.pathname === '/sources/speed') {
+  const u = url.searchParams.get('u') || ''
+  if (!/^https:\/\//i.test(u)) return json(res, 400, { error: 'нужен http(s)-url' })
+  try {
+    const r = await sampleSpeed(u)
+    return json(res, 200, { ...r, thresholdKbps: SLOW_KBPS })
+  } catch (e) {
+    return json(res, 500, { error: String((e && e.message) || e).slice(0, 200) })
+  }
+}
+
 if (url.pathname === '/perf') {
   const db = getCatalog()
   const tracks = db ? Number(db.prepare('SELECT COUNT(*) AS n FROM tracks').get().n) : 0
   const vectors = db ? Number(db.prepare('SELECT COUNT(*) AS n FROM vectors').get().n) : 0
   const resolveEntries = Object.keys((() => { try { return JSON.parse(fs.readFileSync(path.join(process.cwd(), 'data', 'yt-resolve.json'), 'utf8')) } catch { return {} } })()).length
-  let audioFiles = 0
-  let audioBytes = 0
-  try {
-    for (const f of fs.readdirSync(path.join(audioCacheDir(), 'yt'))) {
-      try { audioFiles += 1; audioBytes += fs.statSync(path.join(audioCacheDir(), 'yt', f)).size } catch { /* файл занят */ }
-    }
-  } catch { /* кэша ещё нет */ }
+  const cacheStat = audioCacheStats()
   const mem = process.memoryUsage()
   return json(res, 200, {
     timings: perf.snapshot(),
@@ -2285,8 +2346,13 @@ if (url.pathname === '/perf') {
       search: typeof searchCache !== 'undefined' ? searchCache.size : null,
       ytUrls: ytUrlCache.size,
       ytResolves: resolveEntries,
-      audioFiles,
-      audioSize: humanBytes(audioBytes),
+      audioFiles: cacheStat.files,
+      audioSize: humanBytes(cacheStat.bytes),
+      // Сколько разрешено держать на диске и сколько занято в процентах —
+      // чтобы UI мог показать «кэш 1.2 из 3 ГБ», а не молчать.
+      audioCap: humanBytes(cacheStat.capBytes),
+      audioCapMb: cacheStat.capMb,
+      audioUsedPct: cacheStat.capBytes ? Math.round((cacheStat.bytes / cacheStat.capBytes) * 100) : 0,
     },
     memory: { rss: humanBytes(mem.rss), heap: humanBytes(mem.heapUsed) },
     embedderPaused: __embedderPaused,
@@ -2294,8 +2360,19 @@ if (url.pathname === '/perf') {
   })
 }
 
-/** Вектор трека «по требованию»: каталог -> кэш -> превью Deezer/iTunes -> эмбеддер. */
-async function resolveSeedVector(artist, title) {
+/**
+ * Вектор трека «по требованию»: каталог -> кэш -> SoundCloud -> превью Deezer/iTunes -> эмбеддер.
+ *
+ * Про «один вектор»: вектор вкуса (профиль) действительно ОДИН — он считается из истории.
+ * А здесь речь про вектор ТРЕКА: у каждого трека свой отпечаток, без него нельзя
+ * посчитать похожесть. У 4705 каталожных треков они уже посчитаны, у трека из
+ * SoundCloud — нет, поэтому считаем на месте и запоминаем в seed-vectors.json.
+ *
+ * scUrl идёт раньше превью: у SC-трека есть настоящий звук, а превью по artist+title
+ * может найти совсем другую версию (или не найти ничего).
+ */
+async function resolveSeedVector(artist, title, opts = {}) {
+  const scUrl = String(opts.scUrl || '').trim()
   const key = normalizeKey(artist, title);
   const db = getCatalog()
   const row = db ? findByKey(db, artist, title) : null
@@ -2305,6 +2382,15 @@ async function resolveSeedVector(artist, title) {
   }
   const memo = seedVecs[key]
   if (memo && memo.vec) return { vec: memo.vec, source: memo.source, cached: true }
+
+  // SoundCloud: звук уже есть — качаем через собственный /sc-audio и эмбеддим.
+  if (scUrl) {
+    try {
+      const vec = await embedFromUrl('http://127.0.0.1:4540/sc-audio?u=' + encodeURIComponent(scUrl), 'soundcloud')
+      rememberSeedVec(key, vec, 'sc', 'soundcloud')
+      return { vec, source: 'soundcloud', cached: false }
+    } catch { /* SC не отдал — падаем на превью ниже */ }
+  }
 
   let preview = ''
   let src = ''
@@ -2320,21 +2406,30 @@ async function resolveSeedVector(artist, title) {
   }
   if (!preview) return null
 
-  // Это действие пользователя, а не фон: снимаем паузу, иначе /embed ответит 503.
-  try { await fetch('http://127.0.0.1:8090/resume', { method: 'POST', signal: AbortSignal.timeout(3000) }); __embedderPaused = false } catch { /* эмбеддер не поднят */ }
   // Эмбеддер не ходит по TLS к CDN напрямую: превью отдаём через собственный прокси.
   const proxied = 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(preview)
+  const vec = await embedFromUrl(proxied, src)
+  rememberSeedVec(key, vec, 'preview', src)
+  return { vec, source: src, cached: false }
+}
+
+/**
+ * Один вызов эмбеддера по локальному URL (прокси /audio или /sc-audio).
+ * Вынесено из resolveSeedVector, потому что источников звука теперь два.
+ */
+async function embedFromUrl(url, srcTag) {
+  // Это действие пользователя, а не фон: снимаем паузу, иначе /embed ответит 503.
+  try { await fetch('http://127.0.0.1:8090/resume', { method: 'POST', signal: AbortSignal.timeout(3000) }); __embedderPaused = false } catch { /* эмбеддер не поднят */ }
   const er = await fetch('http://127.0.0.1:8090/embed', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url: proxied }),
-    signal: AbortSignal.timeout(120000),
+    body: JSON.stringify({ url }),
+    signal: AbortSignal.timeout(180000),
   })
-  if (!er.ok) throw new Error('эмбеддер: ' + er.status)
+  if (!er.ok) throw new Error('эмбеддер: ' + er.status + ' (' + srcTag + ')')
   const body = await er.json()
   if (!Array.isArray(body.vec) || !body.vec.length) throw new Error('пустой вектор')
-  rememberSeedVec(key, body.vec, body.model || 'unknown', src)
-  return { vec: body.vec, source: src, cached: false }
+  return body.vec
 }
 
 if (url.pathname === '/seed-vector') {
@@ -2343,7 +2438,7 @@ if (url.pathname === '/seed-vector') {
   const title = (url.searchParams.get('title') || '').trim()
   if (!title) return json(res, 400, { error: 'no title' })
   try {
-    const hit = await resolveSeedVector(artist, title)
+    const hit = await resolveSeedVector(artist, title, { scUrl: url.searchParams.get('u') || '' })
     if (!hit) return json(res, 404, { error: 'нет превью — нечего эмбеддить' })
     return json(res, 200, hit)
   } catch (e) {
@@ -2363,10 +2458,11 @@ if (url.pathname === '/wave') {
     // Радио от любого трека: если пришёл artist+title, достаём вектор (каталог/превью/эмбеддер).
     const seedArtist = (url.searchParams.get('seedArtist') || '').trim()
     const seedTitle = (url.searchParams.get('seedTitle') || '').trim()
+    const seedScUrl = (url.searchParams.get('scUrl') || '').trim()
     let seedVec = null
     if (!url.searchParams.get('seed') && seedArtist && seedTitle) {
       try {
-        const hit = await resolveSeedVector(seedArtist, seedTitle)
+        const hit = await resolveSeedVector(seedArtist, seedTitle, { scUrl: seedScUrl })
         if (hit && hit.vec) seedVec = Float32Array.from(hit.vec)
       } catch { seedVec = null }
     }
@@ -2493,6 +2589,133 @@ if (url.pathname === '/yt-prepare') {
   }
 }
 
+// SoundCloud как РАБОЧИЙ источник, а не только диагностика.
+//
+// Почему файл, а не стрим: SoundCloud отдаёт HLS (playlist.m3u8), а Chromium
+// в <audio> его не играет — нужен hls.js, то есть новая зависимость ради
+// одного источника. Поэтому качаем трек в кэш и отдаём файл: первый запуск
+// ~3–8 с, второй — мгновенно, плюс появляется офлайн-копия. Потолок и
+// вытеснение — тот же LRU, что у yt-кэша.
+const scDownloading = (globalThis.__scDownloading ||= new Map())
+
+/**
+ * Фолбэк «YouTube недоступен → SoundCloud».
+ *
+ * Зачем: без zapret/VPN YouTube может не отвечать вообще, и тогда каталожный
+ * трек не играет ничем — хотя тот же трек часто лежит на SoundCloud. Пользователь
+ * просил именно это: если основной источник недоступен, брать из доступных.
+ *
+ * Никаких советов и модалок: тихо берём другой источник. Если и он молчит —
+ * отдаём ошибку, как раньше.
+ */
+const scPickCache = (globalThis.__scPickCache ||= new Map())
+async function scFindTrack(artist, title) {
+  const ckey = (artist + '|' + title).toLowerCase()
+  const hit = scPickCache.get(ckey)
+  if (hit && Date.now() - hit.at < 6 * 3600 * 1000) return hit.url
+  const q = (artist + ' ' + title).trim()
+  const items = await scSearch(q, 6).catch(() => [])
+  if (!items.length) return ''
+  // Тот же принцип, что у ytPick: заголовок важнее канала, длительность — подсказка.
+  const wantT = normWords(title)
+  let best = null
+  let bestScore = -1
+  for (const it of items) {
+    if (!it.url) continue
+    const have = normWords(it.title)
+    let score = diceSim(wantT, have) * 3
+    if (artist && normWords(it.artist).includes(normWords(artist))) score += 1
+    if (score > bestScore) { bestScore = score; best = it }
+  }
+  if (!best) return ''
+  if (scPickCache.size > 300) scPickCache.delete(scPickCache.keys().next().value)
+  scPickCache.set(ckey, { url: best.url, at: Date.now() })
+  return best.url
+}
+
+function scCacheFile(trackUrl) {
+  const dir = path.join(audioCacheDir(), 'sc')
+  fs.mkdirSync(dir, { recursive: true })
+  const key = crypto.createHash('sha1').update(String(trackUrl)).digest('hex').slice(0, 32)
+  return path.join(dir, key + '.m4a')
+}
+
+function scDownload(trackUrl, file) {
+  return new Promise((resolve, reject) => {
+    const tmp = file.replace(/\.m4a$/, '.part.m4a')
+    execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist',
+      '-f', 'bestaudio[abr<=160]/bestaudio', '-o', tmp, trackUrl],
+      { timeout: 180000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
+      (err) => {
+        if (err) { try { fs.rmSync(tmp, { force: true }) } catch { /* ignore */ } return reject(err) }
+        try {
+          if (!fs.existsSync(tmp)) return reject(new Error('soundcloud: файл не создан'))
+          fs.renameSync(tmp, file)
+          evictYtCache(path.dirname(file))
+          resolve(file)
+        } catch (e) { reject(e) }
+      })
+  })
+}
+
+/**
+ * Отдача аудиофайла с поддержкой Range (перемотка и повторный старт).
+ * Вынесено, потому что файлов теперь два типа: /sc-audio и SC-фолбэк в /yt-audio.
+ */
+function streamFile(res, req, file) {
+  let stat
+  try { stat = fs.statSync(file) } catch { return json(res, 404, { error: 'нет файла' }) }
+  const size = stat.size
+  const send = (from, to) => {
+    const stream = fs.createReadStream(file, { start: from, end: to })
+    stream.on('error', () => { try { res.destroy() } catch { /* ignore */ } })
+    res.on('close', () => stream.destroy())
+    stream.pipe(res)
+  }
+  const range = req.headers.range
+  if (range) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range)
+    let from = Number((m && m[1]) || 0)
+    let to = m && m[2] ? Number(m[2]) : size - 1
+    if (!Number.isFinite(from) || from < 0) from = 0
+    if (!Number.isFinite(to) || to >= size) to = size - 1
+    if (from >= size || to < from) {
+      res.writeHead(416, { 'Content-Range': 'bytes */' + size })
+      res.end()
+      return
+    }
+    res.writeHead(206, {
+      'Content-Type': 'audio/mp4',
+      'Accept-Ranges': 'bytes',
+      'Content-Range': 'bytes ' + from + '-' + to + '/' + size,
+      'Content-Length': String(to - from + 1),
+      'Cache-Control': 'no-store',
+    })
+    return send(from, to)
+  }
+  res.writeHead(200, { 'Content-Type': 'audio/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': String(size), 'Cache-Control': 'no-store' })
+  return send(0, size - 1)
+}
+
+if (url.pathname === '/sc-audio') {
+  markPlayback()
+  const trackUrl = url.searchParams.get('u') || ''
+  if (!/^https?:\/\//i.test(trackUrl)) return json(res, 400, { error: 'нужен url трека' })
+  const file = scCacheFile(trackUrl)
+  if (!fs.existsSync(file)) {
+    let pending = scDownloading.get(file)
+    if (!pending) {
+      pending = scDownload(trackUrl, file)
+      scDownloading.set(file, pending)
+      pending.catch(() => {}).finally(() => scDownloading.delete(file))
+    }
+    try { await pending } catch (e) {
+      return json(res, 502, { error: String((e && e.message) || e).slice(0, 160) })
+    }
+  }
+  return streamFile(res, req, file)
+}
+
 if (url.pathname === '/yt-stream') {
   markPlayback()
   // Быстрый старт: не качаем файл целиком, а отдаём редирект на прокси с прямым URL.
@@ -2540,7 +2763,22 @@ if (url.pathname === '/yt-audio') {
     try {
       await pending
     } catch (e) {
-      return json(res, 502, { error: String(e.message || e).slice(0, 160) })
+      // YouTube не отдал — пробуем SoundCloud, прежде чем сдаваться.
+      const scUrl = await scFindTrack(artist, title).catch(() => '')
+      if (!scUrl) return json(res, 502, { error: String(e.message || e).slice(0, 160) })
+      const scFile = scCacheFile(scUrl)
+      if (!fs.existsSync(scFile)) {
+        let sp = scDownloading.get(scFile)
+        if (!sp) {
+          sp = scDownload(scUrl, scFile)
+          scDownloading.set(scFile, sp)
+          sp.catch(() => {}).finally(() => scDownloading.delete(scFile))
+        }
+        try { await sp } catch (e2) {
+          return json(res, 502, { error: 'нет ни YouTube, ни SoundCloud: ' + String((e2 && e2.message) || e2).slice(0, 120) })
+        }
+      }
+      return streamFile(res, req, scFile)
     }
   }
   let stat
@@ -2858,8 +3096,11 @@ if (url.pathname === '/yt-url') {
       try {
         const body = JSON.parse(raw || '{}')
         const srcId = String(body.id || '')
-        // ym-трек приходит целиком в теле (ym:<track>:<album>), deezer-id у него нет
-        const meta = body.id && !srcId.startsWith('ym:') && !srcId.startsWith('yt:') ? await deezerTrack(body.id) : body
+        // ym-трек приходит целиком в теле (ym:<track>:<album>), deezer-id у него нет.
+        // sc: и yt: тоже приходят с готовым url — в Deezer за ними ходить нельзя,
+        // иначе SoundCloud-трек падал с «deezer track sc:… not found».
+        const passthrough = srcId.startsWith('ym:') || srcId.startsWith('yt:') || srcId.startsWith('sc:')
+        const meta = body.id && !passthrough ? await deezerTrack(body.id) : body
         if (!meta?.title) return json(res, 400, { error: 'нет title' })
         pruneJobs()
         const id = 'job' + ++seq
