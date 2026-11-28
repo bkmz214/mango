@@ -20,6 +20,11 @@ const REPORT = path.join(process.cwd(), '.tmp', 'cover-report.json')
 
 const argv = process.argv.slice(2)
 const FORCE = argv.includes('--force')
+// --dry — показать, что нашлось бы, и не трогать файлы.
+const DRY = argv.includes('--dry')
+// --only <подстрока> — трогать только файлы, в имени которых она есть.
+const oi = argv.indexOf('--only')
+const ONLY = oi >= 0 ? String(argv[oi + 1] || '') : ''
 const li = argv.indexOf('--limit')
 const LIMIT = li >= 0 ? Math.max(0, parseInt(argv[li + 1] || '0', 10) || 0) : 0
 
@@ -37,13 +42,14 @@ function walk(dir) {
 
 async function probe(file) {
   try {
-    const { stdout } = await run(FFPROBE, ['-v', 'error', '-show_entries', 'format_tags=title,artist,album,album_artist',
+    const { stdout } = await run(FFPROBE, ['-v', 'error', '-show_entries', 'format_tags=title,artist,album,album_artist,duration',
       '-show_entries', 'stream=index,codec_type', '-of', 'json', file])
     const j = JSON.parse(stdout || '{}')
     const tags = (j.format && j.format.tags) || {}
     const streams = j.streams || []
-    return { tags, hasPic: streams.some((s) => s.codec_type === 'video'), ok: true }
-  } catch (e) { return { tags: {}, hasPic: false, ok: false, err: e.message } }
+    const duration = Math.round(Number((j.format && j.format.duration) || 0))
+    return { tags, duration, hasPic: streams.some((s) => s.codec_type === 'video'), ok: true }
+  } catch (e) { return { tags: {}, duration: 0, hasPic: false, ok: false, err: e.message } }
 }
 
 function parseName(file) {
@@ -59,7 +65,17 @@ function parseName(file) {
 const norm = (x) => (x || '').toLowerCase().replace(/[^a-zа-яё0-9]+/gi, ' ').trim()
 const toks = (x) => norm(x).split(' ').filter((w) => w.length > 1)
 
-function pick(list, artist, title) {
+// Разброс длительности: чужой трек с тем же названием почти всегда другой длины.
+const DUR_TOLERANCE = 15
+
+/** Доля слов одной строки, найденных в другой (0..1). Пустой список — 0, а не 1:
+ *  раньше пустой artist давал as=1 и любой чужой трек проходил по названию. */
+function overlap(words, hay) {
+  if (!words.length) return 0
+  return words.filter((w) => hay.includes(w)).length / words.length
+}
+
+function pick(list, artist, title, duration) {
   const wantT = toks(title)
   const wantA = toks(artist)
   let best = null
@@ -68,31 +84,58 @@ function pick(list, artist, title) {
     if (!r || !r.cover) continue
     const rt = norm(r.title)
     const ra = norm(r.artist)
-    let ts = 1
-    if (wantT.length) ts = wantT.filter((w) => rt.includes(w)).length / wantT.length
-    let as = 1
-    if (wantA.length) as = wantA.filter((w) => ra.includes(w)).length / wantA.length
-    const score = ts * 0.65 + as * 0.35
-    if (ts >= 0.6 && score > bestScore) { best = r; bestScore = score }
+    const ts = overlap(wantT, rt)
+    if (ts < 0.6) continue
+    // Артист — обязательное условие: без него «Зачем» от АДЛИН получал обложку
+    // «Зачем» от Natsajk. Засчитываем, если слова совпали в любую сторону
+    // (в источнике артист бывает с фитом через запятую).
+    // Если артиста в имени файла нет вовсе — не угадываем: чужая обложка хуже
+    // честной заглушки.
+    if (!wantA.length) continue
+    const as = Math.max(overlap(wantA, ra), overlap(toks(r.artist), norm(artist)))
+    if (as < 0.5) continue
+    // Длительность: если источник её знает и расхождение больше допуска — мимо.
+    const d = Math.round(Number(r.duration) || 0)
+    if (duration && d && Math.abs(d - duration) > DUR_TOLERANCE) continue
+    // Из прошедших фильтры выбираем самого близкого по длительности.
+    const durScore = duration && d ? 1 - Math.min(1, Math.abs(d - duration) / 60) : 0.5
+    const score = ts * 0.5 + as * 0.3 + durScore * 0.2
+    if (score > bestScore) { best = r; bestScore = score }
   }
   return best
 }
 
-async function findCover(artist, title) {
+/** Поиск в каталоге хаба (Яндекс / Deezer / iTunes через его же роуты).
+ *  Третий источник добавлен потому, что у редких slowed/remix-треков iTunes и
+ *  Deezer обложку не отдают, а каталог хаба её находит. */
+async function hubSearch(q) {
+  const r = await fetch('http://127.0.0.1:4540/search?q=' + encodeURIComponent(q), { signal: AbortSignal.timeout(9000) })
+  if (!r.ok) throw new Error('hub ' + r.status)
+  const j = await r.json()
+  return Array.isArray(j && j.results) ? j.results : []
+}
+
+async function findCover(artist, title, duration) {
   const queries = [artist + ' ' + title, title, artist + ' ' + title.split(/\s*[-–—]\s*/)[0]].filter(Boolean)
   const seen = new Set()
   for (const q of queries) {
     if (seen.has(q)) continue
     seen.add(q)
     try {
-      const hit = pick(await itunesSearch(q, 8), artist, title)
+      const hit = pick(await itunesSearch(q, 8), artist, title, duration)
       if (hit) return { url: hit.cover, src: 'itunes', match: hit.title }
     } catch { /* следующий источник */ }
   }
   for (const q of queries) {
     try {
-      const hit = pick(await deezerSearch(q, 10), artist, title)
+      const hit = pick(await deezerSearch(q, 10), artist, title, duration)
       if (hit) return { url: hit.cover, src: 'deezer', match: hit.title }
+    } catch { /* пропуск */ }
+  }
+  for (const q of queries) {
+    try {
+      const hit = pick(await hubSearch(q), artist, title, duration)
+      if (hit) return { url: hit.cover, src: 'hub:' + (hit.source || '?'), match: hit.title }
     } catch { /* пропуск */ }
   }
   return null
@@ -169,6 +212,12 @@ async function tagFile(file, meta, coverBuf) {
   }
 }
 
+export { pick, overlap, parseName, DUR_TOLERANCE }
+
+const isMain = process.argv[1] && process.argv[1].endsWith('fix-covers.mjs')
+if (isMain) { main().catch((e) => { console.error('ошибка: ' + (e && e.message || e)); process.exit(1) }) }
+
+async function main() {
 const usedAlbums = new Set()
 function albumFor(artist, title) {
   let album = title
@@ -178,25 +227,32 @@ function albumFor(artist, title) {
   return album
 }
 
-const files = walk(LIB).sort()
+const files = walk(LIB).sort().filter((f) => !ONLY || path.basename(f).includes(ONLY))
 const target = LIMIT > 0 ? files.slice(0, LIMIT) : files
 const report = { total: files.length, target: target.length, force: FORCE, taggedWithCover: 0, taggedNoCover: 0, skippedHasCover: 0, failed: 0, noSource: [], failedFiles: [], albums: [] }
 
 for (const file of target) {
   const base = path.basename(file)
   try {
-    if (!FORCE && (await probe(file)).hasPic) { report.skippedHasCover++; console.log('есть обложка, пропуск: ' + base); continue }
+    const info = await probe(file)
+    if (!FORCE && info.hasPic) { report.skippedHasCover++; console.log('есть обложка, пропуск: ' + base); continue }
     const parsed = parseName(file)
     const album = albumFor(parsed.artist, parsed.title)
     const meta = { title: parsed.title, artist: parsed.artist, album, album_artist: parsed.artist }
     let coverBuf = null
-    const found = await findCover(parsed.artist, parsed.title)
+    const found = await findCover(parsed.artist, parsed.title, info.duration)
     if (found) {
       try { coverBuf = await fetchImage(found.url) } catch (e) {
         report.failedFiles.push({ file: base, stage: 'download', error: String(e && e.message || e).slice(0, 120) })
       }
     } else {
       report.noSource.push(base)
+    }
+    if (DRY) {
+      report.albums.push({ file: base, artist: meta.artist, title: meta.title, album: meta.album, cover: found ? found.src : null, match: found ? found.match : null, duration: info.duration })
+      if (found) report.taggedWithCover++; else report.taggedNoCover++
+      console.log((found ? 'нашлось(' + found.src + '): ' + base + ' ← "' + found.match + '"' : 'НЕ нашлось: ' + base))
+      continue
     }
     await tagFile(file, meta, coverBuf)
     const check = await probe(file)
@@ -224,3 +280,4 @@ fs.writeFileSync(REPORT, JSON.stringify(report, null, 1))
 console.log('итог: всего ' + report.total + ', в прогоне ' + report.target + ', с обложкой ' + report.taggedWithCover +
   ', без обложки(теги проставлены) ' + report.taggedNoCover + ', пропущено (уже были) ' + report.skippedHasCover +
   ', ошибок ' + report.failed + ', уникальных альбомов ' + new Set(report.albums.map((a) => a.album)).size)
+}
