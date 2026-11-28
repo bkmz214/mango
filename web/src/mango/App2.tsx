@@ -187,6 +187,14 @@ function stationIcon(name: string): LucideIcon {
   return Music
 }
 
+/** 1 раз / 2 раза / 5 раз — иначе получается «2 раз». */
+function times(n: number): string {
+  const n10 = n % 10, n100 = n % 100
+  if (n10 === 1 && n100 !== 11) return n + ' раз'
+  if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return n + ' раза'
+  return n + ' раз'
+}
+
 /** «A, B, C, D» -> «A, B +2», чтобы строка артистов не разъезжалась. */
 function shortArtists(raw?: string) {
   const list = String(raw || '').split(',').map((x) => x.trim()).filter(Boolean)
@@ -424,6 +432,24 @@ export default function App2() {
   const [ask, setAsk] = useState<{ text: string; hint?: string; ok: string; run: () => void | Promise<void> } | null>(null)
   const askRef = useRef<HTMLDivElement>(null)
   useDismiss(!!ask, () => setAsk(null), askRef, true)
+  // «Почему этот трек»: не третья строка в карточке (владелец против), а значок
+  // и раскрывающиеся цифры по клику.
+  const [whyPop, setWhyPop] = useState<{ x: number; y: number; key: string; why: Why } | null>(null)
+  const whyRef = useRef<HTMLDivElement>(null)
+  useDismiss(!!whyPop, () => setWhyPop(null), whyRef, false)
+  useLayoutEffect(() => {
+    const el = whyRef.current
+    if (!el || !whyPop) return
+    const pad = 12
+    const w = el.offsetWidth || 260
+    const h = el.offsetHeight || 160
+    let x = whyPop.x
+    let y = whyPop.y
+    if (x + w + pad > window.innerWidth) x = window.innerWidth - w - pad
+    if (y + h + pad > window.innerHeight) y = whyPop.y - h - 44
+    el.style.left = Math.max(pad, x) + 'px'
+    el.style.top = Math.max(pad, y) + 'px'
+  }, [whyPop])
   const tip = useTipLayer()
   const ctxMenuRef = useRef<HTMLDivElement>(null)
   const pickRef = useRef<HTMLDivElement>(null)
@@ -1554,15 +1580,30 @@ export default function App2() {
                         </div>
                       ))
                     : mixItems.map((it, i) => (
-                        <button key={it.key} className="card" data-tip={it.why?.text || it.reason || 'из твоего вкуса'} aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')} onClick={() => playItem(mixItems, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview })}>
-                          <div className="card-art mix-art" style={it.cover ? { ...monoGrad(it.title), backgroundImage: 'url(' + artUrl(it.cover) + ')', backgroundSize: 'cover', backgroundPosition: 'center' } : monoGrad(it.title)}>
-                            <span className="mix-mono">{monoOf(it.title)}</span>
-                            <SourceBadge card item={it} />
-                            <span className="card-play" aria-hidden="true" />
-                          </div>
-                          <div className="card-title">{it.title}</div>
-                          <div className="card-sub">{shortArtists(it.artist)}</div>
-                        </button>
+                        <div key={it.key} className="card-wrap">
+                          <button className="card" data-tip={it.why?.text || it.reason || 'из твоего вкуса'} aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')} onClick={() => playItem(mixItems, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview })}>
+                            <div className="card-art mix-art" style={it.cover ? { ...monoGrad(it.title), backgroundImage: 'url(' + artUrl(it.cover) + ')', backgroundSize: 'cover', backgroundPosition: 'center' } : monoGrad(it.title)}>
+                              <span className="mix-mono">{monoOf(it.title)}</span>
+                              <SourceBadge card item={it} />
+                              <span className="card-play" aria-hidden="true" />
+                            </div>
+                            <div className="card-title">{it.title}</div>
+                            <div className="card-sub">{shortArtists(it.artist)}</div>
+                          </button>
+                          {it.why && (
+                            <button
+                              className={'why-dot' + (whyPop?.key === it.key ? ' on' : '')}
+                              aria-label={'Почему этот трек: ' + it.title}
+                              aria-expanded={whyPop?.key === it.key}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                if (whyPop?.key === it.key) { setWhyPop(null); return }
+                                const r = e.currentTarget.getBoundingClientRect()
+                                setWhyPop({ x: r.left - 6, y: r.bottom + 8, key: it.key, why: it.why! })
+                              }}
+                            />
+                          )}
+                        </div>
                       ))}
                 </Rail>
               )}
@@ -2330,6 +2371,32 @@ export default function App2() {
             </div>
           </div>
         </>
+      )}
+
+      {whyPop && (
+        <div className="why-pop" ref={whyRef} role="dialog" aria-label="Почему этот трек">
+          <div className="why-head">Почему этот трек</div>
+          <div className="why-row">
+            <span>Похоже на твой вкус</span>
+            <b>{Math.round((whyPop.why.similarity || 0) * 100)}%</b>
+          </div>
+          <div className="why-bar"><i style={{ width: Math.max(2, Math.round((whyPop.why.similarity || 0) * 100)) + '%' }} /></div>
+          <div className="why-row">
+            <span>Слушал</span>
+            <b>{whyPop.why.plays ? times(whyPop.why.plays) : 'ни разу'}</b>
+          </div>
+          <div className="why-row">
+            <span>Последний раз</span>
+            <b>{whyPop.why.lastPlayedDays == null ? '—' : whyPop.why.lastPlayedDays + ' дн. назад'}</b>
+          </div>
+          <div className="why-row">
+            <span>Артист был</span>
+            <b>{whyPop.why.artistLastDays == null ? 'впервые' : whyPop.why.artistLastDays + ' дн. назад'}</b>
+          </div>
+          {whyPop.why.artistDislikes > 0 && (
+            <div className="why-note">Этот артист у тебя в дизлайках — в волну почти не попадает</div>
+          )}
+        </div>
       )}
 
       {tip && (
