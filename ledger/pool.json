@@ -1,6 +1,5 @@
 {
   "tasks": {
-    "20261128-1328-dac9-ui": {"category": "界面打磨", "created": "2026-11-28 13:28:05", "creator": "e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57", "creator_name": "bkmz214", "finished": null, "owner": null, "owner_name": null, "started": null, "status": "open", "tags": ["UI", "дизайн", "вёрстка"], "title": "Доводка дизайна UI", "updated": "2026-11-28 13:28:05", "worklog": "worklog/202611/28-1328-dac9-ui.md"}
   },
   "version": "20261022000000"
 }
