@@ -74,7 +74,7 @@ button:focus:not(:focus-visible) { outline: none; }
   font-size: 20px;
 }
 .brand-name { font-size: 17px; font-weight: 800; letter-spacing: .04em; }
-.brand-sub { font-size: 10.5px; letter-spacing: .18em; color: var(--txt-3); text-transform: uppercase; }
+.brand-sub { font-size: 11px; letter-spacing: .18em; color: var(--txt-3); text-transform: uppercase; }
 
 .nav { display: flex; flex-direction: column; gap: 3px; }
 .nav-btn {
@@ -91,6 +91,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; }
 .dot-row { display: flex; align-items: center; gap: 9px; font-size: 12.5px; color: var(--txt-2); padding: 0 13px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: rgba(255,255,255,.28); }
+.dot.idle { background: transparent; box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.34); }
 .dot.ok { background: #63d67f; }
 .dot.bad { background: #ff5a4e; }
 
@@ -117,12 +118,22 @@ button:focus:not(:focus-visible) { outline: none; }
   animation: fadeIn var(--dur-1) var(--ease);
   position: absolute; top: calc(100% + 8px); left: 0; right: 0; z-index: 60;
   background: var(--card); border: 1px solid var(--line-2); border-radius: 16px;
-  padding: 6px; box-shadow: var(--shadow); max-height: 420px; overflow: auto;
+  padding: 6px; box-shadow: var(--shadow); max-height: 396px; overflow: auto; scrollbar-width: thin;
 }
 .sugg-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 10px; border-radius: 11px; text-align: left; }
 .sugg-row:hover { background: rgba(255,255,255,.07); }
 .sugg-title { font-size: 14px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sugg-sub { font-size: 12px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.field {
+  height: 44px; padding: 0 16px; border-radius: 999px;
+  background: var(--card-hi); color: var(--txt);
+  border: 1px solid var(--line-2);
+  font: inherit; font-size: 13.5px; min-width: 0; outline: none;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+.field::placeholder { color: var(--txt-3); }
+.field:focus { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: var(--card); }
 
 .btn {
   height: 40px; padding: 0 18px; border-radius: 999px;
@@ -159,15 +170,19 @@ button:focus:not(:focus-visible) { outline: none; }
 .hero-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: opacity var(--dur-2) var(--ease); }
 .hero-meta { flex: 1; min-width: 0; }
 .hero-kicker { font-size: 11px; letter-spacing: .18em; text-transform: uppercase; color: var(--mango); margin-bottom: 8px; }
-.hero-title { font-size: 40px; font-weight: 800; letter-spacing: -.02em; line-height: 1.06; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.hero-title { font-size: 40px; font-weight: 800; letter-spacing: -.02em; line-height: 1.14; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .hero-sub { margin-top: 8px; font-size: 14.5px; color: var(--txt-2); }
+/* Два ряда: основное действие + выбор источника, ниже — тонкая настройка.
+   Один общий flex-wrap на 1100px менял порядок («Большой экран» выше «новизны»). */
 .hero-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.hero-actions-2 { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+.hero-actions-2 .wave-novelty { margin-left: 0; }
 
 .rail-head { display: flex; align-items: baseline; justify-content: space-between; margin: 24px 0 12px; }
 .rail-title { font-size: 20px; font-weight: 750; letter-spacing: -.01em; }
 .rail-more { font-size: 12.5px; color: var(--txt-3); }
 .rail-hint { font-size: 12.5px; color: var(--txt-3); margin: -6px 0 12px; }
-.rail { display: grid; grid-auto-flow: column; grid-auto-columns: 168px; gap: 16px; overflow-x: auto; padding-bottom: 6px; }
+.rail { display: grid; grid-auto-flow: column; grid-auto-columns: 168px; gap: 16px; overflow-x: auto; padding-bottom: 12px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.22) transparent; }
 .rail.st { grid-auto-columns: 156px; }
 .st-card {
   position: relative; overflow: hidden; width: 100%; aspect-ratio: 4/3;
@@ -196,7 +211,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .st-ghost svg { width: 100%; height: 100%; }
 .st-card:hover .st-ghost { opacity: .2; transform: rotate(-4deg); }
 .st-card:hover .st-mark { transform: translateY(-1px) scale(1.07); opacity: 1; }
-.st-name { position: relative; font-size: 15px; font-weight: 700; letter-spacing: -.012em; line-height: 1.15; color: #f4f1f8; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.st-name { position: relative; font-size: 15px; font-weight: 700; letter-spacing: -.012em; line-height: 1.15; color: #f4f1f8; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .st-play { position: absolute; right: 11px; bottom: 11px; width: 28px; height: 28px; border-radius: 50%; background: var(--mango); color: #16101c; display: grid; place-items: center; opacity: 0; transform: translateY(5px); transition: opacity var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
 .st-card:hover .st-play { opacity: 1; transform: translateY(0); }
 .st-card { padding: 0; }
@@ -204,10 +219,14 @@ button:focus:not(:focus-visible) { outline: none; }
 .st-card .st-mark svg { width: 18px; height: 18px; }
 .st-card .st-ghost, .st-card.va .st-ghost, .st-card.vb .st-ghost, .st-card.vc .st-ghost { right: 7%; bottom: 7%; width: 50%; height: 50%; transform: none; opacity: .15; }
 .st-card:hover .st-ghost { opacity: .24; transform: rotate(-6deg); }
-.st-card .st-name, .st-card.va .st-name, .st-card.vb .st-name, .st-card.vc .st-name { position: absolute; left: 12px; right: 46px; top: 11px; bottom: auto; font-size: 13px; line-height: 1.2; font-weight: 700; text-align: left; text-shadow: none; color: var(--txt); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.st-card .st-name, .st-card.va .st-name, .st-card.vb .st-name, .st-card.vc .st-name { position: absolute; left: 12px; right: 46px; top: 11px; bottom: auto; font-size: 13px; line-height: 1.2; font-weight: 700; text-align: left; text-shadow: none; color: var(--txt); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .st-card .st-play { right: 10px; bottom: 10px; width: 26px; height: 26px; }
 .st-card::after { background: none; }
-.rail::-webkit-scrollbar { height: 8px; }
+/* 8px слот + 3px прозрачная рамка давали полоску 2px вплотную к подписям —
+   читалось как случайное подчёркивание. 10px слот = 4px скруглённый ползунок. */
+.rail::-webkit-scrollbar { height: 10px; }
+.rail::-webkit-scrollbar-thumb { background: rgba(255,255,255,.22); border-radius: 8px; border: 3px solid transparent; background-clip: content-box; }
+.rail::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.42); background-clip: content-box; }
 .settings-btn { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 12px; margin-bottom: 10px; border-radius: 10px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); color: var(--txt-2); font: inherit; font-size: 13px; cursor: pointer; }
 .settings-btn:hover { color: var(--txt); background: rgba(255,255,255,.1); }
 .settings-panel { position: fixed; right: 24px; bottom: 108px; width: min(420px, calc(100vw - 48px)); z-index: 220; padding: 16px 18px; border-radius: 18px; background: var(--card); border: 1px solid rgba(255,255,255,.09); box-shadow: 0 24px 60px -20px #000; animation: fadeIn var(--dur-2) var(--ease); }
@@ -235,6 +254,7 @@ button:focus:not(:focus-visible) { outline: none; }
 :root[data-theme="black"] { --bg: #050507; --bg-2: #0a0a0d; --bg-3: #101014; }
 
 .pick-back { position: fixed; inset: 0; z-index: 200; }
+.pick-menu:focus, .ctx-menu:focus, .settings-panel:focus { outline: none; }
 .pick-menu, .ctx-menu { position: fixed; z-index: 210; min-width: 210px; max-height: 60vh; overflow-y: auto; padding: 6px; border-radius: 14px; background: var(--card); border: 1px solid rgba(255,255,255,.09); box-shadow: 0 24px 60px -20px #000; }
 .pick-head { padding: 8px 10px 6px; font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: rgba(255,255,255,.4); }
 .pick-row, .ctx-row { display: block; width: 100%; text-align: left; padding: 9px 10px; border-radius: 9px; font: inherit; font-size: 13.5px; color: var(--txt); background: none; border: 0; cursor: pointer; }
@@ -242,12 +262,13 @@ button:focus:not(:focus-visible) { outline: none; }
 .pick-empty { padding: 6px 10px 10px; font-size: 12.5px; color: var(--txt-3); }
 .pick-new { color: var(--mango); }
 .ctx-row.danger { color: #ff6b7f; }
+.ctx-sep { height: 1px; margin: 5px 6px; background: rgba(255,255,255,.08); }
 .rail-tools { display: flex; align-items: center; gap: 8px; }
-.rail-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 0; background: none; border: 0; color: var(--txt); font: inherit; cursor: pointer; }
+.rail-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 6px 0; margin: -6px 0; background: none; border: 0; color: var(--txt); font: inherit; cursor: pointer; }
 .rail-toggle:hover { color: var(--mango); }
 .rail-chev { transition: transform var(--dur-2) var(--ease); }
 .rail-toggle.open .rail-chev { transform: rotate(90deg); }
-.rail-arrow { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09); color: var(--txt-2); cursor: pointer; transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
+.rail-arrow { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09); color: var(--txt-2); cursor: pointer; transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
 .rail-arrow:hover { background: rgba(255,255,255,.13); color: var(--txt); }
 /* disabled: глушим и убираем реакцию на курсор */
 .btn[disabled], .btn.is-disabled,
@@ -268,7 +289,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .mix-art { display: grid; place-items: center; background: linear-gradient(150deg, var(--card-hi), var(--card) 72%); }
 .mix-mono { font-size: 34px; font-weight: 700; line-height: 1; color: color-mix(in srgb, var(--accent) 50%, var(--txt-2)); letter-spacing: -.02em; }
 .card-art.station img { width: 64%; height: 64%; object-fit: contain; filter: drop-shadow(0 8px 18px rgba(0,0,0,.45)); }
-.card-title { font-size: 14px; font-weight: 600; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.4em; }
+.card-title { font-size: 14px; font-weight: 600; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; min-height: 2.4em; }
 .card-sub { font-size: 12px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* play-кнопка карточки: как .st-play у станций, на hover/focus-within */
@@ -311,7 +332,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .track-dur { font-size: 13px; color: var(--txt-3); width: 46px; text-align: right; }
 .badge-pill { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: rgba(255,255,255,.07); color: var(--txt-2); }
 
-.ghost-btn { width: 34px; height: 34px; flex: none; aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; color: var(--txt-2); transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
+.ghost-btn { width: 36px; height: 36px; flex: none; aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; color: var(--txt-2); transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
 .ghost-btn:hover { background: rgba(255,255,255,.1); color: #fff; }
 
 .empty { padding: 60px 10px; text-align: center; color: var(--txt-3); }
@@ -366,6 +387,10 @@ button:focus:not(:focus-visible) { outline: none; }
 /* зона клика/тапа >=24px по высоте, вид не меняется */
 .bar::before { content: ''; position: absolute; left: -2px; right: -2px; top: 50%; height: 24px; transform: translateY(-50%); }
 .bar > i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+/* 5px тонко, но попадать надо: точка-ползунок появляется на hover/focus */
+.bar::after { content: ''; position: absolute; top: 50%; left: var(--p, 0%); width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; background: var(--accent); box-shadow: 0 1px 4px rgba(0,0,0,.5); opacity: 0; transition: opacity var(--dur-1) var(--ease); pointer-events: none; }
+.bar:hover::after, .bar:focus-visible::after { opacity: 1; }
+.bar[data-idle] { pointer-events: none; opacity: .5; }
 
 .right { display: flex; align-items: center; gap: 12px; justify-content: flex-end; }
 .vol { display: flex; align-items: center; gap: 8px; color: var(--txt-2); }
@@ -435,21 +460,24 @@ button:focus:not(:focus-visible) { outline: none; }
 .eq.paused i { animation-play-state: paused; height: 4px; }
 
 /* ===== подсказки ===== */
-[data-tip] { position: relative; }
-[data-tip]::after {
-  content: attr(data-tip);
-  position: absolute; bottom: calc(100% + 10px); left: 50%;
-  transform: translateX(-50%) translateY(4px);
-  background: var(--card-hi); color: var(--txt); font-size: 12px; font-weight: 500;
-  padding: 6px 10px; border-radius: 8px; white-space: nowrap;
+/* Текст подсказки живёт в отдельном fixed-слое (useTipLayer): ::after внутри
+   карточки обрезался .rail (overflow:auto) и .rail-wrap (overflow:hidden), из-за
+   чего «почему этот трек» не показывался в рейлах вообще. */
+.tip-live {
+  position: fixed; left: 0; top: 0; z-index: 400;
+  max-width: min(340px, calc(100vw - 16px));
+  padding: 7px 11px; border-radius: 9px;
+  background: var(--card-hi); color: var(--txt);
+  font-size: 12px; font-weight: 500; line-height: 1.35;
+  white-space: normal; text-wrap: pretty;
   border: 1px solid rgba(255,255,255,.1);
   box-shadow: 0 12px 30px -12px #000;
-  opacity: 0; pointer-events: none; z-index: 300;
-  transition: opacity var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+  /* transform задаёт JSX: он же центрирует по X и разворачивает вверх/вниз */
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease);
+  pointer-events: none;
 }
-[data-tip]:hover::after { opacity: 1; transform: translateX(-50%) translateY(0); }
-[data-tip-left]::after { left: auto; right: 0; transform: translateY(4px); }
-[data-tip-left]:hover::after { transform: translateY(0); }
+.tip-live.on { opacity: 1; }
 
 /* ===== эквалайзер ===== */
 .eq-panel {
@@ -473,7 +501,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .eq-band.pre input { accent-color: var(--mango); }
 .eq-band input { writing-mode: vertical-lr; direction: rtl; height: 124px; width: 20px; accent-color: var(--mango); }
 .eq-presets { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-2); font-size: 12.5px; color: var(--txt-2); }
+.chip { height: 32px; padding: 0 13px; border-radius: 999px; border: 1px solid var(--line-2); font-size: 12.5px; color: var(--txt-2); }
 .chip:hover { background: rgba(255,255,255,.07); }
 .chip.on { background: color-mix(in srgb, var(--accent) 20%, transparent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); color: color-mix(in srgb, var(--accent) 45%, #fff); }
 
@@ -536,7 +564,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .tab-in { animation: fadeIn var(--dur-2) var(--ease); }
 
 /* бейдж источника трека */
-.src-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line-2); background: rgba(255,255,255,.05); color: var(--txt-3); font-size: 10px; font-weight: 650; letter-spacing: .04em; white-space: nowrap; flex: none; text-transform: lowercase; transition: background var(--dur-2) var(--ease), border-color var(--dur-2) var(--ease), color var(--dur-2) var(--ease); }
+.src-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line-2); background: rgba(255,255,255,.05); color: var(--txt-3); font-size: 11px; font-weight: 650; letter-spacing: .02em; white-space: nowrap; flex: none; text-transform: lowercase; transition: background var(--dur-2) var(--ease), border-color var(--dur-2) var(--ease), color var(--dur-2) var(--ease); }
 .src-badge.src-local { color: #a8d5a2; border-color: rgba(168,213,162,.28); }
 .src-badge.src-yandex { color: color-mix(in srgb, var(--accent) 72%, var(--txt)); border-color: color-mix(in srgb, var(--accent) 32%, transparent); }
 .src-badge.src-youtube { color: #ff8a8a; border-color: rgba(255,108,108,.3); }
@@ -547,6 +575,18 @@ button:focus:not(:focus-visible) { outline: none; }
 
 /* поиск: подпись источников над результатами */
 .src-line { font-size: 11.5px; color: var(--txt-3); margin: 0 0 10px; }
+
+/* Пустая библиотека и лежащий Navidrome выглядели одинаково: «Альбомы 0». */
+.offline-note {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  margin: 0 0 20px; padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, #ff5a4e 10%, var(--card));
+  border: 1px solid color-mix(in srgb, #ff5a4e 28%, transparent);
+  font-size: 13.5px; color: var(--txt);
+}
+.offline-note b { font-weight: 650; }
+.offline-note span { color: var(--txt-2); }
 
 /* акцент в настройках */
 .accents { display: flex; gap: 8px; }
@@ -573,7 +613,7 @@ button:focus:not(:focus-visible) { outline: none; }
   }
   .nav-btn, .btn, .play-btn, .round, .ghost-btn, .icon-btn svg, .card-art, .st-card, .st-mark,
   .st-ghost, .st-play, .card-play, .rail-chev, .rail-arrow, .lyr, .accent-dot, .switch i,
-  [data-tip]::after, .hero-img, .track, .src-badge {
+  .tip-live, .hero-img, .track, .src-badge {
     transition-property: background-color, color, opacity, border-color, fill, filter, box-shadow;
   }
   .st-card:hover, .card:hover .card-art, .btn-primary:hover, .expand-btn:hover,
