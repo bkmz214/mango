@@ -110,6 +110,34 @@ export function removeTrack(id, trackId, file) {
   return pl
 }
 
+/**
+ * Порядок треков задаёт клиент: Subsonic/Navidrome не умеет переставлять
+ * треки в плейлисте (есть только add и remove by index). Поэтому порядок
+ * живёт оверлеем здесь, а фронтенд применяет его при отрисовке.
+ */
+export function setOrder(id, order, file, name) {
+  if (!id) throw new Error('id обязателен')
+  if (!Array.isArray(order)) throw new Error('order должен быть массивом')
+  const store = readStore(file)
+  let pl = store.playlists.find((p) => p.id === id)
+  if (!pl) {
+    // Плейлист живёт только в Navidrome: заводим оболочку ради порядка.
+    // Имя берём из запроса, иначе в списке появился бы безымянный «Плейлист».
+    pl = { id, name: String(name || '').trim() || 'Плейлист', createdAt: Date.now(), updatedAt: Date.now(), tracks: [] }
+    store.playlists.push(pl)
+  } else if (name && String(name).trim() && pl.name !== String(name).trim()) {
+    pl.name = String(name).trim()
+  }
+  const seen = new Set()
+  pl.order = order
+    .map((x) => String(x || '').trim())
+    .filter((x) => x && !seen.has(x) && seen.add(x))
+    .slice(0, 5000)
+  pl.updatedAt = Date.now()
+  writeStore(store, file)
+  return pl
+}
+
 /** Сводка для списка плейлистов: без самих треков. */
 export function summary(pl) {
   return { id: pl.id, name: pl.name, catalogCount: (pl.tracks || []).length, createdAt: pl.createdAt, updatedAt: pl.updatedAt }

@@ -7,7 +7,7 @@ import {
   Film, Flame, Flower2, FolderInput, FolderOpen, Globe, Guitar, Heart, Image as ImageIcon, Leaf, Library,
   ListMusic, ListPlus, Maximize2, Mic2, Moon, Music, PartyPopper, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1,
   Search, Settings, Shuffle, SkipBack, SkipForward, Snowflake, Sparkles, Sunrise, ThumbsDown, Trash2, Volume2,
-  Waves, X, Zap,
+  Waves, X, Zap, GripVertical, MoreHorizontal, Pin,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from './../api'
@@ -15,8 +15,8 @@ import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
-  hubChartCountries, hubCharts, hubSources,
-  type SourceProbe,
+  hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
+  type SourceProbe, type YmState,
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
 import Setup from './Setup'
@@ -41,7 +41,8 @@ type PickItem = { key?: string; title: string; artist: string; songId?: string; 
 type CtxState = {
   x: number; y: number; item: PickItem
   // У трека, альбома и плейлиста разные действия: один общий набор врал бы.
-  kind: 'track' | 'album' | 'playlist'
+  // playlistPage — меню из шапки открытого плейлиста, там набор шире.
+  kind: 'track' | 'album' | 'playlist' | 'playlistPage'
   albumId?: string
   pl?: Playlist
   fromPlaylist?: boolean; index?: number
@@ -139,6 +140,83 @@ function songToItem(s: Song): Item {
     return { key: String(s.id), title: s.title || '', artist: s.artist || '', cover: s.cover || '', duration: s.duration, preview: s.preview, source: 'catalog' }
   }
   return { key: 's:' + s.id, title: s.title || '', artist: s.artist || '', cover: s.coverArt ? coverUrl(s.coverArt) : '', duration: s.duration, songId: s.id, ai: isAiTagged(s) }
+}
+
+/**
+ * «Все версии трека». Одна песня живёт в десятке вариантов — slowed, speed up,
+ * nightcore, ремикс, live. Отдельная страница трека показывает их рядом,
+ * вместо ручного поиска по десяти запросам.
+ */
+const VERSION_WORDS = /(slowed|slow|speed\s?up|sped\s?up|nightcore|remix|rmx|live|instrumental|karaoke|acapella|acappella|extended|radio\s?edit|bass\s?boost|8d|reverb|hardstyle|hardtekk?|phonk|mylancore|hoodtrap|cover|минус|замедлен|ускорен)/i
+
+/**
+ * Тип версии и стиль — разные вещи, и у трека их может быть два сразу:
+ * «MONTAGEM ESTRELA POLAR HARDSTYLE (SLOWED)» — это и Slowed, и Hardstyle.
+ * Поэтому не один kind, а набор тегов.
+ */
+type VersionKind =
+  | 'original' | 'slowed' | 'superslowed' | 'ultraslowed' | 'speedup' | 'nightcore'
+  | 'remix' | 'live' | 'cover' | 'instr'
+  | 'hardstyle' | 'hardtekk' | 'phonk' | 'mylancore' | 'hoodtrap' | 'funk' | 'other'
+
+const VERSION_LABELS: Record<VersionKind, string> = {
+  original: 'Оригинал', slowed: 'Slowed', superslowed: 'Super Slowed', ultraslowed: 'Ultra Slowed',
+  speedup: 'Speed up', nightcore: 'Nightcore', remix: 'Ремикс', live: 'Live', cover: 'Кавер', instr: 'Минус',
+  hardstyle: 'Hardstyle', hardtekk: 'Hardtekk', phonk: 'Phonk', mylancore: 'Mylancore',
+  hoodtrap: 'Hoodtrap', funk: 'Funk', other: 'Другое',
+}
+const VERSION_ORDER: VersionKind[] = [
+  'original', 'slowed', 'superslowed', 'ultraslowed', 'speedup', 'nightcore', 'remix', 'live', 'cover', 'instr',
+  'hardstyle', 'hardtekk', 'phonk', 'mylancore', 'hoodtrap', 'funk', 'other',
+]
+
+/** Все теги трека. Порядок важен: «Ultra Slowed» проверяем раньше обычного slowed. */
+function versionTags(title: string): VersionKind[] {
+  const t = String(title || '')
+  const out: VersionKind[] = []
+  const add = (k: VersionKind) => { if (!out.includes(k)) out.push(k) }
+  if (/ultra\s*slow/i.test(t)) add('ultraslowed')
+  else if (/super\s*slow/i.test(t)) add('superslowed')
+  else if (/\bslow(ed)?\b|замедлен/i.test(t)) add('slowed')
+  if (/speed\s?up|sped\s?up|ускорен/i.test(t)) add('speedup')
+  if (/nightcore/i.test(t)) add('nightcore')
+  if (/remix|rmx/i.test(t)) add('remix')
+  if (/\blive\b|концерт/i.test(t)) add('live')
+  if (/instrumental|karaoke|минус/i.test(t)) add('instr')
+  if (/\bcover\b|кавер/i.test(t)) add('cover')
+  if (/hardstyle/i.test(t)) add('hardstyle')
+  if (/hardtekk?/i.test(t)) add('hardtekk')
+  if (/phonk/i.test(t)) add('phonk')
+  if (/mylancore/i.test(t)) add('mylancore')
+  if (/hoodtrap/i.test(t)) add('hoodtrap')
+  if (/\bfunk\b/i.test(t)) add('funk')
+  if (!out.length) return ['original']
+  return out
+}
+
+/** Главный тег: по нему строка сортируется и получает цвет. */
+function versionKind(title: string): VersionKind {
+  return versionTags(title)[0] || 'original'
+}
+
+/** Название без пометки версии: по нему ищем родственников и режем чужие песни. */
+function baseTitle(title: string): string {
+  let t = String(title || '')
+  // группы в скобках, где есть слово-версия: «(Slowed)», «[Speed Up]»
+  t = t.replace(/[([{][^)\]}]*[)\]}]/g, (m) => (VERSION_WORDS.test(m) ? ' ' : m))
+  // хвост через тире: «zany - slowed»
+  t = t.replace(/\s*[-–—]\s*([^-–—]*)$/, (m) => (VERSION_WORDS.test(m) ? ' ' : m))
+  // хвост без разделителя: «SPHERE Super Slowed»
+  t = t.replace(/\s+(super\s+|ultra\s+)?(slowed|speed\s?up|sped\s?up|nightcore|remix|instrumental)$/i, '')
+  return t.replace(/\s+/g, ' ').trim()
+}
+
+/** Длительность словами: в шапке плейлиста «1 ч 12 мин» читается лучше секунд. */
+function fmtLong(sec: number): string {
+  const m = Math.round((Number(sec) || 0) / 60)
+  if (m < 1) return ''
+  if (m < 60) return m + ' мин'
+  return Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин'
 }
 
 const NAV: { id: Tab; label: string; icon: LucideIcon }[] = [
@@ -430,6 +508,33 @@ export default function App2() {
   const coverKeyOf = (artist?: string, title?: string) => normWords(artist || '') + '|' + normWords(title || '')
   useEffect(() => { trackCovers().then(setCoverMap).catch(() => {}) }, [])
   const [plSongs, setPlSongs] = useState<Song[]>([])
+  // Перетаскивание треков: ключи, а не индексы. plItems фильтруется (скрытие ИИ),
+  // поэтому индексы в списке и в plSongs разъезжаются.
+  const [dragKey, setDragKey] = useState<string | null>(null)
+  const [dropKey, setDropKey] = useState<string | null>(null)
+  // Закреплённые плейлисты в сайдбаре — личная настройка, на хабе её нет.
+  const [pinned, setPinned] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('mango.pinnedPl') || '[]')
+      return Array.isArray(raw) ? raw.map(String) : []
+    } catch { return [] }
+  })
+  function togglePin(id: string) {
+    setPinned((cur) => {
+      const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
+      try { localStorage.setItem('mango.pinnedPl', JSON.stringify(next)) } catch { /* приватный режим */ }
+      return next
+    })
+  }
+  // Поиск внутри открытого плейлиста.
+  const [plQuery, setPlQuery] = useState('')
+  // Страница трека: все версии одной песни рядом. Обложка в списках ведёт сюда.
+  const [songOpen, setSongOpen] = useState<{ artist: string; title: string; cover?: string; songId?: string } | null>(null)
+  const [versions, setVersions] = useState<Item[]>([])
+  const [verBusy, setVerBusy] = useState(false)
+  const [verFilter, setVerFilter] = useState<VersionKind | 'all'>('all')
+  // «Добавить в другой плейлист»: сначала выбираем целевой, потом копируем.
+  const [copyTo, setCopyTo] = useState<Playlist | null>(null)
   const [plPick, setPlPick] = useState<PickItem | null>(null)
   const [plPickAt, setPlPickAt] = useState({ x: 0, y: 0 })
   const [ctxMenu, setCtxMenu] = useState<CtxState | null>(null)
@@ -454,6 +559,13 @@ export default function App2() {
   const [ask, setAsk] = useState<{ text: string; hint?: string; ok: string; run: () => void | Promise<void> } | null>(null)
   const askRef = useRef<HTMLDivElement>(null)
   useDismiss(!!ask, () => setAsk(null), askRef, true)
+  // Своё поле ввода вместо window.prompt: системный диалог выбивается из темы
+  // и блокирует поток. Одно на создание, переименование и обложку.
+  const [askInput, setAskInput] = useState<{ title: string; hint?: string; value: string; placeholder?: string; ok: string; run: (v: string) => void | Promise<void> } | null>(null)
+  const askInputRef = useRef<HTMLDivElement>(null)
+  // focusFirst = false: фокус ставит autoFocus самого поля, иначе контейнер
+  // забирает его у input и печатать некуда.
+  useDismiss(!!askInput, () => setAskInput(null), askInputRef, false)
   // «Почему этот трек»: не третья строка в карточке (владелец против), а значок
   // и раскрывающиеся цифры по клику.
   const [whyPop, setWhyPop] = useState<{ x: number; y: number; key: string; why: Why } | null>(null)
@@ -579,6 +691,8 @@ export default function App2() {
   const [stations, setStations] = useState<{ id: string; name: string; kind: string; image: string; color?: string }[]>([])
   const [waveLoading, setWaveLoading] = useState(false)
   const [ymAuthed, setYmAuthed] = useState(false)
+  // Отдельно от ymAuthed: токен бывает на месте, а доступ мёртвым.
+  const [ymState, setYmState] = useState<YmState>('unknown')
   const [ymCode, setYmCode] = useState('')
   const [ymUrl, setYmUrl] = useState('')
   const [ymLink, setYmLink] = useState('')
@@ -721,6 +835,7 @@ export default function App2() {
     (async () => {
       const st = await ymStatus()
       setYmAuthed(!!st.authed)
+      setYmState(st.state || (st.authed ? 'ok' : 'none'))
       if (st.code) setYmCode(st.code)
       if (st.url) setYmUrl(st.url)
       setStations(await hubStations())
@@ -1225,13 +1340,177 @@ export default function App2() {
 
   // --- playlists ---
   async function openPlaylist(p: Playlist) {
-    setPlOpen(p); setTab('playlists')
+    setPlOpen(p); setTab('playlists'); setPlQuery(''); setSongOpen(null)
     try { setPlSongs(await playlistSongs(p.id)) } catch (e) { setNote(String(e)) }
   }
-  async function newPlaylist() {
-    const name = window.prompt('Название плейлиста')
-    if (!name) return
-    try { await createPlaylist(name); setPls(await playlists()) } catch (e) { setNote(String(e)) }
+  function newPlaylist() {
+    setAskInput({
+      title: 'Новый плейлист',
+      value: '',
+      placeholder: 'Например, «Ночная дорога»',
+      ok: 'Создать',
+      run: async (v) => {
+        const name = v.trim()
+        if (!name) return
+        try { await createPlaylist(name); setPls(await playlists()); setNote('Плейлист «' + name + '» создан') } catch (e) { setNote(String(e)) }
+      },
+    })
+  }
+
+  /** Переименование своим полем: window.prompt выбивался из темы. */
+  function renamePlaylistAsk(p: Playlist) {
+    setAskInput({
+      title: 'Название плейлиста',
+      hint: 'Enter — сохранить, Esc — отмена',
+      value: p.name,
+      ok: 'Сохранить',
+      run: async (v) => {
+        const name = v.trim()
+        if (!name || name === p.name) return
+        try {
+          await renamePlaylist(p.id, name)
+          setPls(await playlists())
+          setPlOpen((cur) => (cur && cur.id === p.id ? { ...cur, name } : cur))
+          setNote('Плейлист переименован')
+        } catch (e) { setNote(String(e)) }
+      },
+    })
+  }
+
+  /** Своя обложка плейлиста — тем же полем, без системного prompt. */
+  function playlistCoverAsk(p: Playlist) {
+    setAskInput({
+      title: 'Своя обложка',
+      hint: 'Ссылка на картинку. Пусто — вернуть автоматическую (последний трек)',
+      value: '',
+      placeholder: 'https://…',
+      ok: 'Сохранить',
+      run: async (v) => {
+        try {
+          await setPlaylistCover(p.id, v.trim())
+          setCoverVer((x) => x + 1)
+          setNote(v.trim() ? 'Обложка обновлена' : 'Вернул автоматическую обложку')
+        } catch (e) { setNote(String(e)) }
+      },
+    })
+  }
+
+  /** Играть плейлист прямо с карточки, не открывая его. */
+  async function playPlaylist(p: Playlist) {
+    try {
+      const items = (await playlistSongs(p.id)).map(songToItem)
+      if (!items.length) { setNote('В плейлисте пока нет треков'); return }
+      playItem(items, 0)
+    } catch (e) { setNote(String(e)) }
+  }
+
+  /** Открыть страницу трека: собрать все версии из библиотеки, каталога и ютуба. */
+  async function openSong(artist: string, title: string, cover?: string, songId?: string) {
+    if (!title) return
+    setSongOpen({ artist, title, cover, songId })
+    setVerFilter('all')
+    setVersions([])
+    setVerBusy(true)
+    try { contentRef.current?.scrollTo({ top: 0 }) } catch { /* ignore */ }
+    const base = baseTitle(title) || title
+    const want = normWords(base)
+    const seen = new Map<string, Item>()
+    const put = (it: Item) => {
+      if (!it.title || seen.has(it.key)) return
+      // Чужие песни не нужны: сверяем название без пометки версии.
+      // Одного вхождения мало: «POLYCHROME» от другого артиста — не версия
+      // «MONTAGEM POLYCHROME». Поэтому короткое имя должно покрывать
+      // хотя бы 60% длинного, иначе это другая песня.
+      const t = normWords(baseTitle(it.title))
+      if (!t) return
+      const short = t.length <= want.length ? t : want
+      const long = t.length <= want.length ? want : t
+      const covers = long.includes(short) && short.length >= long.length * 0.6
+      if (t !== want && !covers) return
+      seen.set(it.key, it)
+    }
+    // 1) своя библиотека — то, что уже на диске
+    for (const s of lib) put(songToItem(s))
+    // 2) каталог и внешние источники
+    try {
+      const [cat, yt] = await Promise.all([hubSearch((base + ' ' + (artist || '')).trim()), hubSearchYT(base)])
+      for (const h of [...cat, ...yt]) put(hubToItem(h))
+    } catch { /* источники не ответили — покажем хотя бы библиотеку */ }
+    setVersions([...seen.values()])
+    setVerBusy(false)
+  }
+
+  /** Весь плейлист сразу после текущего трека или в конец очереди. */
+  function enqueuePlaylist(mode: 'next' | 'end') {
+    const items = plItems.slice()
+    if (!items.length) { setNote('В плейлисте пока нет треков'); return }
+    if (mode === 'end') {
+      setQueue((q) => [...q, ...items])
+      setNote(items.length + ' треков в конце очереди')
+      return
+    }
+    const curKey = queue[idx]?.key
+    const keys = new Set(items.map((x) => x.key))
+    const rest = queue.filter((x) => !keys.has(x.key))
+    const at = curKey ? rest.findIndex((x) => x.key === curKey) + 1 : rest.length
+    const nextQ = [...rest.slice(0, at), ...items, ...rest.slice(at)]
+    setQueue(nextQ)
+    if (curKey) { const ni = nextQ.findIndex((x) => x.key === curKey); if (ni >= 0) setIdx(ni) }
+    setNote('Плейлист играет следующим')
+  }
+
+  /** Скопировать треки одного плейлиста в другой (не перенос, копия). */
+  async function copyPlaylistTo(from: Playlist, to: Playlist) {
+    const songs = await playlistSongs(from.id).catch(() => [] as Song[])
+    if (!songs.length) { setNote('Копировать нечего'); return }
+    setNote('Копирую ' + songs.length + ' треков в «' + to.name + '»…')
+    let ok = 0
+    for (const s of songs) {
+      try {
+        if (String(s.id || '').startsWith('cat:')) {
+          await addCatalogToPlaylist(to.id, {
+            id: String(s.id).slice(4), artist: s.artist, title: s.title, album: s.album,
+            cover: s.cover, preview: s.preview, duration: s.duration,
+          }, to.name)
+        } else {
+          await addToPlaylist(to.id, s.id)
+        }
+        ok++
+      } catch { /* один трек не влез — остальные всё равно копируем */ }
+    }
+    setPls(await playlists().catch(() => pls))
+    setNote('Скопировано ' + ok + ' из ' + songs.length + ' в «' + to.name + '»')
+  }
+
+  /** «Моя волна по плейлисту»: хаб усредняет векторы треков. */
+  async function waveByPlaylist(p: Playlist) {
+    setWaveLoading(true)
+    setNote('Собираю волну по плейлисту…')
+    try {
+      const r = await hubWavePlaylist(p.id, 24)
+      if (!r.length) { setNote('Не хватило данных: у треков плейлиста нет векторов'); return }
+      setWaveSeed(null)
+      setQueue(r.map(hubToItem)); setIdx(0); setPlaying(true); setTab('wave'); setSongOpen(null)
+      setNote('Волна по плейлисту «' + p.name + '»')
+    } catch { setNote('Не получилось собрать волну по плейлисту') } finally { setWaveLoading(false) }
+  }
+
+  /** Перестановка треков: порядок хранит хаб, Subsonic так не умеет. */
+  function reorderPl(fromKey: string, toKey: string) {
+    if (!plOpen || fromKey === toKey) return
+    const items = plItems.slice()
+    const from = items.findIndex((x) => x.key === fromKey)
+    const to = items.findIndex((x) => x.key === toKey)
+    if (from < 0 || to < 0) return
+    const [moved] = items.splice(from, 1)
+    items.splice(to, 0, moved)
+    const byKey = new Map(plSongs.map((s) => [songToItem(s).key, s]))
+    const next = items.map((x) => byKey.get(x.key)).filter((s): s is Song => Boolean(s))
+    // Скрытые ИИ-треки не теряем — они уезжают в хвост.
+    const shown = new Set(items.map((x) => x.key))
+    for (const s of plSongs) if (!shown.has(songToItem(s).key)) next.push(s)
+    setPlSongs(next)
+    void setPlaylistOrder(plOpen.id, next.map((s) => String(s.id)), plOpen.name).catch((e) => setNote(String(e)))
   }
   async function addTo(p: Playlist, song: Song) {
     try {
@@ -1464,6 +1743,24 @@ export default function App2() {
     [mix, hideAi, aiKeys],
   )
   const plItems = useMemo(() => plSongs.map(songToItem).filter((it) => !(hideAi && (it.ai || aiKeys.has(aiKeyOf(it.artist, it.title))))), [plSongs, hideAi, aiKeys])
+  // Поиск внутри плейлиста: слова ищутся по «название + исполнитель», все сразу.
+  const plShown = useMemo(() => {
+    const q = normWords(plQuery)
+    if (!q) return plItems
+    const words = q.split(' ').filter(Boolean)
+    return plItems.filter((it) => {
+      const hay = normWords((it.title || '') + ' ' + (it.artist || ''))
+      return words.every((w) => hay.includes(w))
+    })
+  }, [plItems, plQuery])
+  // Закреплённые показываем только те, что реально существуют: плейлист могли удалить.
+  const pinnedList = useMemo(() => pinned.map((id) => pls.find((p) => p.id === id)).filter((p): p is Playlist => Boolean(p)), [pinned, pls])
+  // Версии трека: фильтр по типу + порядок «оригинал, slowed, speed up, …».
+  const songVersions = useMemo(() => {
+    const rank = (it: Item) => VERSION_ORDER.indexOf(versionKind(it.title)) * 10 + (it.songId ? 0 : 2)
+    return versions.filter((v) => verFilter === 'all' || versionTags(v.title).includes(verFilter)).slice().sort((a, b) => rank(a) - rank(b))
+  }, [versions, verFilter])
+  const plTotal = useMemo(() => plSongs.reduce((sum, s) => sum + (Number(s.duration) || 0), 0), [plSongs])
   // Чарт в элементы плеера. songId нет: треки не из библиотеки, играем через yt-dlp
   // (механизм тот же, что у волны). Обложка есть сразу — фид её отдаёт.
   const chartItems = useMemo<Item[]>(
@@ -1515,16 +1812,35 @@ export default function App2() {
         </div>
         <nav className="nav">
           {NAV.map((n) => (
-            <button key={n.id} className={'nav-btn' + (tab === n.id ? ' on' : '')} onClick={() => { setTab(n.id); setSugg([]) }}>
+            <button key={n.id} className={'nav-btn' + (tab === n.id ? ' on' : '')} onClick={() => { setTab(n.id); setSugg([]); setSongOpen(null) }}>
               <n.icon size={18} strokeWidth={STROKE} /> <span>{n.label}</span>
             </button>
           ))}
         </nav>
+        {pinnedList.length > 0 && (
+          <>
+            <div className="nav-label">Закреплённые</div>
+            <div className="side-pins">
+              {pinnedList.map((p) => (
+                <div key={p.id} className={'side-pin' + (plOpen?.id === p.id ? ' on' : '')}>
+                  <button className="side-pin-main" onClick={() => { void openPlaylist(p) }} data-tip={p.name} aria-label={'Открыть плейлист «' + p.name + '»'}>
+                    <span className="side-pin-art" style={{ backgroundImage: "url('http://127.0.0.1:4540/playlist-cover?id=" + encodeURIComponent(p.id) + "&v=" + coverVer + "')" }} />
+                    <span className="side-pin-name">{p.name}</span>
+                  </button>
+                  <button className="side-pin-x" aria-label={'Открепить «' + p.name + '»'} data-tip="Открепить" onClick={() => togglePin(p.id)}><X size={13} strokeWidth={STROKE} /></button>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
         <div className="side-foot">
           <button className="settings-btn" onClick={() => setSettingsOpen(true)}><Settings size={16} strokeWidth={STROKE} /> <span>Настройки</span></button>
           <div className="dot-row"><span className={'dot ' + (online ? 'ok' : online === false ? 'bad' : '')} /><span>Navidrome</span></div>
           <div className="dot-row"><span className={'dot ' + (hubOk ? 'ok' : hubOk === false ? 'bad' : '')} /><span>Hub</span></div>
-          <div className="dot-row" data-tip={ymAuthed ? 'Яндекс подключён' : 'Яндекс не подключён — импорт недоступен'}><span className={'dot ' + (ymAuthed ? 'ok' : 'idle')} /><span>Яндекс</span></div>
+          <div className="dot-row" data-tip={ymState === 'expired' ? 'Токен Яндекса истёк — поиск идёт без Яндекса, импорт недоступен. Войди заново в «Импорте»' : ymAuthed ? 'Яндекс подключён' : 'Яндекс не подключён — импорт недоступен'}>
+            <span className={'dot ' + (ymState === 'expired' ? 'bad' : ymAuthed ? 'ok' : 'idle')} />
+            <span>Яндекс{ymState === 'expired' ? ' — истёк' : ''}</span>
+          </div>
         </div>
       </aside>
 
@@ -1592,6 +1908,52 @@ export default function App2() {
 
         <div className="content tab-in" ref={contentRef} key={tab}>
           {note && <div className="badge-pill" style={{ display: 'inline-block', marginBottom: 14 }}>{note}</div>}
+
+          {songOpen ? (
+            <>
+              <div className="song-hero">
+                <div className="song-hero-art" style={songOpen.cover ? { backgroundImage: "url('" + songOpen.cover + "')" } : undefined} />
+                <div className="song-hero-info">
+                  <div className="pl-kicker">Трек</div>
+                  <h1 className="pl-hero-title">{songOpen.title}</h1>
+                  <div className="pl-hero-sub">{songOpen.artist || 'неизвестный исполнитель'}</div>
+                  <div className="pl-hero-meta">
+                    {verBusy ? 'ищу версии…' : 'версий: ' + versions.length + ' · в библиотеке: ' + versions.filter((v) => v.songId).length}
+                  </div>
+                  <div className="pl-hero-actions">
+                    <button className="btn btn-primary" disabled={!songVersions.length} onClick={() => songVersions.length && playItem(songVersions, 0)}><Play size={15} strokeWidth={STROKE} /><span>Слушать</span></button>
+                    <button className="btn" onClick={() => setSongOpen(null)}><ChevronLeft size={15} strokeWidth={STROKE} /><span>Назад</span></button>
+                  </div>
+                </div>
+              </div>
+              {versions.length > 1 && (
+                <div className="ver-chips">
+                  <button className={'chip' + (verFilter === 'all' ? ' on' : '')} onClick={() => setVerFilter('all')}>Все · {versions.length}</button>
+                  {VERSION_ORDER.filter((k) => versions.some((v) => versionTags(v.title).includes(k))).map((k) => (
+                    <button key={k} className={'chip' + (verFilter === k ? ' on' : '')} onClick={() => setVerFilter(k)}>{VERSION_LABELS[k]} · {versions.filter((v) => versionTags(v.title).includes(k)).length}</button>
+                  ))}
+                </div>
+              )}
+              {verBusy && !versions.length && <div className="empty">Ищу версии…</div>}
+              {!verBusy && !songVersions.length && <div className="empty">Версий не нашлось — ни в библиотеке, ни в источниках</div>}
+              {songVersions.map((it, i) => (
+                <div key={it.key} className="track" onClick={() => playItem(songVersions, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview })}>
+                  <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
+                  <div className="cover" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
+                  <div className="track-main">
+                    <div className="track-title">{it.title}</div>
+                    <div className="track-sub">{it.artist}{it.duration ? ' · ' + fmt(it.duration) : ''}</div>
+                  </div>
+                  {versionTags(it.title).slice(0, 2).map((k) => (
+                    <span key={k} className={'ver-badge k-' + k}>{VERSION_LABELS[k]}</span>
+                  ))}
+                  <SourceBadge item={it} />
+                  <button className="ghost-btn icon-btn" data-tip="Играть следующим" aria-label="Играть следующим" onClick={(e) => { e.stopPropagation(); playNext(it) }}><ListPlus size={16} strokeWidth={STROKE} /></button>
+                </div>
+              ))}
+            </>
+          ) : (
+          <>
 
           {tab === 'wave' && (
             <>
@@ -1777,7 +2139,7 @@ export default function App2() {
               {queue.slice(idx + 1, idx + 9).map((it, i) => (
                 <div key={it.key} className="track" onClick={() => playItem(queue, idx + 1 + i)}>
                   <div className="track-num">{i + 1}</div>
-                  <div className="cover" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
+                  <button className="cover cover-btn" aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }} />
                   <div className="track-main">
                     <div className="track-title">{it.title}</div>
                     <div className="track-sub">{it.artist}{it.reason ? ' · ' + it.reason : ''}</div>
@@ -1902,7 +2264,7 @@ export default function App2() {
               {libItems.map((it, i) => (
                 <div key={it.key} className="track" onClick={() => playItem(libItems, i)} onContextMenu={(e) => openCtx(e, { title: it.title, artist: it.artist, songId: it.songId })}>
                   <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
-                  <div className="cover" data-ai={isAiItem(it) ? '1' : undefined} style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
+                  <button className="cover cover-btn" data-ai={isAiItem(it) ? '1' : undefined} aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }} />
                   <div className="track-main">
                     <div className="track-title">{it.title}{isAiItem(it) && <span className="ai-mark" data-tip="Сгенерировано ИИ — по тегам файла">ИИ</span>}</div>
                     <div className="track-sub">{it.artist}</div>
@@ -1941,7 +2303,7 @@ export default function App2() {
                   {likedList.map((s, i) => (
                     <div key={s.id} className="track" onClick={() => playItem(likedList.map(songToItem), i)}>
                       <div className="track-num">{i + 1}</div>
-                      <div className="cover" style={s.coverArt ? { backgroundImage: 'url(' + coverUrl(s.coverArt) + ')' } : undefined} />
+                      <button className="cover cover-btn" aria-label={'Все версии: ' + s.title} data-tip="Все версии трека" style={s.coverArt ? { backgroundImage: 'url(' + coverUrl(s.coverArt) + ')' } : undefined} onClick={(e) => { e.stopPropagation(); void openSong(s.artist || '', s.title || '', s.coverArt ? coverUrl(s.coverArt) : undefined, s.id) }} />
                       <div className="track-main">
                         <div className="track-title">{s.title}</div>
                         <div className="track-sub">{s.artist}</div>
@@ -1954,33 +2316,80 @@ export default function App2() {
                 </>
               ) : plOpen ? (
                 <>
-                  <div className="rail-head">
-                    <div className="pl-head">
-                      <div className="pl-head-art pl-art" style={{ ['--pl-cover' as any]: "url('http://127.0.0.1:4540/playlist-cover?id=" + encodeURIComponent(plOpen.id) + "&v=" + coverVer + "')" }}>
-                        <span className="pl-mono">{monoOf(plOpen.name)}</span>
-                      </div>
-                      <div className="rail-title">{plOpen.name}</div>
+                  <div className="pl-hero">
+                    <div className="pl-hero-art pl-art" style={{ ['--pl-cover' as any]: "url('http://127.0.0.1:4540/playlist-cover?id=" + encodeURIComponent(plOpen.id) + "&v=" + coverVer + "')", ...monoGrad(plOpen.name) }}>
+                      <span className="pl-mono">{monoOf(plOpen.name)}</span>
                     </div>
-                    <div className="rail-more">{plSongs.length} треков</div>
+                    <div className="pl-hero-info">
+                      <div className="pl-kicker">Плейлист</div>
+                      <h1 className="pl-hero-title">{plOpen.name}</h1>
+                      <div className="pl-hero-meta">
+                        {(plQuery ? plShown.length + ' из ' + plItems.length : plSongs.length + ' треков') + (plTotal ? ' · ' + fmtLong(plTotal) : '')}
+                      </div>
+                      <div className="pl-hero-actions">
+                        <button className="btn btn-primary" disabled={!plItems.length} onClick={() => plItems.length && playItem(plItems, 0)}><Play size={15} strokeWidth={STROKE} /><span>Слушать</span></button>
+                        <button className="ghost-btn pl-dots" aria-label="Действия с плейлистом" data-tip="Ещё" onClick={(e) => openCtx(e, { title: plOpen.name, artist: plSongs.length + ' треков' }, { kind: 'playlistPage', pl: plOpen })}><MoreHorizontal size={18} strokeWidth={STROKE} /></button>
+                        <button className="btn" data-tip="Добавить файлы с компьютера в этот плейлист" onClick={() => { pendingPl.current = plOpen.id; fileRef.current?.click() }}><FolderInput size={15} strokeWidth={STROKE} /><span>Загрузить трек</span></button>
+                        <button className="btn" onClick={() => { setPlOpen(null); setPlSongs([]); setPlQuery('') }}><ChevronLeft size={15} strokeWidth={STROKE} /><span>Все плейлисты</span></button>
+                      </div>
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
-                    <button className="btn btn-primary" onClick={() => plItems.length && playItem(plItems, 0)}>Слушать</button>
-                    <button className="btn" data-tip="Добавить файлы с компьютера в этот плейлист" onClick={() => { pendingPl.current = plOpen.id; fileRef.current?.click() }}>Загрузить с ПК</button>
-                    <button className="btn" data-tip="Своя обложка: ссылка на картинку. Пусто — автоматическая (последний трек)" onClick={async () => {
-                      const url = window.prompt('Ссылка на обложку (пусто — вернуть автоматическую)', '')
-                      if (url === null) return
-                      try {
-                        await setPlaylistCover(plOpen.id, url.trim())
-                        setCoverVer((v) => v + 1)
-                        setNote(url.trim() ? 'Обложка обновлена' : 'Вернул автоматическую обложку')
-                      } catch (e) { setNote(String(e)) }
-                    }}>Обложка</button>
-                    <button className="btn" onClick={() => { setPlOpen(null); setPlSongs([]) }}>← Все плейлисты</button>
+                  <div className="pl-searchbar">
+                    <div className="pl-search">
+                      <Search size={16} strokeWidth={STROKE} />
+                      <input
+                        value={plQuery}
+                        onChange={(e) => setPlQuery(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setPlQuery('') } }}
+                        placeholder="Поиск трека"
+                        aria-label="Найти в плейлисте"
+                      />
+                      {plQuery && <button className="pl-search-x" aria-label="Очистить поиск" onClick={() => setPlQuery('')}><X size={13} strokeWidth={STROKE} /></button>}
+                    </div>
                   </div>
-                  {plItems.map((it, i) => (
-                    <div key={it.key} className="track" onClick={() => playItem(plItems, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview }, { fromPlaylist: true, index: i })}>
+                  {plShown.map((it, i) => (
+                    <div
+                      key={it.key}
+                      className={'track pl-track' + (dragKey === it.key ? ' dragging' : '') + (dropKey === it.key ? ' drop-at' : '')}
+                      tabIndex={0}
+                      aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')}
+                      onClick={() => playItem(plShown, i)}
+                      onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview }, { fromPlaylist: true, index: plSongs.findIndex((s) => songToItem(s).key === it.key) })}
+                      onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (dropKey !== it.key) setDropKey(it.key) }}
+                      onDragLeave={() => { if (dropKey === it.key) setDropKey(null) }}
+                      onDrop={(e) => {
+                        e.preventDefault()
+                        const from = dragKey || e.dataTransfer.getData('text/plain')
+                        setDropKey(null)
+                        setDragKey(null)
+                        if (from) reorderPl(from, it.key)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') { e.preventDefault(); playItem(plShown, i); return }
+                        // Клавиатурная замена перетаскиванию: Alt+↑/↓ двигает строку.
+                        // При поиске порядок не трогаем — видимый список неполный.
+                        if (plQuery) return
+                        if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+                        e.preventDefault()
+                        const j = e.key === 'ArrowUp' ? i - 1 : i + 1
+                        if (j < 0 || j >= plShown.length) return
+                        reorderPl(it.key, plShown[j].key)
+                      }}
+                    >
+                      {!plQuery && (
+                      <span
+                        className="track-grab"
+                        draggable
+                        aria-label={'Перетащить «' + it.title + '»'}
+                        onClick={(e) => e.stopPropagation()}
+                        onDragStart={(e) => { setDragKey(it.key); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', it.key) }}
+                        onDragEnd={() => { setDragKey(null); setDropKey(null) }}
+                      >
+                        <GripVertical size={15} strokeWidth={STROKE} />
+                      </span>
+                      )}
                       <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
-                      <div className="cover" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
+                      <button className="cover cover-btn" aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }} />
                       <div className="track-main">
                         <div className="track-title">{it.title}</div>
                         <div className="track-sub">{it.artist}</div>
@@ -1989,7 +2398,9 @@ export default function App2() {
                       <div className="track-dur">{fmt(it.duration)}</div>
                     </div>
                   ))}
-                  {!plItems.length && <div className="empty">Пока пусто — добавляй треки из библиотеки</div>}
+                  {!plShown.length && (
+                    <div className="empty">{plQuery ? 'Ничего не нашлось по «' + plQuery + '»' : 'Пока пусто — добавляй треки из библиотеки'}</div>
+                  )}
                 </>
               ) : (
                 <>
@@ -2004,13 +2415,24 @@ export default function App2() {
                       <div className="card-sub">{likedList.length} треков</div>
                     </button>
                     {pls.map((p) => (
-                      <button key={p.id} className="card" aria-label={p.name} onContextMenu={(e) => openCtx(e, { title: p.name, artist: (p.songCount || 0) + ' треков' }, { kind: 'playlist', pl: p })} onClick={() => openPlaylist(p)}>
-                        <div className="card-art pl-art" style={{ ['--pl-cover' as any]: "url('http://127.0.0.1:4540/playlist-cover?id=" + encodeURIComponent(p.id) + "&v=" + coverVer + "')", ...monoGrad(p.name) }}>
-                          <span className="pl-mono">{monoOf(p.name)}</span>
+                      <div key={p.id} className="card-wrap pl-card">
+                        <button className="card" aria-label={p.name} onContextMenu={(e) => openCtx(e, { title: p.name, artist: (p.songCount || 0) + ' треков' }, { kind: 'playlist', pl: p })} onClick={() => openPlaylist(p)}>
+                          <div className="card-art pl-art" style={{ ['--pl-cover' as any]: "url('http://127.0.0.1:4540/playlist-cover?id=" + encodeURIComponent(p.id) + "&v=" + coverVer + "')", ...monoGrad(p.name) }}>
+                            <span className="pl-mono">{monoOf(p.name)}</span>
+                          </div>
+                          <div className="card-title">{p.name}</div>
+                          <div className="card-sub">{(p.songCount || 0) + ((p as any).catalogCount || 0)} треков</div>
+                        </button>
+                        {/* Действия — соседи кнопки: вложенная кнопка ломает клики. */}
+                        <div className="pl-acts">
+                          <button className="pl-play" aria-label={'Слушать «' + p.name + '»'} data-tip="Слушать плейлист" onClick={() => { void playPlaylist(p) }}>
+                            <Play size={18} strokeWidth={STROKE} />
+                          </button>
+                          <button className="pl-more" aria-label={'Действия: ' + p.name} data-tip="Действия" onClick={(e) => openCtx(e, { title: p.name, artist: (p.songCount || 0) + ' треков' }, { kind: 'playlist', pl: p })}>
+                            <MoreHorizontal size={16} strokeWidth={STROKE} />
+                          </button>
                         </div>
-                        <div className="card-title">{p.name}</div>
-                        <div className="card-sub">{(p.songCount || 0) + ((p as any).catalogCount || 0)} треков</div>
-                      </button>
+                      </div>
                     ))}
                   </div>
                 </>
@@ -2020,10 +2442,18 @@ export default function App2() {
 
           {tab === 'import' && (
             <>
-              <div className="rail-head"><div className="rail-title">Яндекс.Музыка</div><div className="rail-more">{ymAuthed ? 'подключён' : 'нужен вход'}</div></div>
-              {!ymAuthed ? (
+              <div className="rail-head"><div className="rail-title">Яндекс.Музыка</div><div className="rail-more">{ymState === 'expired' ? 'токен истёк' : ymAuthed ? 'подключён' : 'нужен вход'}</div></div>
+              {ymState === 'expired' && (
+                <div className="offline-note">
+                  <b>Токен Яндекса больше не действует.</b>
+                  <span>Подписка закончилась или токен отозвали. Поиск и волна работают без Яндекса, скачанное играет. Импорт и прямые ссылки на Яндекс — нет.</span>
+                </div>
+              )}
+              {/* Поле импорта показываем только когда им реально можно пользоваться:
+                  при мёртвом токене оно бы просто отдавало ошибку. */}
+              {!ymAuthed || ymState === 'expired' ? (
                 <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <button className="btn btn-primary" onClick={async () => { const r = await ymLogin(); if (r.already) setYmAuthed(true); else { setYmCode(r.code || ''); setYmUrl(r.url || '') } }}>Получить код</button>
+                  <button className="btn btn-primary" onClick={async () => { const r = await ymLogin(); if (r.already) { setYmAuthed(true); setYmState('ok') } else { setYmCode(r.code || ''); setYmUrl(r.url || '') } }}>{ymState === 'expired' ? 'Войти заново' : 'Получить код'}</button>
                   {ymCode && <span style={{ fontSize: 20, letterSpacing: 3, color: 'var(--mango)' }}>{ymCode}</span>}
                   {ymUrl && <a href={ymUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--txt-2)' }}>{ymUrl}</a>}
                 </div>
@@ -2037,12 +2467,14 @@ export default function App2() {
               <button className="btn" onClick={() => fileRef.current?.click()}>Выбрать файлы</button>
             </>
           )}
+          </>
+          )}
         </div>
       </main>
 
       <footer className="player">
         <div className="now">
-          <div className="now-cover" style={current?.cover ? { backgroundImage: 'url(' + current.cover + ')' } : undefined} />
+          <button className="now-cover" aria-label={current ? 'Все версии: ' + current.title : 'Ничего не играет'} data-tip={current ? 'Все версии трека' : undefined} disabled={!current} style={current?.cover ? { backgroundImage: 'url(' + current.cover + ')' } : undefined} onClick={() => { if (current) void openSong(current.artist, current.title, current.cover, current.songId) }} />
           <div className="now-info">
             <div className="now-title">{current?.title || 'Ничего не играет'}</div>
             <div className="now-sub">{current ? shortArtists(current.artist) : 'включи любой трек'}</div>
@@ -2229,6 +2661,19 @@ export default function App2() {
         </>
       )}
 
+      {copyTo && (
+        <>
+          <div className="pick-back" onClick={() => setCopyTo(null)} />
+          <div className="pick-menu" role="menu" tabIndex={-1} aria-label="Добавить в другой плейлист" style={{ left: 300, top: 200 }} onKeyDown={menuNav}>
+            <div className="pick-head">Добавить в другой плейлист</div>
+            {pls.filter((p2) => p2.id !== copyTo.id).map((p2) => (
+              <button key={p2.id} className="pick-row" onClick={() => { const from = copyTo; setCopyTo(null); void copyPlaylistTo(from, p2) }}>{p2.name}</button>
+            ))}
+            {!pls.filter((p2) => p2.id !== copyTo.id).length && <div className="pick-empty">Других плейлистов нет</div>}
+          </div>
+        </>
+      )}
+
       {plPick && (
         <>
           <div className="pick-back" onClick={() => setPlPick(null)} />
@@ -2255,25 +2700,58 @@ export default function App2() {
             onKeyDown={menuNav}
             style={{ left: Math.min(ctxMenu.x, Math.max(16, window.innerWidth - 240)), top: Math.min(ctxMenu.y, Math.max(16, window.innerHeight - 200)) }}
           >
-            {ctxMenu.kind === 'playlist' && ctxMenu.pl ? (
+            {ctxMenu.kind === 'playlistPage' && ctxMenu.pl ? (
+              <>
+                <button className="ctx-row" role="menuitem" onClick={() => {
+                  const c = ctxMenu
+                  if (!c?.pl) return
+                  const was = pinned.includes(c.pl.id)
+                  setCtxMenu(null)
+                  togglePin(c.pl.id)
+                  setNote(was ? 'Плейлист откреплён от сайдбара' : 'Плейлист закреплён в сайдбаре')
+                }}><Pin size={15} strokeWidth={STROKE} /><span>{pinned.includes(ctxMenu.pl.id) ? 'Открепить от сайдбара' : 'Закрепить в сайдбаре'}</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) renamePlaylistAsk(c.pl) }}><Pencil size={15} strokeWidth={STROKE} /><span>Переименовать…</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) setCopyTo(c.pl) }}><ListPlus size={15} strokeWidth={STROKE} /><span>Добавить в другой плейлист…</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) void waveByPlaylist(c.pl) }}><Waves size={15} strokeWidth={STROKE} /><span>Моя волна по плейлисту</span></button>
+                <div className="ctx-sep" />
+                <button className="ctx-row" role="menuitem" onClick={() => { setCtxMenu(null); enqueuePlaylist('next') }}><ListPlus size={15} strokeWidth={STROKE} /><span>Играть следующим</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => { setCtxMenu(null); enqueuePlaylist('end') }}><Plus size={15} strokeWidth={STROKE} /><span>В конец очереди</span></button>
+                <div className="ctx-sep" />
+                <button className="ctx-row danger" role="menuitem" onClick={() => {
+                  const c = ctxMenu
+                  if (!c?.pl) return
+                  const pl = c.pl
+                  setCtxMenu(null)
+                  setAsk({
+                    text: 'Удалить плейлист «' + pl.name + '»?',
+                    hint: 'Треки останутся в библиотеке — удалится только список.',
+                    ok: 'Удалить',
+                    run: async () => {
+                      try {
+                        await deletePlaylist(pl.id)
+                        await deleteCatalogPlaylist(pl.id)
+                        setPls(await playlists())
+                        setPlOpen(null); setPlSongs([]); setPlQuery('')
+                        setNote('Плейлист удалён')
+                      } catch (e) { setNote(String(e)) }
+                    },
+                  })
+                }}><Trash2 size={15} strokeWidth={STROKE} /><span>Удалить плейлист</span></button>
+              </>
+            ) : ctxMenu.kind === 'playlist' && ctxMenu.pl ? (
               <>
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) openPlaylist(c.pl) }}><FolderOpen size={15} strokeWidth={STROKE} /><span>Открыть</span></button>
-                <button className="ctx-row" role="menuitem" onClick={async () => {
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) renamePlaylistAsk(c.pl) }}><Pencil size={15} strokeWidth={STROKE} /><span>Переименовать…</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; setCtxMenu(null); if (c?.pl) playlistCoverAsk(c.pl) }}><ImageIcon size={15} strokeWidth={STROKE} /><span>Своя обложка…</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => {
                   const c = ctxMenu
                   if (!c?.pl) return
-                  const name = window.prompt('Новое название плейлиста', c.pl.name)
+                  const pl = c.pl
+                  const was = pinned.includes(pl.id)
                   setCtxMenu(null)
-                  if (!name || !name.trim() || name.trim() === c.pl.name) return
-                  try { await renamePlaylist(c.pl.id, name.trim()); setPls(await playlists()); setNote('Плейлист переименован') } catch (e) { setNote(String(e)) }
-                }}><Pencil size={15} strokeWidth={STROKE} /><span>Переименовать…</span></button>
-                <button className="ctx-row" role="menuitem" onClick={async () => {
-                  const c = ctxMenu
-                  if (!c?.pl) return
-                  const url = window.prompt('Ссылка на обложку (пусто — вернуть автоматическую)', '')
-                  setCtxMenu(null)
-                  if (url === null) return
-                  try { await setPlaylistCover(c.pl.id, url.trim()); setCoverVer((v) => v + 1); setNote(url.trim() ? 'Обложка обновлена' : 'Вернул автоматическую обложку') } catch (e) { setNote(String(e)) }
-                }}><ImageIcon size={15} strokeWidth={STROKE} /><span>Своя обложка…</span></button>
+                  togglePin(pl.id)
+                  setNote(was ? 'Плейлист откреплён от сайдбара' : 'Плейлист закреплён в сайдбаре')
+                }}><Pin size={15} strokeWidth={STROKE} /><span>{ctxMenu.pl && pinned.includes(ctxMenu.pl.id) ? 'Открепить от сайдбара' : 'Закрепить в сайдбаре'}</span></button>
                 <div className="ctx-sep" />
                 <button className="ctx-row danger" role="menuitem" onClick={() => {
                   const c = ctxMenu
@@ -2486,6 +2964,31 @@ export default function App2() {
             <div className="confirm-actions">
               <button className="btn" onClick={() => setAsk(null)}>Отмена</button>
               <button className="btn btn-danger" onClick={() => { const a = ask; setAsk(null); void a?.run() }}>{ask.ok}</button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {askInput && (
+        <>
+          <div className="confirm-back" onClick={() => setAskInput(null)} />
+          <div className="confirm-sheet" ref={askInputRef} role="dialog" aria-modal="true" aria-label={askInput.title} tabIndex={-1}>
+            <div className="confirm-text">{askInput.title}</div>
+            {askInput.hint && <div className="confirm-hint">{askInput.hint}</div>}
+            <input
+              className="field ask-input"
+              autoFocus
+              value={askInput.value}
+              placeholder={askInput.placeholder}
+              onChange={(e) => setAskInput((s) => (s ? { ...s, value: e.target.value } : s))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { e.preventDefault(); const a = askInput; setAskInput(null); void a.run(a.value) }
+                else if (e.key === 'Escape') { e.preventDefault(); setAskInput(null) }
+              }}
+            />
+            <div className="confirm-actions">
+              <button className="btn" onClick={() => setAskInput(null)}>Отмена</button>
+              <button className="btn btn-primary" onClick={() => { const a = askInput; setAskInput(null); void a.run(a.value) }}>{askInput.ok}</button>
             </div>
           </div>
         </>

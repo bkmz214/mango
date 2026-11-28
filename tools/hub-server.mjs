@@ -5,7 +5,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
 import crypto from 'node:crypto'
-import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
+import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes } from './rank.mjs'
@@ -19,7 +19,7 @@ import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
-import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
+import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
 const PORT = 4540
 // Настройки: data/config.json, env или автопоиск. Файл создаётся при первом запуске,
@@ -879,6 +879,22 @@ async function ndRestJson(base, auth, q) {
     return json(res, 200, { playlists: listCatalogPlaylists().map(catalogPlaylistSummary) })
   }
 
+  // Порядок треков в плейлисте: Subsonic его не хранит, оверлей лежит на хабе.
+  // Роут обязан стоять до /catalog-playlists/:id, иначе «order» уедет в id.
+  if (url.pathname === '/catalog-playlists/order' && req.method === 'POST') {
+    let raw = ''
+    req.on('data', (c) => { raw += c; if (raw.length > 65536) req.destroy() })
+    req.on('end', () => {
+      try {
+        const b = JSON.parse(raw || '{}')
+        if (!b.playlistId) return json(res, 400, { error: 'нужен playlistId' })
+        const pl = setCatalogOrder(String(b.playlistId), b.order || [], undefined, b.name || '')
+        return json(res, 200, { ok: true, order: pl.order })
+      } catch (e) { return json(res, 400, { error: String((e && e.message) || e).slice(0, 120) }) }
+    })
+    return
+  }
+
   if (url.pathname === '/catalog-playlists/register' && req.method === 'POST') {
     try {
       const b = await readJsonBody(req)
@@ -1079,7 +1095,9 @@ if (url.pathname === '/audio') {
   }
 }
 if (url.pathname === '/ym-status') {
-  return json(res, 200, { authed: !!ymToken(), code: ymCode, url: ymUrl })
+  // state: none | ok | expired | unknown — фронт показывает это точкой в сайдбаре.
+  const auth = ymAuthState()
+  return json(res, 200, { authed: !!ymToken(), state: auth.state, reason: auth.reason, code: ymCode, url: ymUrl })
 }
 
 if (url.pathname === '/ym-import' && req.method === 'POST') {
@@ -2511,6 +2529,80 @@ if (url.pathname === '/seed-vector') {
     return json(res, 200, hit)
   } catch (e) {
     return json(res, 502, { error: String((e && e.message) || e).slice(0, 160) })
+  }
+}
+
+// Волна по плейлисту: средний вектор нескольких треков — «похоже на весь
+// плейлист», а не «похоже на первый трек». Движок тот же, что у волны по треку.
+if (url.pathname === '/wave-playlist') {
+  const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 24) || 24))
+  const plId = String(url.searchParams.get('playlistId') || '').trim()
+  if (!plId) return json(res, 400, { error: 'нужен playlistId' })
+  markPlayback()
+  try {
+    const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
+    const ndAuth = C.navidrome.query
+    const seeds = []
+    try {
+      const j = await ndRestJson(ndBase, ndAuth, '/getPlaylist?id=' + encodeURIComponent(plId))
+      const pl = (j['subsonic-response'] || {}).playlist || {}
+      for (const e of (pl.entry || []).slice(0, 8)) seeds.push({ artist: e.artist || '', title: e.title || '' })
+    } catch { /* чисто каталожный плейлист — ниже добавим его треки */ }
+    const cat = getCatalogPlaylist(plId)
+    for (const t of ((cat && cat.tracks) || []).slice(0, 8)) seeds.push({ artist: t.artist || '', title: t.title || '', catId: t.id })
+    // Восемь затравок: дальше средний вектор почти не меняется, а ждать дольше.
+    let sum = null
+    let used = 0
+    const addVec = (vec) => {
+      if (!vec || !vec.length) return false
+      const v = Float64Array.from(vec)
+      if (!sum) sum = new Float64Array(v.length)
+      if (v.length !== sum.length) return false
+      for (let i = 0; i < v.length; i++) sum[i] += v[i]
+      used++
+      return true
+    }
+    const db = getCatalog()
+    for (const s of seeds.slice(0, 8)) {
+      if (!s.title) continue
+      try {
+        // Каталожный трек: вектор лежит в базе, сеть не нужна.
+        const numId = Number(String(s.catId || '').replace(/^cat:/, ''))
+        if (db && Number.isFinite(numId) && numId > 0) {
+          const direct = getVector(db, numId)
+          if (direct && addVec(direct)) continue
+        }
+        const hit = await resolveSeedVector(s.artist, s.title)
+        if (hit && hit.vec) addVec(hit.vec)
+      } catch { /* у трека нет вектора — пропускаем */ }
+    }
+    // Запасной путь: у локальных треков каталожного вектора нет, зато у их
+    // артистов он есть почти всегда — усредняем векторы знакомых артистов.
+    if (!sum && db) {
+      const artists = [...new Set(seeds.map((s) => String(s.artist || '').trim()).filter((a) => a.length > 1))]
+      for (const a of artists.slice(0, 6)) {
+        try {
+          const rows = db.prepare('SELECT id FROM tracks WHERE lower(artist) = ? LIMIT 3').all(a.toLowerCase())
+          for (const row of rows) { const v = getVector(db, row.id); if (v) addVec(v) }
+        } catch { /* артиста нет в каталоге */ }
+        if (used >= 6) break
+      }
+    }
+    if (!sum || !used) return json(res, 200, { results: [], error: 'нет векторов у треков плейлиста' })
+    let norm = 0
+    for (let i = 0; i < sum.length; i++) norm += sum[i] * sum[i]
+    norm = Math.sqrt(norm) || 1
+    const seedVec = new Float32Array(sum.length)
+    for (let i = 0; i < sum.length; i++) seedVec[i] = sum[i] / norm
+    const { events } = readListen()
+    const noveltyRaw = Number(url.searchParams.get('novelty'))
+    const novelty = Number.isFinite(noveltyRaw) ? Math.min(1, Math.max(0, noveltyRaw)) : 0.3
+    const wave = catalogWave(events, limit, null, { seedVec, novelty })
+    if (!wave) return json(res, 200, { results: [], error: 'каталог без векторов' })
+    const clean = filterAiMarked(filterDisliked(wave.results), wantsNoAi(url))
+    return json(res, 200, { results: applyTrackCovers(clean), seeds: used })
+  } catch (e) {
+    return json(res, 500, { error: String((e && e.message) || e).slice(0, 120) })
   }
 }
 

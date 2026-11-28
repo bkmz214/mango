@@ -796,3 +796,198 @@ button:focus:not(:focus-visible) { outline: none; }
 .greet span { color: var(--accent-2); }
 @media (max-width: 1180px) { .greet { font-size: 32px; } }
 @media (max-width: 980px) { .greet { font-size: 26px; margin-bottom: 14px; } }
+
+/* --- Карточка плейлиста: быстрые действия поверх обложки -------------------
+   Слой лежит рядом с кнопкой .card, а не внутри: вложенная кнопка ломает
+   разметку и клики. Обложка квадратная, поэтому слой считается от неё. */
+.pl-card { position: relative; }
+.pl-acts {
+  position: absolute; left: 0; top: 0; right: 0; aspect-ratio: 1/1;
+  border-radius: 14px; pointer-events: none;
+  transition: transform var(--dur-2) var(--ease);
+}
+/* обложка на hover уезжает на 4 px вверх — слой едет вместе с ней */
+.pl-card:hover .pl-acts, .pl-card:focus-within .pl-acts { transform: translateY(-4px); }
+.pl-play, .pl-more {
+  position: absolute; display: grid; place-items: center;
+  border: 0; cursor: pointer; opacity: 0; pointer-events: none;
+  transition: opacity var(--dur-1) var(--ease), transform var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+.pl-play {
+  inset: 0; margin: auto; width: 52px; height: 52px; border-radius: 50%;
+  background: var(--accent); color: #140a04;
+  transform: scale(.92); box-shadow: 0 10px 26px -8px rgba(0,0,0,.8);
+}
+.pl-card:hover .pl-play, .pl-card:focus-within .pl-play { opacity: 1; pointer-events: auto; transform: scale(1); }
+.pl-play:hover { transform: scale(1.06); }
+.pl-more {
+  top: 8px; right: 8px; width: 32px; height: 32px; border-radius: 50%;
+  background: rgba(8,8,10,.62); color: var(--txt);
+  border: 1px solid rgba(255,255,255,.14); backdrop-filter: blur(6px);
+}
+.pl-card:hover .pl-more, .pl-card:focus-within .pl-more { opacity: 1; pointer-events: auto; }
+.pl-more:hover { background: rgba(8,8,10,.88); }
+.pl-play:focus-visible, .pl-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* --- Перетаскивание треков внутри плейлиста -------------------------------
+   Ручка абсолютная и садится поверх номера: геометрия строки не меняется,
+   иначе список плейлиста разъезжался бы с остальными списками треков. */
+.pl-track { position: relative; }
+.pl-track .track-num { transition: opacity var(--dur-1) var(--ease); }
+.track-grab {
+  /* цель 32×32 — как у остальных кнопок, иначе палец/курсор промахивается */
+  position: absolute; left: 2px; top: 50%; transform: translateY(-50%);
+  width: 32px; height: 32px; display: grid; place-items: center;
+  color: var(--txt-3); opacity: 0; cursor: grab; border-radius: 6px; z-index: 1;
+  transition: opacity var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.pl-track:hover .track-grab, .pl-track:focus-within .track-grab { opacity: 1; }
+.pl-track:hover .track-num, .pl-track:focus-within .track-num { opacity: 0; }
+.track-grab:hover { color: var(--txt); background: rgba(255,255,255,.08); }
+.track-grab:active { cursor: grabbing; }
+.pl-track.dragging { opacity: .4; }
+.pl-track.drop-at::before {
+  content: ''; position: absolute; left: 12px; right: 12px; top: -1px;
+  height: 2px; border-radius: 2px; background: var(--accent);
+}
+.pl-track:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: -2px; }
+
+/* Поле в своём диалоге (создание, переименование, обложка). */
+.ask-input { width: 100%; margin-top: 12px; }
+
+/* --- Закреплённые плейлисты в сайдбаре -------------------------------------
+   Личная настройка: живёт в localStorage, на хабе ничего не меняется.
+   Строка ведёт себя как .nav-btn, но ниже и с обложкой 24 px. */
+.side-pins { display: flex; flex-direction: column; gap: 2px; margin-top: -4px; }
+.side-pin { position: relative; display: flex; align-items: center; border-radius: 10px; transition: background var(--dur-1) var(--ease); }
+.side-pin:hover { background: rgba(255,255,255,.06); }
+.side-pin.on { background: var(--grad-2); }
+.side-pin.on .side-pin-name { color: #140a04; font-weight: 700; }
+.side-pin-main {
+  display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
+  height: 38px; padding: 0 8px 0 12px; border-radius: 10px;
+  color: var(--txt-2); font-size: 14px; font-weight: 600; text-align: left;
+}
+.side-pin-main:hover { color: var(--txt); }
+.side-pin.on .side-pin-main:hover { color: #140a04; }
+.side-pin-art {
+  width: 24px; height: 24px; flex: none; border-radius: 7px;
+  background: var(--card-hi) url("/default-cover.jpg") center/cover no-repeat;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.07);
+}
+.side-pin-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-pin-x {
+  width: 24px; height: 24px; flex: none; margin-right: 6px; border-radius: 50%;
+  display: grid; place-items: center; color: var(--txt-3); opacity: 0;
+  transition: opacity var(--dur-1) var(--ease), background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.side-pin:hover .side-pin-x, .side-pin:focus-within .side-pin-x { opacity: 1; }
+.side-pin-x:hover { background: rgba(255,255,255,.12); color: var(--txt); }
+.side-pin.on .side-pin-x { color: rgba(20,10,4,.6); }
+.side-pin.on .side-pin-x:hover { background: rgba(0,0,0,.14); color: #140a04; }
+
+/* --- Поиск внутри плейлиста -----------------------------------------------
+   Поле стоит в ряду кнопок шапки, поэтому фиксированной ширины: иначе оно
+   растягивало бы ряд и ломало два ряда кнопок на узких экранах. */
+.pl-search {
+  display: flex; align-items: center; gap: 8px; margin-left: auto;
+  width: 260px; max-width: 42vw; height: 38px; padding: 0 10px;
+  border-radius: 10px; background: var(--card-hi);
+  border: 1px solid rgba(255,255,255,.1); color: var(--txt-3);
+}
+.pl-search:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: var(--card); }
+.pl-search input { flex: 1; min-width: 0; height: 100%; border: 0; background: none; color: var(--txt); font-size: 13.5px; }
+.pl-search input:focus { outline: none; }
+.pl-search input::placeholder { color: var(--txt-3); }
+.pl-search-x { width: 32px; height: 32px; flex: none; margin-right: -6px; border-radius: 50%; display: grid; place-items: center; color: var(--txt-3); }
+.pl-search-x:hover { background: rgba(255,255,255,.12); color: var(--txt); }
+@media (max-width: 1180px) { .pl-search { width: 200px; } }
+
+/* Свёрнутый рейл: закреплённые становятся иконками, как .nav-btn.
+   Блок стоит после базовых .side-pin-* намеренно: при равной специфичности
+   выигрывает то, что ниже по файлу, а старый media-блок лежит выше. */
+@media (max-width: 1080px) {
+  .side-pin { justify-content: center; }
+  .side-pin-main { flex: none; width: 44px; height: 44px; padding: 0; justify-content: center; }
+  .side-pin-name, .side-pin-x { display: none; }
+  .side-pin-art { width: 28px; height: 28px; border-radius: 8px; }
+}
+
+/* --- Шапка плейлиста и страницы трека ---------------------------------------
+   Яндекс-подобная композиция: крупная обложка слева, надзаголовок, большое
+   имя, метаданные и ряд действий. Карточки в рейлах не тронуты. */
+.pl-hero, .song-hero { display: flex; align-items: flex-end; gap: 26px; margin: 4px 0 22px; }
+.pl-hero-art {
+  width: 208px; height: 208px; flex: none; border-radius: 16px;
+  box-shadow: 0 22px 48px -22px rgba(0,0,0,.9);
+}
+.pl-hero-art .pl-mono { font-size: 58px; }
+.song-hero-art {
+  width: 176px; height: 176px; flex: none; border-radius: 14px;
+  background: var(--card-hi) url("/default-cover.jpg") center/cover no-repeat;
+  box-shadow: 0 22px 48px -22px rgba(0,0,0,.9);
+}
+.pl-hero-info, .song-hero-info { min-width: 0; padding-bottom: 4px; }
+.pl-kicker { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--txt-3); font-weight: 700; }
+.pl-hero-title { font-size: 42px; font-weight: 800; letter-spacing: -.035em; line-height: 1.05; margin: 8px 0 8px; overflow-wrap: anywhere; }
+.pl-hero-sub { font-size: 14px; color: var(--txt-2); font-weight: 600; }
+.pl-hero-meta { margin-top: 7px; font-size: 13px; color: var(--txt-3); font-weight: 600; }
+.pl-hero-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+.pl-hero-actions .btn { height: 40px; }
+.pl-dots {
+  width: 40px; height: 40px; flex: none; border-radius: 50%;
+  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.1);
+}
+.pl-dots:hover { background: rgba(255,255,255,.13); }
+
+/* Поиск на всю ширину — как в Яндекс.Музыке, а не 260 px у правого края. */
+.pl-searchbar { margin: 0 0 14px; }
+.pl-searchbar .pl-search { width: 100%; max-width: none; margin-left: 0; height: 44px; padding: 0 14px; }
+.pl-searchbar .pl-search input { font-size: 14px; }
+
+/* Плашки типов версий: slowed, speed up, ремикс — цвет, а не текст в скобках. */
+.ver-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.ver-badge {
+  font-size: 11px; font-weight: 700; letter-spacing: .02em; white-space: nowrap;
+  padding: 3px 9px; border-radius: 999px;
+  background: rgba(255,255,255,.07); color: var(--txt-2);
+}
+.ver-badge.k-original { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
+.ver-badge.k-slowed { background: rgba(122,162,255,.18); color: #a9c2ff; }
+.ver-badge.k-speedup { background: rgba(255,176,32,.18); color: #ffcf7a; }
+.ver-badge.k-nightcore { background: rgba(255,107,127,.18); color: #ff9dab; }
+.ver-badge.k-remix { background: rgba(185,140,255,.18); color: #cbb2ff; }
+.ver-badge.k-live { background: rgba(99,214,127,.16); color: #8fe0a4; }
+.ver-badge.k-cover { background: rgba(52,211,153,.16); color: #7fe3c1; }
+
+/* Обложка трека стала кнопкой: вёл в профиль трека, но не выглядел кликабельным. */
+.cover-btn { padding: 0; display: block; transition: transform var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease); }
+.cover-btn:hover { transform: scale(1.06); box-shadow: 0 8px 18px -8px #000; }
+button.now-cover { padding: 0; cursor: pointer; }
+button.now-cover:hover { filter: brightness(1.1); }
+button.now-cover[disabled] { cursor: default; }
+
+@media (max-width: 1180px) {
+  .pl-hero-art { width: 168px; height: 168px; }
+  .pl-hero-art .pl-mono { font-size: 46px; }
+  .song-hero-art { width: 144px; height: 144px; }
+  .pl-hero-title { font-size: 34px; }
+}
+@media (max-width: 980px) {
+  .pl-hero, .song-hero { gap: 18px; }
+  .pl-hero-art { width: 136px; height: 136px; border-radius: 13px; }
+  .pl-hero-art .pl-mono { font-size: 36px; }
+  .song-hero-art { width: 116px; height: 116px; }
+  .pl-hero-title { font-size: 27px; margin: 6px 0; }
+  .pl-hero-actions { margin-top: 12px; gap: 8px; }
+}
+
+/* Плашки типов версий и стилей: super/ultra slowed, hardstyle, hardtekk. */
+.ver-badge.k-superslowed { background: rgba(96,140,255,.22); color: #b3c8ff; }
+.ver-badge.k-ultraslowed { background: rgba(72,116,255,.26); color: #9db6ff; }
+.ver-badge.k-hardstyle { background: rgba(255,86,86,.18); color: #ff9b9b; }
+.ver-badge.k-hardtekk { background: rgba(255,140,60,.18); color: #ffbe8a; }
+.ver-badge.k-phonk { background: rgba(160,120,255,.18); color: #c6b0ff; }
+.ver-badge.k-mylancore { background: rgba(90,220,200,.16); color: #8fe7d9; }
+.ver-badge.k-hoodtrap { background: rgba(200,200,120,.16); color: #e0e0a0; }
+.ver-badge.k-funk { background: rgba(255,190,60,.18); color: #ffd98a; }

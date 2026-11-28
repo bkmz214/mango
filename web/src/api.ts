@@ -267,8 +267,10 @@ export async function playlistSongs(id: string): Promise<Song[]> {
   } catch {
     /* чисто каталожный плейлист в Navidrome не найден */
   }
+  let order: string[] = []
   try {
     const raw = JSON.parse(await hubCall('/catalog-playlists/' + encodeURIComponent(id)))
+    order = (raw.playlist && raw.playlist.order) || []
     const tracks = (raw.playlist && raw.playlist.tracks) || []
     for (const t of tracks) {
       list.push({
@@ -285,6 +287,16 @@ export async function playlistSongs(id: string): Promise<Song[]> {
   } catch {
     /* нет каталожной части */
   }
+  // Порядок задаёт пользователь, а не сервер: сортируем по оверлею.
+  // Чего в оверлее нет (трек добавили снаружи) — уходит в хвост, как было.
+  if (order.length) {
+    const rank = new Map<string, number>()
+    order.forEach((tid, i) => rank.set(String(tid), i))
+    list = list
+      .map((s, i) => ({ s, i }))
+      .sort((a, b) => (rank.get(String(a.s.id)) ?? 1e9) - (rank.get(String(b.s.id)) ?? 1e9) || a.i - b.i)
+      .map((x) => x.s)
+  }
   return list
 }
 
@@ -295,6 +307,11 @@ export async function addCatalogToPlaylist(playlistId: string, track: { id: stri
 
 export async function removeCatalogFromPlaylist(playlistId: string, trackId: string) {
   await hubCall('/catalog-playlists/track-delete', JSON.stringify({ playlistId, trackId }))
+}
+
+/** Порядок треков в плейлисте. Subsonic переставлять не умеет — оверлей на хабе. */
+export async function setPlaylistOrder(playlistId: string, order: string[], name = '') {
+  await hubCall('/catalog-playlists/order', JSON.stringify({ playlistId, order, name }))
 }
 
 export async function registerCatalogPlaylist(playlistId: string, name: string) {
@@ -717,6 +734,17 @@ export async function hubWaveSeed(artist: string, title: string, limit = 20, sco
 
 export type LocalSimilar = { artist: string; title: string; file: string; score: number }
 
+/**
+ * «Моя волна по плейлисту»: хаб усредняет векторы нескольких треков, поэтому
+ * выдача похожа на весь плейлист, а не на один случайный трек.
+ */
+export async function hubWavePlaylist(playlistId: string, limit = 24): Promise<HubMedia[]> {
+  try {
+    const q = '/wave-playlist?playlistId=' + encodeURIComponent(playlistId) + '&limit=' + limit
+    return (JSON.parse(await hubCall(withNoAi(q))).results ?? []) as HubMedia[]
+  } catch { return [] }
+}
+
 /** Похожие по звуку треки из локальной библиотеки (вектор из tools/embed.mjs). */
 export async function hubLocalSimilar(artist: string, title: string, limit = 12): Promise<LocalSimilar[]> {
   try {
@@ -798,7 +826,13 @@ export async function ymLogin(): Promise<{ code?: string; url?: string; already?
   try { return JSON.parse(await hubCall('/ym-login', '{}')) } catch (e) { return { error: String(e) } }
 }
 
-export async function ymStatus(): Promise<{ authed: boolean; code?: string; url?: string }> {
+/**
+ * Состояние Яндекса. `state` — не то же, что `authed`: токен может лежать
+ * на диске (authed=true) и при этом быть мёртвым (state='expired'), и тогда
+ * поиск молча идёт без Яндекса. Интерфейс должен это показывать.
+ */
+export type YmState = 'none' | 'ok' | 'expired' | 'unknown'
+export async function ymStatus(): Promise<{ authed: boolean; state?: YmState; reason?: string; code?: string; url?: string }> {
   try { return JSON.parse(await hubCall('/ym-status')) } catch { return { authed: false } }
 }
 

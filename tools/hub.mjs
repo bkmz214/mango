@@ -254,6 +254,49 @@ export function ymToken() {
   try { return JSON.parse(fs.readFileSync(YM_TOKEN_FILE, 'utf8')).token || '' } catch { return '' }
 }
 
+/**
+ * Состояние доступа к Яндексу. Токен может лежать на диске и при этом быть
+ * мёртвым: подписка кончилась или токен отозвали. Тогда поиск молча отдаёт
+ * пусто, и это выглядит как «поиск стал хуже», а не как «источник отвалился».
+ * Поэтому любой 401/403 запоминаем и показываем в интерфейсе честно.
+ */
+let YM_AUTH = { state: 'unknown', at: 0, reason: '' }
+
+/**
+ * tokenOverride — только для тестов: иначе состояние не проверить, не трогая
+ * настоящий файл токена пользователя.
+ */
+export function ymAuthState(tokenOverride) {
+  const token = tokenOverride === undefined ? ymToken() : tokenOverride
+  if (!token) return { state: 'none', at: 0, reason: 'токен не подключён' }
+  // Час: после успешного запроса старую ошибку больше не показываем.
+  if (YM_AUTH.state === 'expired' && Date.now() - YM_AUTH.at > 60 * 60 * 1000) {
+    YM_AUTH = { state: 'unknown', at: 0, reason: '' }
+  }
+  return { ...YM_AUTH }
+}
+
+export function ymAuthOk() {
+  if (YM_AUTH.state !== 'ok') YM_AUTH = { state: 'ok', at: Date.now(), reason: '' }
+}
+
+/** Сброс запомненного состояния — для тестов и после повторного входа. */
+export function ymAuthReset() {
+  YM_AUTH = { state: 'unknown', at: 0, reason: '' }
+}
+
+/** Вызывать сразу после fetch к Яндексу: 401/403 — токен мёртв. */
+export function ymAuthCheck(res) {
+  try {
+    if (!res) return
+    if (res.status === 401 || res.status === 403) {
+      YM_AUTH = { state: 'expired', at: Date.now(), reason: 'токен истёк или подписка закончилась' }
+      return
+    }
+    if (res.ok) ymAuthOk()
+  } catch { /* заголовки недоступны — не наша беда */ }
+}
+
 const YM_HEADERS = () => ({ Authorization: 'OAuth ' + ymToken(), 'User-Agent': 'MangoMusic/0.1' })
 
 function ymTrack(t) {
@@ -361,6 +404,10 @@ export async function ymSearch(q, limit = 10) {
     headers: { Authorization: 'OAuth ' + token, 'User-Agent': 'MangoMusic/0.1' },
     signal: AbortSignal.timeout(4500),
   })
+  ymAuthCheck(r)
+  // 401 не бросаем: поиск склеивает несколько источников, и падать из-за
+  // одного мёртвого токена незачем. Просто отдаём пусто и запоминаем причину.
+  if (!r.ok) return []
   const j = await r.json()
   const tracks = ((j.result || {}).tracks || {}).results || []
   return tracks.slice(0, limit).map((t) => {
@@ -577,9 +624,12 @@ export async function ymStreamUrl(trackId) {
   const tid = String(trackId || '').replace(/^ym:/, '')
   const token = ymToken()
   if (!token || !tid) throw new Error('нет токена Яндекса')
-  const info = await (await fetch(YM_API + '/tracks/' + encodeURIComponent(tid) + '/download-info', {
+  const dlRes = await fetch(YM_API + '/tracks/' + encodeURIComponent(tid) + '/download-info', {
     headers: YM_HEADERS(), signal: AbortSignal.timeout(7000),
-  })).json()
+  })
+  ymAuthCheck(dlRes)
+  if (dlRes.status === 401 || dlRes.status === 403) throw new Error('яндекс: токен истёк — войди заново в «Импорте»')
+  const info = await dlRes.json()
   const raw = info && info.result
   const items = Array.isArray(raw) ? raw : Array.isArray(raw && raw.entries) ? raw.entries : []
   if (!items.length) throw new Error('яндекс: download-info пустой по треку ' + trackId)
