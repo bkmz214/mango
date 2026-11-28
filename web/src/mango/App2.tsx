@@ -101,6 +101,14 @@ function artUrl(cover?: string): string {
 }
 
 /** Время обновления чарта: «сегодня 14:20» / «27.11 14:20». Пусто — строки нет. */
+/** Приветствие по времени суток — крупная строка в начале главной. */
+function greetFor(hour = new Date().getHours()): string {
+  if (hour < 5) return 'Доброй ночи'
+  if (hour < 12) return 'Доброе утро'
+  if (hour < 18) return 'Добрый день'
+  return 'Добрый вечер'
+}
+
 function fmtUpdated(iso?: string): string {
   if (!iso) return ''
   const d = new Date(iso)
@@ -1450,7 +1458,7 @@ export default function App2() {
           ))}
         </nav>
         <div className="side-foot">
-          <button className="settings-btn" onClick={() => setSettingsOpen(true)}><Settings size={16} strokeWidth={STROKE} /> Настройки</button>
+          <button className="settings-btn" onClick={() => setSettingsOpen(true)}><Settings size={16} strokeWidth={STROKE} /> <span>Настройки</span></button>
           <div className="dot-row"><span className={'dot ' + (online ? 'ok' : online === false ? 'bad' : '')} /><span>Navidrome</span></div>
           <div className="dot-row"><span className={'dot ' + (hubOk ? 'ok' : hubOk === false ? 'bad' : '')} /><span>Hub</span></div>
           <div className="dot-row" data-tip={ymAuthed ? 'Яндекс подключён' : 'Яндекс не подключён — импорт недоступен'}><span className={'dot ' + (ymAuthed ? 'ok' : 'idle')} /><span>Яндекс</span></div>
@@ -1507,6 +1515,7 @@ export default function App2() {
 
           {tab === 'wave' && (
             <>
+              <h1 className="greet">{greetFor()}, <span>что послушаем?</span></h1>
               <section
                 className="hero"
                 onContextMenu={(e) => current && openCtx(e, { key: current.key, title: current.title, artist: current.artist, songId: current.songId, cover: current.cover, preview: current.preview })}
@@ -1514,7 +1523,7 @@ export default function App2() {
                 <div className="hero-art"><span className="hero-art-fill" />{current?.cover && <img className="hero-img" src={current.cover} alt="" decoding="async" onError={(e) => { e.currentTarget.style.opacity = '0' }} />}</div>
                 <div className="hero-meta">
                   <div className="hero-kicker">{waveSeed ? 'волна по треку' : 'персональный поток'}</div>
-                  <h1 className="hero-title">{current ? current.title : 'Моя волна'}</h1>
+                  <div className="hero-title">{current ? current.title : 'Моя волна'}</div>
                   <p className="hero-sub">{current ? shortArtists(current.artist) : 'Волна по твоему вкусу — из твоей библиотеки и истории'}</p>
                   <div className="hero-actions" style={{ marginTop: 18 }}>
                     {waveSeed && (
