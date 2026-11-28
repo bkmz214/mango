@@ -505,6 +505,18 @@ button:focus:not(:focus-visible) { outline: none; }
 .play-btn:hover { filter: brightness(1.07); }
 .play-btn:active { transform: scale(.97); }
 
+/* Кнопка play в hero: с надписью. Кружок без текста не говорил, что делает. */
+.play-wide {
+  height: 52px; padding: 0 22px 0 18px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 10px;
+  background: var(--accent); color: #1a0c05;
+  font-size: 15px; font-weight: 700; letter-spacing: -.01em;
+  box-shadow: 0 12px 26px -18px rgba(0,0,0,.95);
+  transition: transform var(--dur-1) var(--ease), filter var(--dur-1) var(--ease);
+}
+.play-wide:hover { filter: brightness(1.07); }
+.play-wide:active { transform: scale(.97); }
+
 .progress { display: flex; align-items: center; gap: 10px; width: min(460px, 38vw); }
 /* <=1200px: три зоны делят 836px (окно 1100 минус сайдбар 264). Центр 28vw = 308px,
    по бокам 232px, в .now остаётся 176px под now-title (~25 символов). */
@@ -826,7 +838,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .wave-scope { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: rgba(0,0,0,.3); border: 1px solid var(--line); }
 
 /* Затравка волны: видно, от какого трека она идёт, и можно снять. */
-.seed-pill { display: inline-flex; align-items: center; gap: 8px; padding: 4px 6px 4px 4px; border: 1px solid var(--line, rgba(255,255,255,.14)); border-radius: 999px; background: rgba(255,255,255,.05); max-width: 340px; }
+.seed-pill { display: inline-flex; align-items: center; gap: 8px; padding: 4px 6px 4px 4px; border: 1px solid var(--line, rgba(255,255,255,.14)); border-radius: 999px; background: rgba(255,255,255,.05); max-width: 340px; min-height: 36px; }
 .seed-pill-art { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; flex: none; }
 .seed-pill-txt { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .seed-pill-x { width: 22px; height: 22px; border-radius: 50%; border: 0; background: rgba(255,255,255,.08); color: inherit; cursor: pointer; font-size: 15px; line-height: 1; flex: none; }

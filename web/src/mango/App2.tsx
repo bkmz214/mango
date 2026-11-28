@@ -1032,7 +1032,9 @@ export default function App2() {
   })
   useEffect(() => { localStorage.setItem('mango.waveScope', waveScope) }, [waveScope])
   // Затравка волны: трек, от которого играет волна. null — обычная волна по вкусу.
-  const [waveSeed, setWaveSeed] = useState<{ artist: string; title: string; cover?: string } | null>(null)
+  // Затравка волны. kind нужен, чтобы отличать «волна по треку» от «по плейлисту»:
+  // у плейлиста нет артиста, а подпись и кикер у них разные.
+  const [waveSeed, setWaveSeed] = useState<{ kind: 'track' | 'playlist'; artist: string; title: string; cover?: string } | null>(null)
 
   // Ползунок новизны: 0 — строго по вкусу, 1 — исследовать. Переживает перезапуск.
   const [novelty, setNovelty] = useState<number>(() => waveNovelty())
@@ -1065,7 +1067,7 @@ export default function App2() {
       // хаб считает его по самому файлу. Для остальных параметр пустой.
       const r = await hubWaveSeed(artist, title, 24, waveScope, novelty, scUrl)
       if (!r.length) { setNote('Не нашёл похожих на этот трек'); return }
-      setWaveSeed({ artist, title, cover })
+      setWaveSeed({ kind: 'track', artist, title, cover })
       setQueue(r.map(hubToItem)); setIdx(0); setPlaying(true); setTab('wave')
       setNote('')
     } catch { setNote('Не получилось собрать волну по треку') } finally { setWaveLoading(false) }
@@ -1511,7 +1513,14 @@ export default function App2() {
     try {
       const r = await hubWavePlaylist(p.id, 24)
       if (!r.length) { setNote('Не хватило данных: у треков плейлиста нет векторов'); return }
-      setWaveSeed(null)
+      // Затравка нужна и здесь: иначе снять волну по плейлисту можно было только
+      // полной пересборкой, а откуда она взялась — нигде не видно.
+      setWaveSeed({
+        kind: 'playlist',
+        artist: '',
+        title: p.name,
+        cover: 'http://127.0.0.1:4540/playlist-cover?id=' + encodeURIComponent(p.id),
+      })
       setQueue(r.map(hubToItem)); setIdx(0); setPlaying(true); setTab('wave'); setSongOpen(null)
       setNote('Волна по плейлисту «' + p.name + '»')
     } catch { setNote('Не получилось собрать волну по плейлисту') } finally { setWaveLoading(false) }
@@ -2000,15 +2009,20 @@ export default function App2() {
               >
                 <div className="hero-art"><span className="hero-art-fill" />{current?.cover && <img className="hero-img" src={current.cover} alt="" decoding="async" onError={(e) => { e.currentTarget.style.opacity = '0' }} />}</div>
                 <div className="hero-meta">
-                  <div className="hero-kicker">{waveSeed ? 'волна по треку' : 'персональный поток'}</div>
+                  <div className="hero-kicker">{waveSeed ? (waveSeed.kind === 'playlist' ? 'волна по плейлисту' : 'волна по треку') : 'персональный поток'}</div>
                   <div className="hero-title">{current ? current.title : 'Моя волна'}</div>
                   <p className="hero-sub">{current ? shortArtists(current.artist) : 'Волна по твоему вкусу — из твоей библиотеки и истории'}</p>
                   <div className="hero-play">
-                    <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}>
+                    {/* Надпись внутри кнопки: кружок без текста не говорил, что он делает. */}
+                    <button className="play-wide" data-tip={playing ? 'Выключить' : 'Включить'} aria-label={playing ? 'Выключить' : 'Включить'} onClick={togglePlayOrStart}>
                       <PlayGlyph />
+                      <span>{playing ? 'Выключить' : 'Включить'}</span>
                     </button>
                     {waveSeed && (
-                      <span className="seed-pill" data-tip="Волна идёт от этого трека">
+                      <span
+                        className="seed-pill"
+                        data-tip={waveSeed.kind === 'playlist' ? 'Волна собрана по плейлисту' : 'Волна собрана по этому треку'}
+                      >
                         {waveSeed.cover && <img className="seed-pill-art" src={waveSeed.cover} alt="" />}
                         <span className="seed-pill-txt">{waveSeed.artist ? waveSeed.artist + ' — ' : ''}{waveSeed.title}</span>
                         <button className="seed-pill-x" aria-label="Снять затравку" data-tip="Вернуть обычную волну" onClick={() => startWave()}>×</button>
