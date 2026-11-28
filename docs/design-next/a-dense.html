@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Вариант A — Плотность</title>
+<style>
+  :root {
+    --bg: #0b0b0d;
+    --bg-2: #101013;
+    --card: #17171a;
+    --card-hi: #202024;
+    --line: rgba(255,255,255,.07);
+    --line-2: rgba(255,255,255,.14);
+    --txt: #f4f2ee;
+    --txt-2: #a9a5a0;
+    --txt-3: #807c78;
+    --accent: #ff7a3d;
+    --r: 8px;
+    --ease: cubic-bezier(.22,.61,.36,1);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg); color: var(--txt); overflow: hidden;
+    font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  .app { display: grid; grid-template-columns: 236px 1fr; grid-template-rows: 1fr 76px; height: 100%; }
+
+  /* ---------- сайдбар ---------- */
+  .side {
+    grid-row: 1 / span 2; display: flex; flex-direction: column;
+    background: var(--bg-2); border-right: 1px solid var(--line); padding: 14px 10px 10px;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; padding: 6px 8px 18px; }
+  .orb { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(140deg, #ff9a3d, #ffb020); display: grid; place-items: center; font-size: 15px; }
+  .brand b { font-size: 15px; letter-spacing: .05em; }
+  .brand i { font-style: normal; font-size: 9.5px; letter-spacing: .2em; color: var(--txt-3); display: block; margin-top: 1px; }
+  .nav { display: flex; flex-direction: column; gap: 1px; }
+  .nav a {
+    display: flex; align-items: center; gap: 11px; height: 36px; padding: 0 10px;
+    border-radius: 6px; color: var(--txt-2); font-size: 13.5px; font-weight: 550; text-decoration: none;
+  }
+  .nav a:hover { color: var(--txt); background: rgba(255,255,255,.05); }
+  .nav a.on { color: #fff; background: rgba(255,255,255,.08); }
+  .nav a.on .ic { color: var(--accent); }
+  .ic { width: 18px; height: 18px; flex: none; display: block; opacity: .95; }
+  .side-h {
+    display: flex; align-items: center; justify-content: space-between;
+    margin: 20px 0 6px; padding: 0 10px; font-size: 11px; letter-spacing: .14em;
+    text-transform: uppercase; color: var(--txt-3);
+  }
+  .side-h b { font-size: 15px; color: var(--txt-2); letter-spacing: 0; }
+  .plist { display: flex; flex-direction: column; gap: 1px; overflow: auto; }
+  .plist a {
+    display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 10px;
+    border-radius: 6px; color: var(--txt-2); font-size: 13px; text-decoration: none;
+    white-space: nowrap; overflow: hidden;
+  }
+  .plist a:hover { color: var(--txt); background: rgba(255,255,255,.05); }
+  .plist .mini { width: 22px; height: 22px; border-radius: 4px; flex: none; }
+  .side-foot { margin-top: auto; padding: 10px; display: flex; gap: 8px; font-size: 11px; color: var(--txt-3); }
+
+  /* ---------- топбар ---------- */
+  main { display: flex; flex-direction: column; min-width: 0; }
+  .top { display: flex; align-items: center; gap: 12px; padding: 14px 24px 10px; }
+  .search {
+    flex: 1; max-width: 460px; height: 38px; display: flex; align-items: center; gap: 9px;
+    padding: 0 12px; background: #1a1a1e; border: 1px solid var(--line);
+    border-radius: 6px; color: var(--txt-3); font-size: 13.5px;
+  }
+  .search:focus-within, .search:hover { border-color: var(--line-2); }
+  .grow { flex: 1; }
+  .pill {
+    height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-2);
+    font-size: 12.5px; color: var(--txt-2); display: inline-flex; align-items: center; gap: 6px;
+  }
+  .pill:hover { color: var(--txt); border-color: rgba(255,255,255,.28); }
+  .pill.on { background: #fff; color: #111; border-color: #fff; font-weight: 650; }
+  .icon-btn {
+    width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center;
+    color: var(--txt-2); border: 1px solid var(--line-2);
+  }
+  .icon-btn:hover { color: #fff; border-color: rgba(255,255,255,.3); }
+  .ai-toggle {
+    display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px 0 12px;
+    border: 1px solid var(--line-2); border-radius: 999px; font-size: 12px; color: var(--txt-2);
+  }
+  .switch { width: 28px; height: 16px; border-radius: 999px; background: var(--accent); position: relative; flex: none; }
+  .switch::after { content: ''; position: absolute; top: 2px; right: 2px; width: 12px; height: 12px; border-radius: 50%; background: #1a0c05; }
+
+  /* ---------- контент ---------- */
+  .content { overflow: auto; padding: 4px 24px 20px; }
+  .chips { display: flex; gap: 8px; margin: 6px 0 18px; }
+  h2 { font-size: 19px; font-weight: 750; letter-spacing: -.01em; }
+  .head { display: flex; align-items: baseline; justify-content: space-between; margin: 22px 0 12px; }
+  .head a { font-size: 12px; color: var(--txt-3); text-decoration: none; letter-spacing: .04em; }
+  .head a:hover { color: var(--txt); }
+
+  /* быстрый доступ — плитки 2 в ряд */
+  .quick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .q {
+    display: flex; align-items: center; gap: 10px; height: 58px; border-radius: 6px;
+    background: var(--card); overflow: hidden; text-align: left; padding-right: 10px;
+  }
+  .q:hover { background: var(--card-hi); }
+  .q .art { width: 58px; height: 58px; flex: none; }
+  .q b { font-size: 13px; font-weight: 650; line-height: 1.25; }
+  .q .play {
+    margin-left: auto; width: 32px; height: 32px; border-radius: 50%; background: var(--accent);
+    display: grid; place-items: center; color: #1a0c05; opacity: 0; transition: opacity .14s var(--ease);
+  }
+  .q:hover .play { opacity: 1; }
+
+  /* сетка карточек */
+  .grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 16px; }
+  .card { position: relative; text-align: left; }
+  .card .art {
+    width: 100%; aspect-ratio: 1; border-radius: 6px; position: relative; overflow: hidden;
+    box-shadow: 0 8px 20px -12px rgba(0,0,0,.9);
+  }
+  .card .art .play {
+    position: absolute; right: 8px; bottom: 8px; width: 40px; height: 40px; border-radius: 50%;
+    background: var(--accent); color: #1a0c05; display: grid; place-items: center;
+    opacity: 0; transform: translateY(6px); transition: all .16s var(--ease);
+    box-shadow: 0 8px 18px -6px rgba(0,0,0,.7);
+  }
+  .card:hover .art .play { opacity: 1; transform: none; }
+  .card .t { font-size: 13.5px; font-weight: 600; margin-top: 9px; line-height: 1.3;
+    display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+  .card .s { font-size: 12.5px; color: var(--txt-3); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badge {
+    position: absolute; left: 6px; top: 6px; height: 18px; padding: 0 6px; border-radius: 3px;
+    background: rgba(0,0,0,.62); font-size: 9.5px; letter-spacing: .06em; text-transform: uppercase;
+    display: flex; align-items: center; color: #e8e5e0; backdrop-filter: blur(6px);
+  }
+  .badge.ai { background: rgba(255,122,61,.92); color: #1a0c05; font-weight: 700; }
+
+  /* строки-треки */
+  .rows { display: flex; flex-direction: column; }
+  .row {
+    display: grid; grid-template-columns: 28px 40px 1fr 150px 84px 52px 68px;
+    align-items: center; gap: 12px; height: 54px; padding: 0 10px; border-radius: 5px;
+  }
+  .row:hover { background: rgba(255,255,255,.055); }
+  .row .n { font-size: 12.5px; color: var(--txt-3); text-align: right; font-variant-numeric: tabular-nums; }
+  .row:hover .n { color: var(--txt); }
+  .row .art { width: 40px; height: 40px; border-radius: 4px; }
+  .row .tt { font-size: 13.5px; font-weight: 550; }
+  .row .ss { font-size: 12px; color: var(--txt-3); margin-top: 2px; }
+  .row .alb { font-size: 12.5px; color: var(--txt-3); }
+  .row .dur { font-size: 12.5px; color: var(--txt-3); text-align: right; font-variant-numeric: tabular-nums; }
+  .row .acts { display: flex; gap: 8px; justify-content: flex-end; opacity: 0; }
+  .row:hover .acts { opacity: 1; }
+  .row .acts span { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: var(--txt-2); }
+  .row .acts span:hover { color: #fff; background: rgba(255,255,255,.1); }
+
+  /* ---------- плеер ---------- */
+  .player {
+    grid-column: 2; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+    gap: 20px; padding: 0 20px; border-top: 1px solid var(--line); background: #0e0e11;
+  }
+  .now { display: flex; align-items: center; gap: 11px; min-width: 0; }
+  .now .art { width: 46px; height: 46px; border-radius: 5px; flex: none; }
+  .now b { font-size: 13px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .now i { font-style: normal; font-size: 11.5px; color: var(--txt-3); }
+  .now .heart { margin-left: 10px; color: var(--accent); }
+  .ctrl { display: flex; align-items: center; gap: 14px; }
+  .ctrl .sm { color: var(--txt-2); }
+  .ctrl .sm:hover { color: #fff; }
+  .big-play {
+    width: 42px; height: 42px; border-radius: 50%; background: #fff; color: #0b0b0d;
+    display: grid; place-items: center;
+  }
+  .prog { display: flex; align-items: center; gap: 9px; margin-top: 7px; font-size: 10.5px; color: var(--txt-3); font-variant-numeric: tabular-nums; }
+  .bar { flex: 1; height: 3px; border-radius: 3px; background: rgba(255,255,255,.14); position: relative; }
+  .bar i { position: absolute; inset: 0 62% 0 0; background: var(--txt); border-radius: 3px; }
+  .bar:hover i { background: var(--accent); }
+  .right { display: flex; align-items: center; justify-content: flex-end; gap: 12px; color: var(--txt-2); }
+  .vol { width: 84px; height: 3px; border-radius: 3px; background: rgba(255,255,255,.16); position: relative; }
+  .vol i { position: absolute; inset: 0 28% 0 0; background: var(--txt); border-radius: 3px; }
+
+  /* обложки-заглушки */
+  .g1 { background: linear-gradient(140deg,#8a3b2c,#2a1512 70%); }
+  .g2 { background: linear-gradient(140deg,#4a2a6b,#171021 70%); }
+  .g3 { background: linear-gradient(140deg,#8a3f42,#241315 70%); }
+  .g4 { background: linear-gradient(140deg,#8c7326,#241d0c 70%); }
+  .g5 { background: linear-gradient(140deg,#1d6b5f,#0d1f1c 70%); }
+  .g6 { background: linear-gradient(140deg,#2a6b3a,#0d1f12 70%); }
+  .g7 { background: linear-gradient(140deg,#3a3a6b,#13131f 70%); }
+  .g8 { background: linear-gradient(140deg,#6b2a4f,#1f0d17 70%); }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <aside class="side">
+    <div class="brand">
+      <span class="orb">🎵</span>
+      <span><b>MANGO</b><i>music</i></span>
+    </div>
+
+    <nav class="nav">
+      <a class="on" href="#"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M2 12h2l2-6 3 15 3-12 2 6h8"/></svg>Моя волна</a>
+      <a href="#"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Поиск</a>
+      <a href="#"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Популярное</a>
+      <a href="#"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 4v16M8 4v16M12 4v10M16 4v16M20 4v10"/></svg>Библиотека</a>
+      <a href="#"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 6h11M4 12h11M4 18h7"/><path d="M17 10v8l5-4z"/></svg>Плейлисты</a>
+      <a href="#"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M3 7h7l2 2h9v10H3z"/><path d="M12 12v4M10 14h4"/></svg>Импорт</a>
+    </nav>
+
+    <div class="side-h"><span>Плейлисты</span><b>+</b></div>
+    <div class="plist">
+      <a href="#"><span class="mini g1"></span>Ночная езда</a>
+      <a href="#"><span class="mini g2"></span>Slowed &amp; Reverb</a>
+      <a href="#"><span class="mini g3"></span>Для работы</a>
+      <a href="#"><span class="mini g4"></span>Топ 100 ноября</a>
+      <a href="#"><span class="mini g5"></span>Дискорд-вечеринка</a>
+      <a href="#"><span class="mini g6"></span>Утро без спешки</a>
+      <a href="#"><span class="mini g7"></span>Скачано на диск</a>
+      <a href="#"><span class="mini g8"></span>Мне нравится</a>
+    </div>
+
+    <div class="side-foot"><span>● Navidrome</span><span>● Hub</span><span>● Яндекс</span></div>
+  </aside>
+
+  <main>
+    <div class="top">
+      <div class="search">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" style="width:16px;height:16px"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <span class="grow">Трек, исполнитель, настроение…</span>
+        <span style="font-size:11px;opacity:.7">⌘K</span>
+      </div>
+      <span class="grow"></span>
+      <div class="ai-toggle" title="Скрыть треки, сгенерированные ИИ">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="width:14px;height:14px"><path d="M12 3l1.8 4.6L18 9.4l-4.2 1.8L12 16l-1.8-4.8L6 9.4l4.2-1.8z"/></svg>
+        ИИ в подборках
+        <span class="switch"></span>
+      </div>
+      <button class="icon-btn" title="Очередь"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 6h10M4 12h10M4 18h6"/><path d="M17 8v10l5-5z"/></svg></button>
+      <button class="icon-btn" title="Настройки"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></button>
+    </div>
+
+    <div class="content">
+      <div class="chips">
+        <span class="pill on">Всё</span>
+        <span class="pill">Треки</span>
+        <span class="pill">Альбомы</span>
+        <span class="pill">Плейлисты</span>
+        <span class="pill">Скачано</span>
+      </div>
+
+      <div class="quick">
+        <button class="q"><span class="art g1"></span><b>Ночная езда</b><span class="play">▶</span></button>
+        <button class="q"><span class="art g2"></span><b>Slowed &amp; Reverb</b><span class="play">▶</span></button>
+        <button class="q"><span class="art g3"></span><b>Для работы</b><span class="play">▶</span></button>
+        <button class="q"><span class="art g4"></span><b>Топ 100 ноября</b><span class="play">▶</span></button>
+        <button class="q"><span class="art g5"></span><b>Дискорд-вечеринка</b><span class="play">▶</span></button>
+        <button class="q"><span class="art g6"></span><b>Утро без спешки</b><span class="play">▶</span></button>
+        <button class="q"><span class="art g7"></span><b>Скачано на диск</b><span class="play">▶</span></button>
+        <button class="q"><span class="art g8"></span><b>Мне нравится</b><span class="play">▶</span></button>
+      </div>
+
+      <div class="head"><h2>Слушать дальше</h2><a href="#">Все 20</a></div>
+      <div class="grid">
+        <button class="card"><div class="art g1"><span class="badge">микс дня</span><span class="play">▶</span></div><div class="t">zany - slowed</div><div class="s">DJ SENSX</div></button>
+        <button class="card"><div class="art g2"><span class="play">▶</span></div><div class="t">panamera x hootdrap</div><div class="s">SXLSH</div></button>
+        <button class="card"><div class="art g3"><span class="play">▶</span></div><div class="t">Butterfly Effect</div><div class="s">KILAKILL</div></button>
+        <button class="card"><div class="art g4"><span class="badge ai">ИИ</span><span class="play">▶</span></div><div class="t">WECK DIE NACHBARN AUF</div><div class="s">DJ TÖRKE</div></button>
+        <button class="card"><div class="art g5"><span class="play">▶</span></div><div class="t">X-COOL!</div><div class="s">tienanh109</div></button>
+        <button class="card"><div class="art g6"><span class="play">▶</span></div><div class="t">Зачем</div><div class="s">Natsajk</div></button>
+      </div>
+
+      <div class="head"><h2>Недавно слушали</h2><a href="#">История</a></div>
+      <div class="grid">
+        <button class="card"><div class="art g7"><span class="play">▶</span></div><div class="t">Ночной город</div><div class="s">Vlady</div></button>
+        <button class="card"><div class="art g8"><span class="play">▶</span></div><div class="t">Летний дождь</div><div class="s">Молчат дома</div></button>
+        <button class="card"><div class="art g2"><span class="play">▶</span></div><div class="t">Mirage</div><div class="s">Ennja</div></button>
+        <button class="card"><div class="art g3"><span class="badge ai">ИИ</span><span class="play">▶</span></div><div class="t">Aurora Drift</div><div class="s">Neon State</div></button>
+        <button class="card"><div class="art g4"><span class="play">▶</span></div><div class="t">Slow Burn</div><div class="s">KAVI</div></button>
+        <button class="card"><div class="art g1"><span class="play">▶</span></div><div class="t">Пыль</div><div class="s">Дельфин</div></button>
+      </div>
+
+      <div class="head"><h2>Дальше в волне</h2><a href="#">Очередь · 12</a></div>
+      <div class="rows">
+        <div class="row">
+          <div class="n">1</div><div class="art g5"></div>
+          <div><div class="tt">Midnight Drive</div><div class="ss">похоже на твой вкус · slowed</div></div>
+          <div class="alb">Nostalgia EP</div>
+          <div class="acts"><span>♥</span><span>↓</span></div>
+          <div class="dur">3:42</div><div></div>
+        </div>
+        <div class="row">
+          <div class="n">2</div><div class="art g6"></div>
+          <div><div class="tt">Небо в огне</div><div class="ss">артист был в библиотеке</div></div>
+          <div class="alb">Сингл</div>
+          <div class="acts"><span>♥</span><span>↓</span></div>
+          <div class="dur">2:58</div><div></div>
+        </div>
+        <div class="row">
+          <div class="n">3</div><div class="art g7"></div>
+          <div><div class="tt">Aurora Drift</div><div class="ss">ИИ-генерация · похоже на Ennja</div></div>
+          <div class="alb">—</div>
+          <div class="acts"><span>♥</span><span>↓</span></div>
+          <div class="dur">4:10</div><div></div>
+        </div>
+        <div class="row">
+          <div class="n">4</div><div class="art g8"></div>
+          <div><div class="tt">Slow Burn</div><div class="ss">потому что ты слушал KAVI</div></div>
+          <div class="alb">Slow Burn</div>
+          <div class="acts"><span>♥</span><span>↓</span></div>
+          <div class="dur">3:21</div><div></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="player">
+    <div class="now">
+      <div class="art g1"></div>
+      <div style="min-width:0">
+        <b>zany - slowed</b>
+        <i>DJ SENSX · из «Микс дня»</i>
+        <div class="prog"><span>1:12</span><div class="bar" style="width:180px"><i></i></div><span>3:48</span></div>
+      </div>
+      <span class="heart">♥</span>
+    </div>
+    <div class="ctrl">
+      <svg class="ic sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" style="width:17px;height:17px"><path d="M16 3h5v5M21 3l-8 8M8 21H3v-5M3 21l8-8"/></svg>
+      <svg class="ic sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" style="width:18px;height:18px"><path d="M18 5v14l-9-7z"/><path d="M6 5v14"/></svg>
+      <span class="big-play">▶</span>
+      <svg class="ic sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" style="width:18px;height:18px"><path d="M6 5v14l9-7z"/><path d="M18 5v14"/></svg>
+      <svg class="ic sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" style="width:17px;height:17px"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg>
+    </div>
+    <div class="right">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" style="width:17px;height:17px"><path d="M3 10v4M7 7v10M11 4v16M15 8v8M19 10v4"/></svg>
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" style="width:17px;height:17px"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/></svg>
+      <div class="vol"><i></i></div>
+    </div>
+  </footer>
+
+</div>
+</body>
+</html>

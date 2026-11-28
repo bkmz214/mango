@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Mango Music — три направления</title>
+<style>
+  :root { --bg:#0a0a0c; --card:#141418; --line:rgba(255,255,255,.09); --txt:#f4f2ee; --txt-2:#a9a5a0; --txt-3:#7d7975; --accent:#ff7a3d; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--txt); font-family:'Segoe UI Variable Display','Segoe UI',system-ui,sans-serif; padding:40px 40px 60px; }
+  h1 { font-size:26px; font-weight:800; letter-spacing:-.02em; }
+  .lead { color:var(--txt-2); font-size:14px; margin-top:8px; max-width:760px; line-height:1.5; }
+  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:24px; margin-top:32px; }
+  .v { background:var(--card); border:1px solid var(--line); border-radius:16px; overflow:hidden; text-decoration:none; color:inherit; display:block; transition:border-color .15s; }
+  .v:hover { border-color:rgba(255,122,61,.6); }
+  .v img { width:100%; display:block; border-bottom:1px solid var(--line); }
+  .v .body { padding:16px 18px 18px; }
+  .v .k { font-size:10.5px; letter-spacing:.2em; text-transform:uppercase; color:var(--accent); font-weight:700; }
+  .v h2 { font-size:18px; margin:7px 0 6px; font-weight:750; }
+  .v p { font-size:13px; color:var(--txt-2); line-height:1.5; }
+  .v ul { margin:10px 0 0 16px; font-size:12.5px; color:var(--txt-3); line-height:1.6; }
+  .note { margin-top:36px; padding:18px 20px; border:1px solid var(--line); border-radius:12px; font-size:13.5px; color:var(--txt-2); line-height:1.6; max-width:900px; }
+  .note b { color:var(--txt); }
+</style>
+</head>
+<body>
+  <h1>Три направления — выбери одно</h1>
+  <p class="lead">Все три экрана — главная «Моя волна» на 1440×900. Настоящие файлы открываются кликом по карточке (или прямо: <code>a-dense.html</code>, <code>b-quiet.html</code>, <code>c-accent.html</code>).</p>
+
+  <div class="grid">
+    <a class="v" href="a-dense.html">
+      <img src="a-dense.png" alt="Вариант A">
+      <div class="body">
+        <div class="k">вариант A</div>
+        <h2>Плотность</h2>
+        <p>Spotify-логика: больше контента на экран, ровные сетки, тихий акцент. Быстрый доступ к плейлистам плитками.</p>
+        <ul>
+          <li>6 карточек в ряд, компактный сайдбар 236px</li>
+          <li>Плитки-плейлисты 4×2 — один клик до своей музыки</li>
+          <li>Кнопка play появляется на hover</li>
+        </ul>
+      </div>
+    </a>
+
+    <a class="v" href="b-quiet.html">
+      <img src="b-quiet.png" alt="Вариант B">
+      <div class="body">
+        <div class="k">вариант B</div>
+        <h2>Тишина (Liner)</h2>
+        <p>Один большой «сейчас играет», тонкая типографика, иконочный рейл вместо сайдбара. Минимум хрома.</p>
+        <ul>
+          <li>Обложка 300px, заголовок 46px тонким весом</li>
+          <li>Очередь строками с источником и причиной</li>
+          <li>Плейлисты — в отдельной вкладке, не в сайдбаре</li>
+        </ul>
+      </div>
+    </a>
+
+    <a class="v" href="c-accent.html">
+      <img src="c-accent.png" alt="Вариант C">
+      <div class="body">
+        <div class="k">вариант C</div>
+        <h2>Акцент (Яндекс)</h2>
+        <p>Крупная типографика, оранжевый градиент как характер, приветствие и чипы настроений.</p>
+        <ul>
+          <li>Заголовки 42–46px, активный пункт меню — градиент</li>
+          <li>Чипы настроений в один клик</li>
+          <li>Карточки 5 в ряд, быстрые действия на обложке</li>
+        </ul>
+      </div>
+    </a>
+  </div>
+
+  <div class="note">
+    <b>Что общего у всех трёх</b> (это уже решённое, не обсуждается): тумблер «ИИ в подборках» в топбаре, значок «ИИ» на обложке, две строки под карточкой (третьей нет), плеер снизу без автоплея, крупные цели 40–48px, никаких навязанных анимаций.<br><br>
+    <b>Что выбрать:</b> скажи букву. Дальше переношу выбранное в <code>tokens.css</code> и <code>App2.tsx</code>, и только потом делаем функционал (плейлисты, очередь, поиск, лаунчер, быстрые действия).
+  </div>
+</body>
+</html>

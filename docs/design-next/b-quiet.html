@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Вариант B — Тишина</title>
+<style>
+  :root {
+    --bg: #08080a;
+    --bg-2: #0c0c0f;
+    --card: #131316;
+    --line: rgba(255,255,255,.06);
+    --line-2: rgba(255,255,255,.12);
+    --txt: #f2f0ec;
+    --txt-2: #9d9994;
+    --txt-3: #6f6b67;
+    --accent: #ffb020;
+    --ease: cubic-bezier(.22,.61,.36,1);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg); color: var(--txt); overflow: hidden;
+    font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  .app { display: grid; grid-template-columns: 84px 1fr; grid-template-rows: 1fr 68px; height: 100%; }
+
+  /* ---------- иконочный рейл ---------- */
+  .rail {
+    grid-row: 1 / span 2; display: flex; flex-direction: column; align-items: center;
+    gap: 6px; padding: 18px 0 14px; background: var(--bg-2); border-right: 1px solid var(--line);
+  }
+  .mark { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(140deg,#ffb020,#ff7a3d);
+    display: grid; place-items: center; font-size: 16px; margin-bottom: 18px; }
+  .rail-btn {
+    width: 46px; height: 46px; border-radius: 12px; display: grid; place-items: center;
+    color: var(--txt-3); position: relative;
+  }
+  .rail-btn:hover { color: var(--txt); background: rgba(255,255,255,.05); }
+  .rail-btn.on { color: var(--txt); background: rgba(255,255,255,.09); }
+  .rail-btn.on::before {
+    content: ''; position: absolute; left: -13px; top: 12px; bottom: 12px; width: 2px;
+    border-radius: 2px; background: var(--accent);
+  }
+  .rail .sp { flex: 1; }
+  .ic { width: 20px; height: 20px; display: block; }
+
+  main { display: flex; flex-direction: column; min-width: 0; }
+
+  /* ---------- верх ---------- */
+  .top { display: flex; align-items: center; gap: 18px; padding: 20px 40px 6px; }
+  .search {
+    display: flex; align-items: center; gap: 10px; height: 36px; flex: 1; max-width: 380px;
+    color: var(--txt-3); font-size: 13.5px; border-bottom: 1px solid transparent; padding: 0 2px;
+  }
+  .search:hover { border-bottom-color: var(--line-2); }
+  .grow { flex: 1; }
+  .quiet {
+    font-size: 12px; color: var(--txt-3); letter-spacing: .06em; display: inline-flex;
+    align-items: center; gap: 8px; padding: 6px 0;
+  }
+  .quiet:hover { color: var(--txt-2); }
+  .quiet .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .quiet.off .dot { background: transparent; box-shadow: inset 0 0 0 1px var(--txt-3); }
+
+  .content { overflow: auto; padding: 0 40px 28px; }
+  .wrap { max-width: 1180px; }
+
+  /* ---------- сейчас ---------- */
+  .now-block { display: flex; gap: 40px; padding: 34px 0 40px; align-items: flex-end; }
+  .big-art {
+    width: 300px; height: 300px; border-radius: 14px; flex: none;
+    box-shadow: 0 40px 80px -40px rgba(0,0,0,.95);
+    position: relative; overflow: hidden;
+  }
+  .big-art .glow {
+    position: absolute; inset: 0;
+    background: radial-gradient(80% 60% at 30% 10%, rgba(255,176,32,.20), transparent 70%);
+  }
+  .meta { min-width: 0; padding-bottom: 6px; }
+  .kick { font-size: 10.5px; letter-spacing: .22em; text-transform: uppercase; color: var(--txt-3); }
+  .title {
+    font-size: 46px; font-weight: 300; letter-spacing: -.03em; line-height: 1.06;
+    margin: 14px 0 10px; max-width: 620px;
+  }
+  .artist { font-size: 16px; color: var(--txt-2); font-weight: 350; }
+  .lyric { margin-top: 22px; font-size: 15px; color: var(--txt-3); font-style: italic; letter-spacing: .01em; }
+  .lyric b { color: var(--txt); font-style: normal; font-weight: 450; }
+  .controls { display: flex; align-items: center; gap: 18px; margin-top: 26px; }
+  .play {
+    width: 56px; height: 56px; border-radius: 50%; background: var(--txt); color: #08080a;
+    display: grid; place-items: center; font-size: 15px;
+  }
+  .play:hover { transform: scale(1.04); }
+  .ghost { color: var(--txt-3); display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
+  .ghost:hover { color: var(--txt); background: rgba(255,255,255,.06); }
+  .add {
+    margin-left: 6px; height: 34px; padding: 0 16px; border-radius: 999px;
+    border: 1px solid var(--line-2); font-size: 12.5px; color: var(--txt-2); display: inline-flex; align-items: center; gap: 7px;
+  }
+  .add:hover { color: var(--txt); border-color: rgba(255,255,255,.26); }
+
+  /* ---------- секции ---------- */
+  .sec-head { display: flex; align-items: baseline; justify-content: space-between; margin: 8px 0 14px; }
+  .sec-head h2 { font-size: 13px; font-weight: 500; letter-spacing: .16em; text-transform: uppercase; color: var(--txt-3); }
+  .sec-head a { font-size: 12px; color: var(--txt-3); text-decoration: none; }
+  .sec-head a:hover { color: var(--txt-2); }
+
+  .next { display: flex; flex-direction: column; margin-bottom: 40px; }
+  .nrow {
+    display: grid; grid-template-columns: 44px 1fr 170px 60px 84px;
+    align-items: center; gap: 16px; height: 60px; border-bottom: 1px solid var(--line);
+  }
+  .nrow:last-child { border-bottom: 0; }
+  .nrow .art { width: 40px; height: 40px; border-radius: 6px; }
+  .nrow .tt { font-size: 14.5px; font-weight: 400; letter-spacing: -.01em; }
+  .nrow .ss { font-size: 12px; color: var(--txt-3); margin-top: 3px; }
+  .nrow .src { font-size: 11.5px; color: var(--txt-3); letter-spacing: .04em; }
+  .nrow .dur { font-size: 12px; color: var(--txt-3); text-align: right; font-variant-numeric: tabular-nums; }
+  .nrow .acts { display: flex; gap: 4px; justify-content: flex-end; opacity: 0; transition: opacity .12s var(--ease); }
+  .nrow:hover .acts { opacity: 1; }
+  .nrow .acts span { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; color: var(--txt-3); }
+  .nrow .acts span:hover { color: var(--txt); background: rgba(255,255,255,.07); }
+  .nrow:hover .tt { color: #fff; }
+  .ai-mark { font-size: 10px; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
+
+  .strip { display: grid; grid-template-columns: repeat(6, 1fr); gap: 22px; margin-bottom: 40px; }
+  .s-card { text-align: left; }
+  .s-card .art { width: 100%; aspect-ratio: 1; border-radius: 10px; position: relative; overflow: hidden;
+    transition: transform .18s var(--ease); }
+  .s-card:hover .art { transform: translateY(-3px); }
+  .s-card .t { font-size: 13px; margin-top: 11px; font-weight: 420; color: var(--txt-2); letter-spacing: -.005em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .s-card:hover .t { color: var(--txt); }
+  .s-card .s { font-size: 11.5px; color: var(--txt-3); margin-top: 3px; }
+
+  /* ---------- плеер ---------- */
+  .player {
+    grid-column: 2; display: grid; grid-template-columns: 1fr 260px 1fr; align-items: center;
+    gap: 24px; padding: 0 40px; background: var(--bg-2); border-top: 1px solid var(--line);
+  }
+  .pnow { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .pnow .art { width: 40px; height: 40px; border-radius: 6px; flex: none; }
+  .pnow b { display: block; font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pnow i { font-style: normal; font-size: 11px; color: var(--txt-3); }
+  .pctrl { display: flex; align-items: center; justify-content: center; gap: 16px; color: var(--txt-3); }
+  .pctrl .p { color: var(--txt); }
+  .ptime { display: flex; align-items: center; gap: 10px; font-size: 10.5px; color: var(--txt-3);
+    font-variant-numeric: tabular-nums; margin-top: 6px; }
+  .line { flex: 1; height: 2px; background: rgba(255,255,255,.13); position: relative; border-radius: 2px; }
+  .line i { position: absolute; inset: 0 58% 0 0; background: var(--txt-2); border-radius: 2px; }
+  .pright { display: flex; align-items: center; justify-content: flex-end; gap: 14px; color: var(--txt-3); }
+  .vol { width: 72px; height: 2px; background: rgba(255,255,255,.13); position: relative; border-radius: 2px; }
+  .vol i { position: absolute; inset: 0 35% 0 0; background: var(--txt-2); border-radius: 2px; }
+
+  .g1 { background: linear-gradient(150deg,#7d3527,#1a0f0c 72%); }
+  .g2 { background: linear-gradient(150deg,#3f2459,#120d18 72%); }
+  .g3 { background: linear-gradient(150deg,#7d3a3d,#1c1012 72%); }
+  .g4 { background: linear-gradient(150deg,#7d6622,#1c170b 72%); }
+  .g5 { background: linear-gradient(150deg,#195d54,#0b1a18 72%); }
+  .g6 { background: linear-gradient(150deg,#255d34,#0b1a10 72%); }
+  .g7 { background: linear-gradient(150deg,#333359,#101018 72%); }
+  .g8 { background: linear-gradient(150deg,#5d2545,#180d13 72%); }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <nav class="rail">
+    <div class="mark">🎵</div>
+    <button class="rail-btn on" title="Моя волна"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 12h2l2-6 3 15 3-12 2 6h8"/></svg></button>
+    <button class="rail-btn" title="Поиск"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
+    <button class="rail-btn" title="Популярное"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg></button>
+    <button class="rail-btn" title="Библиотека"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4v16M8 4v16M12 4v10M16 4v16M20 4v10"/></svg></button>
+    <button class="rail-btn" title="Плейлисты"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 6h11M4 12h11M4 18h7"/><path d="M17 10v8l5-4z"/></svg></button>
+    <button class="rail-btn" title="Импорт"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 7h7l2 2h9v10H3z"/><path d="M12 12v4M10 14h4"/></svg></button>
+    <span class="sp"></span>
+    <button class="rail-btn" title="Настройки"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></button>
+  </nav>
+
+  <main>
+    <div class="top">
+      <div class="search">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" style="width:15px;height:15px"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <span class="grow">Найти</span>
+      </div>
+      <span class="grow"></span>
+      <button class="quiet" title="Треки ИИ скрыты из подборок">
+        <span class="dot"></span>без ИИ-треков
+      </button>
+      <button class="quiet off">очередь · 12</button>
+    </div>
+
+    <div class="content">
+      <div class="wrap">
+
+        <div class="now-block">
+          <div class="big-art g1"><span class="glow"></span></div>
+          <div class="meta">
+            <div class="kick">сейчас играет · из микса дня</div>
+            <h1 class="title">zany — slowed</h1>
+            <div class="artist">DJ SENSX</div>
+            <div class="lyric">и мы едем <b>в никуда</b>, где никто нас не найдёт…</div>
+            <div class="controls">
+              <button class="play">▶</button>
+              <button class="ghost" title="Перемешать"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M16 3h5v5M21 3l-8 8M8 21H3v-5M3 21l8-8"/></svg></button>
+              <button class="ghost" title="Повтор"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg></button>
+              <button class="add">＋ в плейлист</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="sec-head"><h2>Дальше</h2><a href="#">вся очередь</a></div>
+        <div class="next">
+          <div class="nrow">
+            <div class="art g5"></div>
+            <div><div class="tt">Midnight Drive</div><div class="ss">похоже на твой вкус</div></div>
+            <div class="src">твоя библиотека</div>
+            <div class="acts"><span>♥</span><span>↓</span></div>
+            <div class="dur">3:42</div>
+          </div>
+          <div class="nrow">
+            <div class="art g6"></div>
+            <div><div class="tt">Небо в огне</div><div class="ss">артист был в библиотеке</div></div>
+            <div class="src">каталог</div>
+            <div class="acts"><span>♥</span><span>↓</span></div>
+            <div class="dur">2:58</div>
+          </div>
+          <div class="nrow">
+            <div class="art g7"></div>
+            <div><div class="tt">Aurora Drift <span class="ai-mark">· ИИ</span></div><div class="ss">сгенерировано, похоже на Ennja</div></div>
+            <div class="src">новое</div>
+            <div class="acts"><span>♥</span><span>↓</span></div>
+            <div class="dur">4:10</div>
+          </div>
+          <div class="nrow">
+            <div class="art g8"></div>
+            <div><div class="tt">Slow Burn</div><div class="ss">потому что ты слушал KAVI</div></div>
+            <div class="src">чарты</div>
+            <div class="acts"><span>♥</span><span>↓</span></div>
+            <div class="dur">3:21</div>
+          </div>
+          <div class="nrow">
+            <div class="art g2"></div>
+            <div><div class="tt">Mirage</div><div class="ss">похоже по звуку</div></div>
+            <div class="src">твоя библиотека</div>
+            <div class="acts"><span>♥</span><span>↓</span></div>
+            <div class="dur">5:02</div>
+          </div>
+        </div>
+
+        <div class="sec-head"><h2>Недавно слушали</h2><a href="#">вся история</a></div>
+        <div class="strip">
+          <button class="s-card"><div class="art g3"></div><div class="t">Butterfly Effect</div><div class="s">KILAKILL</div></button>
+          <button class="s-card"><div class="art g4"></div><div class="t">WECK DIE NACHBARN AUF</div><div class="s">DJ TÖRKE</div></button>
+          <button class="s-card"><div class="art g5"></div><div class="t">X-COOL!</div><div class="s">tienanh109</div></button>
+          <button class="s-card"><div class="art g6"></div><div class="t">Зачем</div><div class="s">Natsajk</div></button>
+          <button class="s-card"><div class="art g7"></div><div class="t">Ночной город</div><div class="s">Vlady</div></button>
+          <button class="s-card"><div class="art g8"></div><div class="t">Летний дождь</div><div class="s">Молчат дома</div></button>
+        </div>
+
+      </div>
+    </div>
+  </main>
+
+  <footer class="player">
+    <div class="pnow">
+      <div class="art g1"></div>
+      <div style="min-width:0"><b>zany — slowed</b><i>DJ SENSX</i></div>
+    </div>
+    <div>
+      <div class="pctrl">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" style="width:16px;height:16px"><path d="M16 3h5v5M21 3l-8 8M8 21H3v-5M3 21l8-8"/></svg>
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" style="width:16px;height:16px"><path d="M18 5v14l-9-7z"/><path d="M6 5v14"/></svg>
+        <span class="p">▶</span>
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" style="width:16px;height:16px"><path d="M6 5v14l9-7z"/><path d="M18 5v14"/></svg>
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" style="width:16px;height:16px"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg>
+      </div>
+      <div class="ptime"><span>1:12</span><div class="line"><i></i></div><span>3:48</span></div>
+    </div>
+    <div class="pright">
+      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" style="width:16px;height:16px"><path d="M4 6h10M4 12h10M4 18h6"/><path d="M17 8v10l5-5z"/></svg>
+      <div class="vol"><i></i></div>
+    </div>
+  </footer>
+
+</div>
+</body>
+</html>
