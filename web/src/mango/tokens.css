@@ -333,6 +333,29 @@ button:focus:not(:focus-visible) { outline: none; }
 .why-bar { height: 4px; border-radius: 3px; background: rgba(255,255,255,.1); margin: 4px 0 8px; overflow: hidden; }
 .why-bar > i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
 .why-note { margin-top: 10px; padding-top: 9px; border-top: 1px solid rgba(255,255,255,.08); font-size: 12px; line-height: 1.4; color: #ff9aa6; }
+
+/* Диагностика источников: кто отвечает, за сколько и что именно не так. */
+.src-panel {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  z-index: 230; width: min(480px, calc(100vw - 32px)); max-height: min(600px, calc(100vh - 80px));
+  display: flex; flex-direction: column;
+  padding: 18px 20px 14px; border-radius: 18px;
+  background: var(--card); border: 1px solid rgba(255,255,255,.1);
+  box-shadow: 0 30px 80px -24px #000;
+  animation: fadeIn var(--dur-2) var(--ease);
+}
+.src-panel:focus { outline: none; }
+.src-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 16px; font-weight: 700; }
+.src-panel-sub { margin: 6px 0 12px; font-size: 12px; color: var(--txt-3); }
+.src-panel-empty { padding: 22px 0; font-size: 13px; color: var(--txt-2); }
+.src-row { display: flex; align-items: flex-start; gap: 11px; padding: 9px 0; border-top: 1px solid rgba(255,255,255,.06); }
+.src-row .dot { margin-top: 6px; flex: none; }
+.src-row-main { flex: 1; min-width: 0; }
+.src-row-name { font-size: 13.5px; font-weight: 600; }
+.src-row-note { margin-top: 2px; font-size: 11.5px; line-height: 1.35; color: var(--txt-3); overflow-wrap: anywhere; }
+.src-row-ms { flex: none; font-size: 12px; color: var(--txt-2); font-variant-numeric: tabular-nums; padding-top: 1px; }
+.src-row.bad .src-row-name { color: #ff8b9a; }
+.src-panel-foot { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,.06); font-size: 11.5px; color: var(--txt-3); }
 .card-art {
   width: 100%; aspect-ratio: 1/1; border-radius: var(--r-md);
   background: var(--card-hi) url("/default-cover.jpg") center/cover no-repeat;
@@ -615,7 +638,24 @@ button:focus:not(:focus-visible) { outline: none; }
 .rail-wrap > .rail { min-height: 0; }
 
 /* вкладки: смена контента без скачка */
+/* Вкладка входит, содержимое догоняет каскадом: смена таба не должна быть подменой. */
+@keyframes cardIn { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
 .tab-in { animation: fadeIn var(--dur-2) var(--ease); }
+.tab-in .rail > .card,
+.tab-in .rail > .card-wrap,
+.tab-in .rail > .st-card,
+.tab-in > .track,
+.tab-in > .rail-head { animation: cardIn var(--dur-2) var(--ease) both; }
+.tab-in .rail > :nth-child(1), .tab-in > .track:nth-child(1) { animation-delay: 0ms; }
+.tab-in .rail > :nth-child(2), .tab-in > .track:nth-child(2) { animation-delay: 18ms; }
+.tab-in .rail > :nth-child(3), .tab-in > .track:nth-child(3) { animation-delay: 36ms; }
+.tab-in .rail > :nth-child(4), .tab-in > .track:nth-child(4) { animation-delay: 54ms; }
+.tab-in .rail > :nth-child(5), .tab-in > .track:nth-child(5) { animation-delay: 72ms; }
+.tab-in .rail > :nth-child(6), .tab-in > .track:nth-child(6) { animation-delay: 90ms; }
+.tab-in .rail > :nth-child(7), .tab-in > .track:nth-child(7) { animation-delay: 108ms; }
+.tab-in .rail > :nth-child(8), .tab-in > .track:nth-child(8) { animation-delay: 126ms; }
+.tab-in .rail > :nth-child(n+9) { animation-delay: 140ms; }
+.tab-in > .track:nth-child(n+9) { animation-delay: 140ms; }
 
 /* бейдж источника трека */
 .src-badge { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line-2); background: rgba(255,255,255,.05); color: var(--txt-3); font-size: 11px; font-weight: 650; letter-spacing: .02em; white-space: nowrap; flex: none; text-transform: lowercase; transition: background var(--dur-2) var(--ease), border-color var(--dur-2) var(--ease), color var(--dur-2) var(--ease); }
@@ -675,7 +715,7 @@ button:focus:not(:focus-visible) { outline: none; }
   .icon-btn:active svg, .nav-btn:active svg, .accent-dot:hover {
     transform: none !important;
   }
-  .brand-orb, .eq i { animation: none !important; }
+  .brand-orb, .eq i, .tab-in .rail > *, .tab-in > .track, .tab-in > .rail-head { animation: none !important; }
   .rail-wrap, .rail-wrap.closed { transition: none !important; }
 }
 

@@ -493,6 +493,15 @@ export async function hubMix(limit = 20): Promise<MixResult> {
   }
 }
 
+/** Проба источников: кто отвечает прямо сейчас и за сколько. */
+export type SourceProbe = {
+  id: string; name: string; ok: boolean; status: number | null; ms: number | null
+  slow: boolean; error: string | null; format?: string; needsToken?: boolean; note?: string
+}
+export async function hubSources(): Promise<{ at: number; order: string[]; probes: SourceProbe[] }> {
+  return JSON.parse(await hubCall('/sources'))
+}
+
 export async function hubHealth(): Promise<boolean> {
   try {
     const t = await hubCall('/health')

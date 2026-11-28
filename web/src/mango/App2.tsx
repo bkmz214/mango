@@ -12,7 +12,8 @@ import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
-  hubChartCountries, hubCharts,
+  hubChartCountries, hubCharts, hubSources,
+  type SourceProbe,
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
 import Setup from './Setup'
@@ -435,6 +436,18 @@ export default function App2() {
   // «Почему этот трек»: не третья строка в карточке (владелец против), а значок
   // и раскрывающиеся цифры по клику.
   const [whyPop, setWhyPop] = useState<{ x: number; y: number; key: string; why: Why } | null>(null)
+  // Диагностика источников: за 5 секунд видно, кто виноват, когда трек не находится.
+  const [srcOpen, setSrcOpen] = useState(false)
+  const [srcData, setSrcData] = useState<{ at: number; order: string[]; probes: SourceProbe[] } | null>(null)
+  const [srcBusy, setSrcBusy] = useState(false)
+  const srcRef = useRef<HTMLDivElement>(null)
+  useDismiss(srcOpen, () => setSrcOpen(false), srcRef, true)
+  async function loadSources() {
+    setSrcBusy(true)
+    try { setSrcData(await hubSources()) } catch { setSrcData(null) }
+    setSrcBusy(false)
+  }
+  useEffect(() => { if (srcOpen && !srcData) loadSources() }, [srcOpen])
   const whyRef = useRef<HTMLDivElement>(null)
   useDismiss(!!whyPop, () => setWhyPop(null), whyRef, false)
   useLayoutEffect(() => {
@@ -1583,7 +1596,8 @@ export default function App2() {
                         <div key={it.key} className="card-wrap">
                           <button className="card" data-tip={it.why?.text || it.reason || 'из твоего вкуса'} aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')} onClick={() => playItem(mixItems, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview })}>
                             <div className="card-art mix-art" style={it.cover ? { ...monoGrad(it.title), backgroundImage: 'url(' + artUrl(it.cover) + ')', backgroundSize: 'cover', backgroundPosition: 'center' } : monoGrad(it.title)}>
-                              <span className="mix-mono">{monoOf(it.title)}</span>
+                              {/* Монограмма — только заглушка вместо обложки: поверх картинки буквы мешали. */}
+                              {!it.cover && <span className="mix-mono">{monoOf(it.title)}</span>}
                               <SourceBadge card item={it} />
                               <span className="card-play" aria-hidden="true" />
                             </div>
@@ -2108,6 +2122,10 @@ export default function App2() {
               <span>Эквалайзер</span>
               <button className="btn" onClick={() => { setSettingsOpen(false); setEqOpen(true) }}>Открыть</button>
             </div>
+            <div className="set-row">
+              <span>Источники</span>
+              <button className="btn" onClick={() => { setSettingsOpen(false); setSrcOpen(true) }}>Проверить</button>
+            </div>
             <div className="set-taste">
               <div className="set-taste-head">Вкус по истории</div>
               {taste && taste.artists.length
@@ -2236,6 +2254,14 @@ export default function App2() {
                     setPlSongs(await playlistSongs(plOpen.id))
                     setNote(isCat ? 'Убрано из плейлиста' : 'Удалено из плейлиста')
                   }}><X size={15} strokeWidth={STROKE} /><span>Удалить из плейлиста</span></button>
+                )}
+                {!ctxMenu.item.songId && ctxMenu.item.title && (
+                  <button className="ctx-row" role="menuitem" onClick={() => {
+                    const c = ctxMenu
+                    if (!c?.item.title) return
+                    setCtxMenu(null)
+                    void download({ id: c.item.key || '', title: c.item.title, artist: c.item.artist || '', cover: c.item.cover, url: c.item.scUrl, source: c.item.source } as HubMedia)
+                  }}><Download size={15} strokeWidth={STROKE} /><span>Скачать в библиотеку</span></button>
                 )}
                 {ctxMenu.item.songId && (
                   <>
@@ -2369,6 +2395,38 @@ export default function App2() {
               <button className="btn" onClick={() => setAsk(null)}>Отмена</button>
               <button className="btn btn-danger" onClick={() => { const a = ask; setAsk(null); void a?.run() }}>{ask.ok}</button>
             </div>
+          </div>
+        </>
+      )}
+
+      {srcOpen && (
+        <>
+          <div className="confirm-back" onClick={() => setSrcOpen(false)} />
+          <div className="src-panel" ref={srcRef} role="dialog" aria-label="Источники" tabIndex={-1}>
+            <div className="src-panel-head">
+              <span>Источники</span>
+              <button className="btn" disabled={srcBusy} onClick={loadSources}>{srcBusy ? 'проверяю…' : 'Обновить'}</button>
+            </div>
+            {!srcData && <div className="src-panel-empty">{srcBusy ? 'Опрашиваю источники…' : 'Не удалось получить статус — хаб не отвечает'}</div>}
+            {srcData && (
+              <>
+                <div className="src-panel-sub">
+                  {srcData.probes.filter((p) => p.ok).length} из {srcData.probes.length} отвечают
+                  {' · '}проверено {fmtUpdated(new Date(srcData.at).toISOString())}
+                </div>
+                {srcData.probes.map((p) => (
+                  <div key={p.id} className={'src-row' + (p.ok ? '' : ' bad')}>
+                    <span className={'dot ' + (p.ok ? 'ok' : 'bad')} />
+                    <div className="src-row-main">
+                      <div className="src-row-name">{p.name}{p.slow && p.ok ? ' · медленно' : ''}</div>
+                      <div className="src-row-note">{p.error || p.note || p.format || ''}</div>
+                    </div>
+                    <div className="src-row-ms">{p.ok ? (p.ms == null ? '—' : p.ms + ' мс') : p.status || 'нет'}</div>
+                  </div>
+                ))}
+                <div className="src-panel-foot">Показываем факт. Обход блокировок — не наша рекомендация.</div>
+              </>
+            )}
           </div>
         </>
       )}
