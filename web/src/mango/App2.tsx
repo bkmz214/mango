@@ -7,7 +7,7 @@ import {
   Film, Flame, Flower2, FolderInput, FolderOpen, Globe, Guitar, Heart, Image as ImageIcon, Leaf, Library,
   ListMusic, ListPlus, Maximize2, Mic2, Moon, Music, PartyPopper, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1,
   Search, Settings, Shuffle, SkipBack, SkipForward, Snowflake, Sparkles, Sunrise, ThumbsDown, Trash2, Volume2,
-  Waves, X, Zap, GripVertical, MoreHorizontal, Pin, RefreshCw,
+  Waves, X, Zap, GripVertical, MoreHorizontal, Pin, RefreshCw, UserX,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from './../api'
@@ -720,6 +720,10 @@ export default function App2() {
   })
   const [pre, setPre] = useState<number>(() => { try { return Number(localStorage.getItem('mango.pre') || 1) || 1 } catch { return 1 } })
   const [dislikes, setDislikes] = useState<Record<string, boolean>>({})
+  // Артисты и языки, которые человек убрал. Отдельно от трековых дизлайков:
+  // ключи живут в разных пространствах имён (artist, lang, track).
+  const [artistBans, setArtistBans] = useState<string[]>([])
+  const [langBans, setLangBans] = useState<string[]>([])
   const [accent, setAccent] = useState<string>(() => { try { return localStorage.getItem('mango.accent') || DEFAULT_ACCENT } catch { return DEFAULT_ACCENT } })
   const [shuffleOn, setShuffleOn] = useState(false)
   const [repeat, setRepeat] = useState<'off' | 'all' | 'one'>('off')
@@ -965,8 +969,16 @@ export default function App2() {
   useEffect(() => {
     hubDislikes().then((list) => {
       const m: Record<string, boolean> = {}
-      for (const x of list) m[dislikeKeyOf(x.artist, x.title)] = true
+      const bans: string[] = []
+      const langs: string[] = []
+      for (const x of list) {
+        if (x.scope === 'artist') { bans.push(String(x.artist || '').toLowerCase()); continue }
+        if (x.scope === 'lang') { langs.push(String(x.lang || '').toLowerCase()); continue }
+        m[dislikeKeyOf(x.artist, x.title)] = true
+      }
       setDislikes(m)
+      setArtistBans(bans)
+      setLangBans(langs)
     }).catch(() => {})
   }, [])
 
@@ -1420,6 +1432,45 @@ export default function App2() {
     if (current.ymId && on) await hubFeedback(current.ymId, 'like')
     setNote(on ? 'Волна запомнит: «' + current.title + '»' : 'Лайк убран')
   }
+  /**
+   * Дизлайк артиста целиком.
+   *
+   * Трековый дизлайк требует выщёлкать каждый трек отдельно, а человек обычно
+   * имеет в виду «этого артиста не надо». Кнопка переключает состояние: второй
+   * клик возвращает артиста в волну.
+   */
+  async function toggleArtistBan(artist: string) {
+    const name = String(artist || '').trim()
+    if (!name) return
+    const key = name.toLowerCase()
+    const on = artistBans.includes(key)
+    if (on) {
+      await hubUndislike({ artist: name, scope: 'artist' })
+      setArtistBans((list) => list.filter((x) => x !== key))
+      setNote('Артист снова в волне')
+    } else {
+      await hubDislike({ artist: name, scope: 'artist' })
+      setArtistBans((list) => [...list, key])
+      setNote(name + ' больше не появится в волне')
+    }
+  }
+
+  /** То же для языка: он не пропадает, а опускается в выдаче. */
+  async function toggleLangBan(lang: string, label: string) {
+    const code = String(lang || '').trim().toLowerCase()
+    if (!code) return
+    const on = langBans.includes(code)
+    if (on) {
+      await hubUndislike({ lang: code, scope: 'lang' })
+      setLangBans((list) => list.filter((x) => x !== code))
+      setNote(label + ' снова в волне')
+    } else {
+      await hubDislike({ lang: code, scope: 'lang' })
+      setLangBans((list) => [...list, code])
+      setNote(label + ' реже в волне')
+    }
+  }
+
   async function dislike() {
     if (!current) return
     const key = dislikeKeyOf(current.artist, current.title)
@@ -1827,6 +1878,8 @@ export default function App2() {
   const moods = useMemo(() => stations.filter((s) => s.kind === 'mood').slice(0, 14), [stations])
   const genres = useMemo(() => stations.filter((s) => s.kind === 'genre').slice(0, 14), [stations])
   const acts = useMemo(() => stations.filter((s) => s.kind === 'activity').slice(0, 14), [stations])
+  // Языковые станции: отдельная полка, потому что это не жанр и не настроение.
+  const langs = useMemo(() => stations.filter((s) => s.kind === 'lang').slice(0, 6), [stations])
   async function playStation(st: { id: string; name: string }) {
     setTab('wave'); setNote('станция «' + st.name + '»…')
     const r = await hubStation(st.id, 24)
@@ -2353,6 +2406,12 @@ export default function App2() {
               {acts.length > 0 && (
                 <Rail title="Занятия" count={acts.length} unit="stations" open={!closed.acts} onToggle={() => toggleRail('acts')}>
                   {acts.map((s) => <StationCard key={s.id} name={s.name} color={s.color} onClick={() => playStation(s)} />)}
+                </Rail>
+              )}
+
+              {langs.length > 0 && (
+                <Rail title="Язык" count={langs.length} unit="stations" open={!closed.langs} onToggle={() => toggleRail('langs')}>
+                  {langs.map((s) => <StationCard key={s.id} name={s.name} color={s.color} onClick={() => playStation(s)} />)}
                 </Rail>
               )}
 
@@ -2894,7 +2953,20 @@ export default function App2() {
                 : <div className="set-taste-row"><span>Мало данных — послушай пару треков</span></div>}
               <div className="set-taste-sub">{taste ? 'всего прослушано: ' + taste.plays : ''}</div>
             </div>
-            <div className="set-note">Дизлайкнутые треки больше не попадают в волну и станции.</div>
+            <div className="set-row">
+              <span>Язык</span>
+              <div className="seg">
+                {[['ru', 'Русский'], ['en', 'Английский']].map(([code, label]) => (
+                  <button
+                    key={code}
+                    className={'seg-btn' + (langBans.includes(code) ? ' on' : '')}
+                    aria-pressed={langBans.includes(code)}
+                    onClick={() => void toggleLangBan(code, label)}
+                  >{langBans.includes(code) ? 'реже: ' + label.toLowerCase() : label}</button>
+                ))}
+              </div>
+            </div>
+            <div className="set-note">Дизлайкнутые треки и артисты больше не попадают в волну и станции. Язык — не пропадает совсем, а опускается в выдаче.</div>
           </div>
         </>
       )}
@@ -3016,6 +3088,15 @@ export default function App2() {
                   void likeItem(it)
                 }}><Heart size={15} strokeWidth={STROKE} /><span>{likes[ctxMenu.item.key || 'ctx:' + (ctxMenu.item.title || '') + '|' + (ctxMenu.item.artist || '')] ? 'Убрать лайк' : 'Нравится'}</span></button>
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (c) openPick({ ...c.item }, c.x, c.y) }}><Plus size={15} strokeWidth={STROKE} /><span>В плейлист…</span></button>
+                {ctxMenu.item.artist && (
+                  <button className="ctx-row" role="menuitem" onClick={() => {
+                    const c = ctxMenu
+                    const artist = String(c?.item.artist || '').trim()
+                    if (!artist) return
+                    setCtxMenu(null)
+                    void toggleArtistBan(artist)
+                  }}><UserX size={15} strokeWidth={STROKE} /><span>{artistBans.includes(String(ctxMenu.item.artist).toLowerCase()) ? 'Вернуть артиста' : 'Не хочу этого артиста'}</span></button>
+                )}
                 {ctxMenu.item.title && (
                   <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = c.item; setCtxMenu(null); void toggleAiMark({ artist: it.artist, title: it.title }) }}><Sparkles size={15} strokeWidth={STROKE} /><span>{aiKeys.has(aiKeyOf(ctxMenu.item.artist, ctxMenu.item.title)) ? 'Это не ИИ — снять пометку' : 'Пометить как ИИ'}</span></button>
                 )}

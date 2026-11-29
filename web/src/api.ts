@@ -481,19 +481,28 @@ export function hubSearchAdd(q: string): Promise<string> {
   return hubCall('/searches', JSON.stringify({ q })).catch(() => '')
 }
 
-/** Дизлайк: трек больше не попадает в волну и станции. */
-export async function hubDislike(item: { artist?: string; title: string }): Promise<void> {
+/**
+ * Дизлайк на трёх уровнях.
+ *
+ * Без scope — трек (как было). scope: 'artist' — весь артист, чтобы не
+ * выщёлкивать его по одному треку. scope: 'lang' — язык: он не пропадает
+ * совсем, а опускается в выдаче, потому что язык — не жанр и не трек.
+ */
+export type DislikeItem = { artist?: string; title?: string; scope?: 'artist' | 'lang'; lang?: string }
+
+/** Дизлайк: трек, артист или язык больше не лезут в волну и станции. */
+export async function hubDislike(item: DislikeItem): Promise<void> {
   try { await hubCall('/dislikes', JSON.stringify(item)) } catch { /* ignore */ }
 }
 
-/** Снять дизлайк: трек снова может попасть в волну и станции. */
-export async function hubUndislike(item: { artist?: string; title: string }): Promise<void> {
+/** Снять дизлайк: снова может попасть в волну и станции. */
+export async function hubUndislike(item: DislikeItem): Promise<void> {
   try { await fetch(HUB_BASE + '/dislikes', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item) }) } catch { /* ignore */ }
 }
 
 
-/** Список дизлайкнутых. */
-export async function hubDislikes(): Promise<{ artist?: string; title: string }[]> {
+/** Список дизлайкнутых (все три уровня в одном списке). */
+export async function hubDislikes(): Promise<DislikeItem[]> {
   try { return (JSON.parse(await hubCall('/dislikes')).results ?? []) } catch { return [] }
 }
 
