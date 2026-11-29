@@ -8,14 +8,15 @@ import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { indexAll } from './embed.mjs'
-import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes } from './rank.mjs'
+import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, RECENT_DAYS } from './rank.mjs'
 import { openCatalog, countWithVectors, findByKey, findByDeezerId, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru.mjs'
 import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
-import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, READY_EVIDENCE } from './wave-catalog.mjs'
+import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE } from './wave-catalog.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant } from './wave-exclude.mjs'
+import { parseLocalShare, pickLocalCandidates, mergeLocalInto } from './wave-local.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
 import { buildWaveLadder } from './wave-ladder.mjs'
@@ -386,14 +387,23 @@ async function handle(req, res) {
    * профиль — из каталога, чтобы evidence сходился с /wave. Если локальных треков меньше
    * лимита, добираем каталогом: рейл не должен выглядеть пустым на маленькой библиотеке.
    */
-  async function localMix(events, limit) {
+  /**
+   * Индекс локальных треков: только реальные файлы с диска, векторы центрированы
+   * тем же средним, что строки матрицы каталога. Без центрирования косинусы
+   * профиля и кандидатов считались бы в разных пространствах.
+   *
+   * Вынесено из localMix, потому что теперь нужно и волне: у владельца 8 из 10
+   * любимых треков живут только на диске, и волна из одного каталога не отдаст
+   * их никогда.
+   */
+  async function localIndex() {
     const db = getCatalog()
-    if (!db) return { ready: false, evidence: 0, results: [], source: 'local' }
+    if (!db) return { db: null, m: null, index: {}, size: 0 }
     const m = matrixFor(db)
     const cache = loadLibVectors()
     // Что реально есть на диске: только songId из Navidrome. В кэше лежат ещё
     // artist|title-алиасы (для матчинга событий) и векторы онлайн-треков (it:/yt:) —
-    // без этого фильтра в «Микс дня» попадали треки, которых нет в библиотеке,
+    // без этого фильтра в выдачу попадали треки, которых нет в библиотеке,
     // и они играли только через yt-dlp. Плюс устаревшие songId удалённых файлов.
     let onDisk = null
     try {
@@ -403,8 +413,6 @@ async function handle(req, res) {
         for (const v of map.values()) { const id = normalizeSongId(v && v.songId); if (id) onDisk.add(id) }
       }
     } catch { onDisk = null }
-    // Индекс локальных треков. Векторы центрируем так же, как строки матрицы каталога:
-    // без этого косинусы профиля и кандидатов считались бы в разных пространствах.
     const index = {}
     for (const [key, e] of Object.entries(cache)) {
       if (!e || !Array.isArray(e.vec) || e.vec.length !== m.dim) continue
@@ -418,8 +426,12 @@ async function handle(req, res) {
       const raw = Float32Array.from(e.vec)
       index[k] = { key: k, artist: e.artist, title: e.title, songId: key, v: centerVector(m, raw) || raw }
     }
-    const size = Object.keys(index).length
-    if (!size) return { ready: false, evidence: 0, results: [], source: 'local' }
+    return { db, m, cache, index, size: Object.keys(index).length }
+  }
+
+  async function localMix(events, limit) {
+    const { db, m, cache, index, size } = await localIndex()
+    if (!db || !size) return { ready: false, evidence: 0, results: [], source: 'local' }
     // Профиль — из каталога: 84 события матчатся в 4705 треков, а не в 49 локальных.
     // seedVecs: векторы треков вне каталога (SoundCloud). Без них прослушивание
     // SC-трека не влияло на профиль — событие есть, вектора не находилось.
@@ -458,6 +470,104 @@ async function handle(req, res) {
     }
     return { ready: mix.ready, evidence: mix.evidence, threshold: READY_EVIDENCE, results, source: 'local', localPool: size }
   }
+  /**
+   * Кандидаты из локальной библиотеки, отсортированные по близости к профилю.
+   *
+   * Зачем волне: каталог на 92% английский и в целом про другое. Человек, у
+   * которого любимое живёт на диске, из каталога это любимое не получит никогда —
+   * профиль его видит (векторы есть), а выдать нечего.
+   *
+   * Фильтры те же, что у каталога: не повторять услышанное за окно, не отдавать
+   * дизлайкнутое, не больше perArtist треков одного артиста.
+   */
+  async function localWaveCandidates(events, { limit = 12, perArtist = 2, profileVec = null, heardDays = RECENT_DAYS } = {}) {
+    const { db, m, index, size } = await localIndex()
+    if (!db || !size) return []
+    const built = profileVec || buildProfile(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+    if (!built || !built.vec) return []
+    // Профиль центрируем той же границей, что rankCatalog: матрица центрирована.
+    const pv = centerVector(m, built.vec) || built.vec
+    const badTracks = dislikedTracks(events, readDislikes())
+    const all = Object.values(index)
+      .filter((row) => !badTracks.has(row.key))
+      .map((row) => ({ ...row, sim: cosine(pv, row.v) }))
+    // По убыванию близости: библиотека маленькая, сортировка дешёвая.
+    all.sort((a, b) => b.sim - a.sim)
+
+    const pick = (days) => {
+      // days = 0 — фильтр услышанного снят (только дизлайки остаются в силе).
+      const recent = days > 0 ? listenedRecently(events, Date.now(), days) : null
+      const out = []
+      const usedArtist = new Map()
+      for (const r of all) {
+        if (out.length >= limit) break
+        if (recent && recent.has(r.key)) continue
+        const a = normStr(String(r.artist || '').split(',')[0])
+        const n = a ? (usedArtist.get(a) || 0) : 0
+        if (a && n >= perArtist) continue
+        if (a) usedArtist.set(a, n + 1)
+        out.push(r)
+      }
+      return out
+    }
+
+    // Та же лестница, что у каталога (wave-ladder: 14 → 7 → 0), иначе выходит
+    // несправедливо: каталог на пустом пуле расширяется, а библиотека нет.
+    // На живых данных это било больно — библиотека 105 треков, и все любимые
+    // (astxr, hyuk, DJ XS, VELER) оказывались исключены окном 14 дней, хотя
+    // каталог в это время спокойно отдавал своё. Первый шаг, давший результат,
+    // и возвращаем; пусто на всех — значит локальных предложить нечего.
+    for (const days of [heardDays, 7, 0]) {
+      const got = pick(days)
+      if (got.length) return got
+    }
+    return []
+  }
+
+  /** Доля библиотеки в волне. Правила и потолок — в wave-local.mjs, там же тесты. */
+  function waveLocalShare(url) {
+    return parseLocalShare(url.searchParams.get('local'), Number(process.env.WAVE_LOCAL_SHARE || 0.25))
+  }
+
+  /**
+   * Подмешать библиотеку в готовую волну, не ломая порядок каталога.
+   *
+   * Слоты заменяются равномерно по всей длине, а не ставятся в начало: первый
+   * трек остаётся самым точным попаданием каталога, иначе волна начиналась бы
+   * с «того, что у меня и так есть». Доля считается от длины выдачи, поэтому
+   * догрузка на 40 треков получит вдвое больше локальных, чем волна на 20.
+   */
+  async function mergeLocalIntoWave(list, { events, share, navMap, excluded = null, heardDays = RECENT_DAYS }) {
+    const rows = Array.isArray(list) ? list : []
+    if (!rows.length || !(share > 0)) return { results: rows, added: 0 }
+    const want = Math.round(rows.length * share)
+    if (want <= 0) return { results: rows, added: 0 }
+    // Берём с запасом: часть кандидатов уже может стоять в выдаче каталога.
+    let cands = []
+    try { cands = await localWaveCandidates(events, { limit: want * 3, heardDays }) } catch { return { results: rows, added: 0 } }
+    if (!cands.length) return { results: rows, added: 0 }
+    const picked = pickLocalCandidates(cands, {
+      count: want,
+      perArtist: 2,
+      taken: new Set(rows.map((r) => trackKey(r.artist, r.title))),
+      // Догрузка: фронт присылает ?exclude=artist|title, и локальный трек,
+      // который уже в очереди, не должен приехать второй раз. Модуль зовёт это
+      // bad (он же держит дизлайки) — семантика одна: «не брать этот ключ».
+      bad: excluded || null,
+    })
+    if (!picked.length) return { results: rows, added: 0 }
+    return mergeLocalInto(rows, picked, (c) => {
+      const item = localItem(c, navMap)
+      // Причина честная: человек видит, что трек не из фонда, а с диска.
+      // Без этого поля карточка молчит, и источник непонятен.
+      item.reason = 'из твоей библиотеки'
+      // Близость к профилю — тем же полем, что у каталога: фронт показывает по нему
+      // «почему этот трек», и локальный трек не должен выпадать из этого ряда.
+      item.score = Math.round(c.sim * 1000) / 1000
+      return item
+    })
+  }
+
   /** Один трек -> 512-мерный вектор через сервис эмбеддингов (принимает только http(s)). */
   async function embedTrackUrl(srcUrl) {
     // Это фон, но эмбеддер мог стоять на паузе после воспроизведения и ответить 503.
@@ -3084,9 +3194,26 @@ if (url.pathname === '/wave') {
       // не знает, и раньше трек с кнопки «дизлайк» спокойно возвращался в волну.
       clean: (list) => dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded),
     })
+    // Библиотека в общем потоке. scope=own уже целиком локальный — там подмешивать
+    // нечего. Для all/new доля библиотеки отдельная и настраивается: local=0 в
+    // запросе или WAVE_LOCAL_SHARE=0 в окружении возвращают чисто каталоговую волну.
+    let waveList = ladder.results
+    let localAdded = 0
+    if (scope !== 'own') {
+      try {
+        // Доля считается от видимой части, а не от всей порции: при догрузке
+        // ранжировщик отдаёт до limit*2 треков, и размазывать слоты по всем
+        // значило бы не показать локальные в первых limit.
+        const head = waveList.slice(0, limit)
+        const tail = waveList.slice(limit)
+        const merged = await mergeLocalIntoWave(head, { events, share: waveLocalShare(url), navMap, excluded })
+        waveList = merged.results.concat(tail)
+        localAdded = merged.added
+      } catch { /* локальный пул недоступен — волна остаётся каталоговой */ }
+    }
     perf.record('wave', Date.now() - tWave)
     perf.record('wave:' + scope, Date.now() - tWave)
-    const results = applyTrackCovers(ladder.results.slice(0, limit))
+    const results = applyTrackCovers(waveList.slice(0, limit))
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
     return json(res, 200, {
       results,
@@ -3100,6 +3227,8 @@ if (url.pathname === '/wave') {
       source: (ladder.meta && ladder.meta.source) || 'local',
       // На каких языках слушает человек: [{lang, label, share}]. Пусто — сигнала нет.
       langs: (ladder.meta && ladder.meta.langs) || [],
+      // Сколько треков в выдаче пришло из библиотеки, а не из каталога.
+      localCount: localAdded,
     })
   } catch (e) {
     return json(res, 500, { error: e.message })

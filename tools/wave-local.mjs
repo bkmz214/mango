@@ -1,0 +1,126 @@
+/**
+ * Библиотека в общем потоке волны.
+ *
+ * Зачем отдельный модуль: у владельца 8 из 10 любимых треков живут только на
+ * диске, и волна из одного каталога не отдаст их никогда. Каталог на 92%
+ * английский, профиль при этом видит локальные треки (векторы есть) — не хватало
+ * только места в выдаче.
+ *
+ * Здесь только чистые функции: сервер (hub-server.mjs) подаёт им данные, а тесты
+ * проверяют правила без живого хаба и сети. Так же устроены wave-ladder и
+ * wave-exclude — и по той же причине: поведение должно проверяться, а не
+ * подтверждаться руками.
+ */
+
+/** Потолок доли библиотеки. Выше половины волна начнёт повторяться. */
+export const LOCAL_SHARE_MAX = 0.6
+
+/** Доля по умолчанию: четверть слотов. */
+export const LOCAL_SHARE_DEFAULT = 0.25
+
+/**
+ * Доля библиотеки в волне.
+ *
+ * @param {string|number|null|undefined} raw  значение из `?local=`
+ * @param {number} fallback                   значение из окружения или дефолт
+ * @returns {number} 0..LOCAL_SHARE_MAX
+ */
+export function parseLocalShare(raw, fallback = LOCAL_SHARE_DEFAULT) {
+  const s = raw === null || raw === undefined ? '' : String(raw).trim()
+  // Пустая строка — не «ноль», а «не задано»: ?local= не должен выключать
+  // библиотеку, для этого есть явный ?local=0.
+  const n = s === '' ? Number.NaN : Number(s)
+  const base = Number.isFinite(n) ? n : Number(fallback)
+  if (!Number.isFinite(base)) return LOCAL_SHARE_DEFAULT
+  return Math.max(0, Math.min(LOCAL_SHARE_MAX, base))
+}
+
+/**
+ * Позиции, куда встанут локальные треки.
+ *
+ * Равномерно по [1, length-1]: нулевой слот не трогаем, потому что первый трек —
+ * самое точное попадание каталога, и волна не должна начинаться с «того, что у
+ * меня и так есть». При count >= length-1 отдаём все позиции кроме нулевой.
+ *
+ * @param {number} length длина выдачи
+ * @param {number} count  сколько локальных вставить
+ * @returns {number[]} возрастающие индексы
+ */
+export function localSlotPositions(length, count) {
+  const len = Math.max(0, Math.floor(Number(length) || 0))
+  const n = Math.max(0, Math.floor(Number(count) || 0))
+  if (len <= 1 || n <= 0) return []
+  const span = len - 1
+  const take = Math.min(n, span)
+  const out = []
+  const seen = new Set()
+  for (let i = 0; i < take; i += 1) {
+    // Равномерная сетка по span, с округлением: (i+1)*span/(take+1).
+    let pos = Math.round(((i + 1) * span) / (take + 1))
+    pos = Math.min(len - 1, Math.max(1, pos))
+    // Округление может дать одинаковую позицию на коротких выдачах — сдвигаем.
+    while (seen.has(pos) && pos < len - 1) pos += 1
+    while (seen.has(pos) && pos > 1) pos -= 1
+    if (seen.has(pos)) continue
+    seen.add(pos)
+    out.push(pos)
+  }
+  return out.sort((a, b) => a - b)
+}
+
+/**
+ * Отобрать локальных кандидатов под слоты.
+ *
+ * Правила те же, что у каталога, иначе выдача станет нечестной:
+ * - уже стоящее в волне не дублируем (`taken`);
+ * - услышанное в окне не берём (`heard`);
+ * - дизлайкнутое не берём никогда (`bad`);
+ * - не больше `perArtist` треков одного артиста.
+ *
+ * @param {Array<{key:string, artist:string, sim:number}>} rows  уже отсортированы по близости
+ * @param {object} opts
+ * @returns {Array} выбранные строки, не больше count
+ */
+export function pickLocalCandidates(rows, { count = 0, perArtist = 2, taken = null, heard = null, bad = null, artistOf = null } = {}) {
+  const want = Math.max(0, Math.floor(Number(count) || 0))
+  if (!want) return []
+  const out = []
+  const usedArtist = new Map()
+  const take = typeof artistOf === 'function' ? artistOf : (r) => String((r && r.artist) || '').split(',')[0]
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (out.length >= want) break
+    if (!r || !r.key) continue
+    if (taken && taken.has(r.key)) continue
+    if (heard && heard.has(r.key)) continue
+    if (bad && bad.has(r.key)) continue
+    const a = String(take(r) || '').trim().toLowerCase()
+    const n = a ? (usedArtist.get(a) || 0) : 0
+    if (a && n >= perArtist) continue
+    if (a) usedArtist.set(a, n + 1)
+    out.push(r)
+  }
+  return out
+}
+
+/**
+ * Вставить выбранные треки в готовую волну.
+ *
+ * @param {Array} list      выдача каталога
+ * @param {Array} picked    локальные кандидаты
+ * @param {(row:any)=>any} toItem  превращает кандидата в элемент выдачи
+ * @returns {{results: Array, added: number}}
+ */
+export function mergeLocalInto(list, picked, toItem) {
+  const rows = Array.isArray(list) ? list.slice() : []
+  const items = Array.isArray(picked) ? picked : []
+  if (!rows.length || !items.length) return { results: rows, added: 0 }
+  const positions = localSlotPositions(rows.length, items.length)
+  let added = 0
+  for (let i = 0; i < positions.length && i < items.length; i += 1) {
+    const item = typeof toItem === 'function' ? toItem(items[i]) : items[i]
+    if (!item) continue
+    rows[positions[i]] = item
+    added += 1
+  }
+  return { results: rows, added }
+}
