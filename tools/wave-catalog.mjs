@@ -223,18 +223,33 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
     groups.get(c).push(usable[i]);
   }
 
-  const total = usable.reduce((a, r) => a + Math.abs(r.weight * r.decay), 0) || 1;
+  // Доля направления — по ЧИСТОМУ сигналу: сумма весов со знаком (за минус против).
+  // Раньше брался модуль, и кластер «того, что я пропускаю», получал самую большую
+  // долю — просто потому что модуль большой. На текущей истории это давало 78%
+  // волны направлению с балансом «23 за, 27 против», то есть под то, что человек
+  // в сумме отвергает. Считаем net = pos + neg, отрицательный вклад убирает
+  // направление из выдачи.
+  const netOf = (r) => r.weight * r.decay;
+  const totalNet = usable.reduce((a, r) => a + Math.max(0, netOf(r)), 0) || 1;
   const profiles = [];
   for (const members of groups.values()) {
     const { vec, evidence } = aggregateRows(members, dim);
     if (!vec) continue;
     let clusterEvidence = 0;
     let clusterRecent = 0;
+    let posEvidence = 0;
+    let negEvidence = 0;
     for (const m of members) {
-      const w = Math.abs(m.weight * m.decay);
-      clusterEvidence += w;
-      if (m.recent) clusterRecent += w;
+      const w = m.weight * m.decay;
+      const aw = Math.abs(w);
+      clusterEvidence += aw;
+      if (m.recent) clusterRecent += aw;
+      if (w > 0) posEvidence += w;
+      else negEvidence += w;
     }
+    // В сумме отвергнутое направление — не направление вкуса: в выдачу не берём.
+    const netEvidence = posEvidence + negEvidence;
+    if (posEvidence <= 0 || netEvidence <= 0) continue;
     const artists = new Map();
     for (const m of members) {
       if (!m.artist || m.weight <= 0) continue;
@@ -243,7 +258,9 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
     profiles.push({
       vec,
       evidence: round2(evidence),
-      share: round2(Math.abs(evidence) / total),
+      pos: round2(posEvidence),
+      neg: round2(negEvidence),
+      share: round2(netEvidence / totalNet),
       recentShare: round2(clusterRecent / (clusterEvidence || 1)),
       topArtists: [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n]) => n),
     });
@@ -256,6 +273,8 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
     if (twin) {
       twin.share = round2(twin.share + p.share);
       twin.evidence = round2(twin.evidence + p.evidence);
+      twin.pos = round2((twin.pos || 0) + (p.pos || 0));
+      twin.neg = round2((twin.neg || 0) + (p.neg || 0));
       twin.recentShare = round2((twin.recentShare + p.recentShare) / 2);
     } else merged.push(p);
   }
@@ -288,8 +307,8 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
     merged.sort((x, y) => y.share - x.share);
   }
 
-  const kept = merged.filter((p) => p.share >= minShare);
-  const value = { profiles: kept.length ? kept : merged.slice(0, 1), evidence: round2(total), count: kept.length };
+  const kept = merged.filter((p) => p.share >= minShare && (p.pos || 0) > 0);
+  const value = { profiles: kept.length ? kept : merged.slice(0, 1), evidence: round2(totalNet), count: kept.length };
   profilesMemo.set(db, { key: memoKey, at: Date.now(), value });
   return value;
 }
@@ -346,8 +365,13 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
     const seen = new Set();
     const sorted = [...profiles].sort((a, b) => (b.share || 0) - (a.share || 0));
     // Доля направления важнее равенства: 70% рэпа и 30% техно — это 14 и 6 треков, не 10 и 10.
-    const shareSum = sorted.reduce((a, p) => a + (p.share || 0), 0) || 1;
-    const quotas = sorted.map((p) => Math.max(2, Math.floor((limit * (p.share || 0)) / shareSum)));
+    // Но чистую пропорцию нельзя: у меломана с шестью направлениями главное забирает
+    // 80% выдачи, а остальные получают по крохе, и волна звучит как один жанр.
+    // Степень 0.7 сохраняет перевес главного, но не даёт ему съесть всё.
+    const SHARE_POW = 0.7;
+    const compress = (x) => Math.pow(Math.max(0, Number(x) || 0), SHARE_POW);
+    const shareSum = sorted.reduce((a, p) => a + compress(p.share), 0) || 1;
+    const quotas = sorted.map((p) => Math.max(2, Math.floor((limit * compress(p.share)) / shareSum)));
     let left = limit - quotas.reduce((a, b) => a + b, 0);
     for (let i = 0; left > 0; i = (i + 1) % quotas.length) { quotas[i] += 1; left -= 1; }
     while (left < 0) {
@@ -414,6 +438,9 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
   // только близкие по оценке треки. Вкус по-прежнему решает, но «Обновить» при
   // новизне 0% перестаёт возвращать ровно тот же список.
   const jitter = Number(salt) ? seededRnd(salt) : null
+  // Окно и джиттер берут разные последовательности: иначе выбор окна зависел бы
+  // от того, сколько треков попало в фильтр, и «та же соль» перестала бы совпадать.
+  const saltRand = Number(salt) ? seededRnd(Number(salt) * 7919 + 13) : null
   for (let i = 0; i < n; i += 1) {
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
     if (genreOk && !genreOk(m.meta[i])) { base[i] = Infinity; continue }
@@ -426,7 +453,30 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
   // Предфильтр: MMR по всему каталогу — O(N · limit² · 512), на 50k это ~12 с (замер Фазы A).
   // Новизна расширяет пул: сэмплировать есть из чего только в широком хвосте.
   const shortlist = Math.max(limit * 25, 500) * (1 + Math.min(1, novelty))
-  const pool = order.length > shortlist ? order.slice(0, shortlist) : order
+  let pool = order.length > shortlist ? order.slice(0, shortlist) : order
+
+  // Соль сдвигает окно по рангу. Замер на этой библиотеке: топ-1 = 0.60, на 24-й
+  // позиции 0.40, шаг между соседями 0.002 — треков «прямо в вкусе» всего несколько
+  // десятков, поэтому перестановка near-tie давала те же 24 трека (34 уникальных
+  // на 120 слотов). Сдвиг окна достаёт треки из полосы 25-150 места: вкус ещё
+  // высокий (0.40 -> 0.20), но набор каждый раз новый.
+  // Голова выдачи остаётся всегда: самые точные попадания никуда не деваются.
+  if (saltRand && order.length > limit * 4) {
+    const head = Math.max(2, Math.floor(limit / 3));
+    const winSize = Math.min(order.length - head, limit * 3);
+    const bandEnd = Math.min(order.length, Math.max(head + winSize, limit * 6, 120));
+    const span = Math.max(0, bandEnd - head - winSize);
+    const offset = head + (span > 0 ? Math.floor(saltRand() * (span + 1)) : 0);
+    const keep = order.slice(0, head);
+    const seen = new Set(keep);
+    const merged = keep.slice();
+    for (const idx of order.slice(offset, offset + winSize)) {
+      if (seen.has(idx)) continue;
+      seen.add(idx);
+      merged.push(idx);
+    }
+    pool = merged;
+  }
 
   const chosen = []
   const artistCount = new Map()
