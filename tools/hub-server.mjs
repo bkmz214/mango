@@ -25,7 +25,7 @@ import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
 import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
 import { langProfile, langMultipliers, catalogLangShares, topLangs } from './lang.mjs'
-import { affinityMap, affinitySeeds } from './artist-affinity.mjs'
+import { affinityMap, affinitySeeds, graphReserve } from './artist-affinity.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
@@ -1946,6 +1946,12 @@ function tasteSeeds(db, events, limit = 12, topArtists = null) {
   } catch { /* нет онбординга */ }
   let playlists = []
   try { playlists = listCatalogPlaylists() } catch { playlists = [] }
+  // Затравки из графа и дефицит по ним: сколько соседей ещё не в каталоге.
+  // Дефицит считается здесь, а не берётся константой: он меняется вместе
+  // с вкусом (другой topArtists) и с каталогом (пополнение закрывает дыру).
+  const graphSeeds = affinitySeeds(artistGraph(), (topArtists || []))
+  const graphMissing = graphSeeds.filter((s) => !counts.has(String(s.name).toLowerCase())).length
+  const reserve = graphReserve(graphMissing)
   return mergeTasteSeeds(
     [
       ...seedsFromSearches(readSearches()),
@@ -1956,15 +1962,16 @@ function tasteSeeds(db, events, limit = 12, topArtists = null) {
       // Похожие артисты: соседи любимых из графа. Вес низкий (как у истории),
       // потому что это вывод, а не действие человека, но именно они закрывают
       // дыру в каталоге: из 12468 рёбер графа в каталог ведут только 2482.
-      ...affinitySeeds(artistGraph(), (topArtists || [])),
+      ...graphSeeds,
     ],
     // Квота для графа: без неё соседи любимых не попадают в список вообще —
     // история даёт 111 затравок с весами выше, и все 12 слотов уходят ей.
-    // Четыре слота из двенадцати (решение владельца): треть пополнения идёт
-    // в сторону похожих артистов, и 18 оставшихся соседей закрываются за
-    // пять прогонов, а не за девять. Поиск и лайк по-прежнему первыми:
-    // квота решает «кто попал», порядок в списке — по весу.
-    { limit, counts, reserve: { graph: 4 } },
+    // Размер квоты — по дефициту, а не константой: 18 незакрытых соседей
+    // дают 4 слота, останется два — два, ноль — ноль. Вкус и каталог
+    // меняются, и квота меняется вместе с ними.
+    // Поиск и лайк по-прежнему первыми: квота решает «кто попал»,
+    // порядок в списке — по весу.
+    { limit, counts, reserve: { graph: reserve } },
   )
 }
 
