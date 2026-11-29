@@ -20,13 +20,39 @@ export function normArtist(s) {
     .trim();
 }
 
-/** Совпадает ли артист трека с тем, кого искали. */
+/**
+ * Кириллица -> латиница. Нужна потому, что iTunes и Deezer отдают русские
+ * треки транслитом: «Дора» там лежит как «Dora», «Кино» — как «Kino».
+ * Без этого сверка артиста отбрасывала весь русский чарт.
+ */
+const TRANSLIT = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z',
+  и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r',
+  с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'sch',
+  ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+};
+
+export function translitRu(s) {
+  let out = '';
+  for (const ch of String(s || '').toLowerCase()) out += TRANSLIT[ch] !== undefined ? TRANSLIT[ch] : ch;
+  return out.replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/** Одно и то же имя в двух алфавитах. */
+export function sameName(a, b) {
+  const q = normArtist(a);
+  const v = normArtist(b);
+  if (q.length < 2 || v.length < 2) return false;
+  if (v === q || v.includes(q) || q.includes(v)) return true;
+  const tq = translitRu(q);
+  const tv = translitRu(v);
+  if (tq.length < 2 || tv.length < 2) return false;
+  return tv === tq || tv.includes(tq) || tq.includes(tv);
+}
+
+/** Совпадает ли артист трека с тем, кого искали (в том числе в другом алфавите). */
 export function artistMatches(query, candidate) {
-  const q = normArtist(query);
-  if (q.length < 2) return false;
-  const v = normArtist(candidate);
-  if (v.length < 2) return false;
-  return v === q || v.includes(q) || q.includes(v);
+  return sameName(query, candidate);
 }
 
 /**

@@ -17,6 +17,7 @@ import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from '
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, READY_EVIDENCE } from './wave-catalog.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant } from './wave-exclude.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
+import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
@@ -454,6 +455,9 @@ async function handle(req, res) {
   }
   /** Один трек -> 512-мерный вектор через сервис эмбеддингов (принимает только http(s)). */
   async function embedTrackUrl(srcUrl) {
+    // Это фон, но эмбеддер мог стоять на паузе после воспроизведения и ответить 503.
+    // Без resume половина треков пополнения оставалась без вектора — и была невидима волне.
+    try { await fetch('http://127.0.0.1:8090/resume', { method: 'POST', signal: AbortSignal.timeout(3000) }) } catch { /* эмбеддер не поднят */ }
     const r = await fetch('http://127.0.0.1:8090/embed', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1894,29 +1898,22 @@ function catalogMoodStations() {
 
 // --- Добор каталога по вкусу -------------------------------------------------
 // Каталог плоский (1.87 трека на артиста), поэтому волне не из чего строить цепочки.
-// Берём артистов, которые реально нравятся (онбординг + лайки/дослушивания),
-// тянем их топ-треки из Deezer и считаем векторы. Работает фоном и тихо:
+// Берём то, что человек выбрал сам: поиск, плейлист, лайк, онбординг, история.
+// Тянем топ-треки из Deezer, iTunes как fallback, и считаем векторы. Фоном и тихо:
 // при воспроизведении пауза, батчами, с потолком на запуск.
-const GROW = (globalThis.__grow ||= { running: false, at: 0, added: 0, failed: 0, artists: 0, last: '', ts: 0, itunes: 0, auto: 0 })
+const GROW = (globalThis.__grow ||= { running: false, at: 0, added: 0, failed: 0, artists: 0, last: '', ts: 0, itunes: 0, auto: 0, text: 0, rows: 0, capped: false })
+// Потолок одного прогона: каталог растёт раз в сутки, и без предела один
+// прогон по поискам и плейлистам заливал бы сотни случайных треков за раз.
+const GROW_CAP = Math.max(1, Number(process.env.GROW_CAP || 150))
 
-function tasteArtists(db, events, limit = 12) {
-  const score = new Map()
-  const bump = (name, w) => {
-    const a = String(name || '').trim()
-    if (!a || a.length > 80) return
-    score.set(a, (score.get(a) || 0) + w)
-  }
-  // онбординг: явный выбор весит больше случайного прослушивания
-  try {
-    const choice = readChoice(path.join(process.cwd(), 'data', 'onboarding.json'))
-    for (const a of (choice && choice.artists) || []) bump(a, 3)
-  } catch { /* нет онбординга */ }
-  // поведение: те же веса, что у профиля
-  for (const ev of events || []) {
-    const w = eventWeight(ev)
-    if (!w || w <= 0) continue
-    bump(ev.artist, w)
-  }
+/**
+ * Затравки пополнения: что человек выбрал сам, а не что играло фоном.
+ *
+ * Сигналы от честного к слабому: поиск (искал руками), плейлист (добавил
+ * осознанно), лайк (явное действие), онбординг (выбор при первом запуске),
+ * история (фон). Склейка, дедуп и веса живут в taste-seeds.mjs — там же тесты.
+ */
+function tasteSeeds(db, events, limit = 12) {
   // кто уже есть в каталоге и в каком объёме — чтобы не досчитывать пустое
   const counts = new Map()
   try {
@@ -1924,10 +1921,23 @@ function tasteArtists(db, events, limit = 12) {
       counts.set(String(r.artist).toLowerCase(), Number(r.n))
     }
   } catch { /* пустой каталог */ }
-  return [...score.entries()]
-    .map(([name, w]) => ({ name, w, have: counts.get(name.toLowerCase()) || 0 }))
-    .sort((a, b) => b.w - a.w)
-    .slice(0, limit)
+  let onboarding = []
+  try {
+    const choice = readChoice(path.join(process.cwd(), 'data', 'onboarding.json'))
+    onboarding = ((choice && choice.artists) || []).map((name) => ({ name, w: 3, source: 'onboarding' }))
+  } catch { /* нет онбординга */ }
+  let playlists = []
+  try { playlists = listCatalogPlaylists() } catch { playlists = [] }
+  return mergeTasteSeeds(
+    [
+      ...seedsFromSearches(readSearches()),
+      ...seedsFromPlaylists(playlists),
+      ...seedsFromLikes(events || []),
+      ...onboarding,
+      ...seedsFromHistory(events || [], eventWeight),
+    ],
+    { limit, counts },
+  )
 }
 
 // Deezer из этой сети флапает: ~12% запросов падают ConnectTimeout на ~10 с.
@@ -2007,17 +2017,48 @@ async function growTracksFor(hit, name, perArtist) {
   return [...seen.values()].slice(0, perArtist)
 }
 
+/**
+ * Запрос, который не артист, а жанр или настроение («hardtekk», «nightcore»).
+ * Сверку артиста здесь делать нельзя — она отсечёт всё, что нашлось.
+ * Сначала Deezer, затем iTunes: он отдаёт жанр, без которого трек невидим станциям.
+ */
+async function growTracksByText(query, perArtist) {
+  const seen = new Map()
+  const take = (t) => {
+    if (!t || !t.id || !t.title || !t.artist || !t.preview) return
+    if (!seen.has(String(t.id))) seen.set(String(t.id), t)
+  }
+  try {
+    const sj = await deezerJson('https://api.deezer.com/search?q=' + encodeURIComponent(query) + '&limit=' + (perArtist * 2))
+    for (const t of sj.data || []) take(t)
+  } catch { /* Deezer недоступен — пробуем iTunes */ }
+  if (!seen.size) {
+    try {
+      const list = await itunesSearch(query, perArtist * 2)
+      for (const t of list || []) {
+        take({ id: t.id, title: t.title, artist: { name: t.artist }, album: { title: t.album, cover_big: t.cover }, preview: t.preview, rank: 0, genre: t.genre })
+      }
+    } catch { /* iTunes недоступен — работаем на том, что есть */ }
+  }
+  return [...seen.values()].slice(0, perArtist)
+}
+
 async function growFromTaste(db, { perArtist = 8 } = {}) {
   if (GROW.running) return GROW
   GROW.running = true
   GROW.at = Date.now()
   GROW.added = 0
   GROW.failed = 0
+  GROW.text = 0
+  GROW.rows = 0
+  GROW.capped = false
   try {
     const { events } = readListen()
-    const artists = tasteArtists(db, events, 12)
-    GROW.artists = artists.length
-    for (const a of artists) {
+    const seeds = tasteSeeds(db, events, 12)
+    GROW.artists = seeds.length
+    for (const a of seeds) {
+      // Потолок на прогон: следующий шанс — через сутки, а не через минуту.
+      if (GROW.rows >= GROW_CAP) { GROW.capped = true; break }
       // при воспроизведении не мешаем: ждём, пока пользователь не отойдёт
       for (let guard = 0; guard < 60 && Date.now() - (globalThis.__playbackAt || 0) < 20000; guard += 1) {
         await new Promise((r) => setTimeout(r, 3000))
@@ -2033,20 +2074,28 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
         }
         // Deezer знает не всех: у новых и мелких артистов он пуст, а iTunes есть.
         let tracks = []
-        if (hit && hit.id) tracks = await growTracksFor(hit, hit.name || a.name, perArtist)
         let fromItunes = false
+        if (hit && hit.id) tracks = await growTracksFor(hit, hit.name || a.name, perArtist)
         if (!tracks.length) {
           const it = await growItunesTracks(a.name, perArtist)
           if (it.length) {
             // Приводим к форме Deezer-трека: дальше код общий.
-            tracks = it.map((t) => ({ id: t.id, title: t.title, artist: { name: t.artist }, album: { title: t.album, cover_big: t.cover }, preview: t.preview, rank: 0 }))
+            tracks = it.map((t) => ({ id: t.id, title: t.title, artist: { name: t.artist }, album: { title: t.album, cover_big: t.cover }, preview: t.preview, rank: 0, genre: t.genre }))
             fromItunes = true
             GROW.itunes = (GROW.itunes || 0) + 1
           }
         }
+        // Не артист, а жанр или настроение («hardtekk», «nightcore»): сверка по
+        // артисту тут бессмысленна — ищем треки по тексту самого запроса.
+        const textOk = a.sources && (a.sources.includes('search') || a.sources.includes('playlist'))
+        if (!tracks.length && textOk) {
+          tracks = await growTracksByText(a.name, perArtist)
+          if (tracks.length) { GROW.text += 1; GROW.last = 'по запросу: ' + a.name }
+        }
         if (!tracks.length) { GROW.last = 'нет треков с превью: ' + a.name; continue }
         if (fromItunes) GROW.last = 'iTunes: ' + a.name
         for (const t of tracks) {
+          if (GROW.rows >= GROW_CAP) { GROW.capped = true; break }
           const artistName = (t.artist && t.artist.name) || a.name
           const { id, inserted } = upsertTrack(db, {
             deezer_id: String(t.id),
@@ -2057,9 +2106,10 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
             cover_url: (t.album && t.album.cover_big) || null,
             // Жанр: у Deezer-ветки он пуст, у iTunes приходит из primaryGenreName.
             // Без жанра пополненные треки невидимы жанровым и деятельным станциям.
-            genre: (t.genre || a.genre) || null,
+            genre: t.genre || null,
             popularity: Number(t.rank) || 0,
           })
+          if (inserted) GROW.rows += 1
           // Вектор нужен всегда: трек без вектора — мёртвый груз, даже если он уже
           // в каталоге (прошлый прогон мог упасть на эмбеддинге и оставить его пустым).
           let vec = null
