@@ -711,10 +711,20 @@ export function waveNovelty(): number {
 export function setWaveNovelty(v: number) {
   try { localStorage.setItem('mango.novelty', String(Math.min(1, Math.max(0, v)))) } catch { /* нет хранилища — не беда */ }
 }
-
-export async function hubWave(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number): Promise<HubMedia[]> {
+/**
+ * Догрузка волны: хаб отдаёт детерминированную порцию, поэтому без списка
+ * уже сыгранного повторный запрос вернул бы те же треки. Шлём повторами
+ * `exclude=artist|title` — хаб вычитает их и добирает порцию с запасом.
+ */
+function waveExcludeQs(exclude?: string[]): string {
+  if (!exclude || !exclude.length) return ''
+  let out = ''
+  for (const k of exclude.slice(-200)) out += '&exclude=' + encodeURIComponent(k)
+  return out
+}
+export async function hubWave(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[]): Promise<HubMedia[]> {
   const nov = novelty == null ? waveNovelty() : novelty
-  const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov))
+  const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov)) + waveExcludeQs(exclude)
   try { return (JSON.parse(await hubCall(withNoAi(q))).results ?? []) } catch { return [] }
 }
 
@@ -726,9 +736,9 @@ export async function hubWave(limit = 20, seed?: string | number, scope: 'all' |
  * поэтому хаб эмбеддит сам файл по ссылке. Вектор вкуса при этом остаётся один —
  * здесь считается вектор ОДНОГО трека, чтобы было с чем сравнивать.
  */
-export async function hubWaveSeed(artist: string, title: string, limit = 20, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, scUrl?: string): Promise<HubMedia[]> {
+export async function hubWaveSeed(artist: string, title: string, limit = 20, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, scUrl?: string, exclude?: string[]): Promise<HubMedia[]> {
   const nov = novelty == null ? waveNovelty() : novelty
-  const q = '/wave?limit=' + limit + '&seedArtist=' + encodeURIComponent(artist || '') + '&seedTitle=' + encodeURIComponent(title || '') + (scUrl ? '&scUrl=' + encodeURIComponent(scUrl) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov))
+  const q = '/wave?limit=' + limit + '&seedArtist=' + encodeURIComponent(artist || '') + '&seedTitle=' + encodeURIComponent(title || '') + (scUrl ? '&scUrl=' + encodeURIComponent(scUrl) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov)) + waveExcludeQs(exclude)
   try { return (JSON.parse(await hubCall(withNoAi(q))).results ?? []) } catch { return [] }
 }
 
@@ -738,9 +748,9 @@ export type LocalSimilar = { artist: string; title: string; file: string; score:
  * «Моя волна по плейлисту»: хаб усредняет векторы нескольких треков, поэтому
  * выдача похожа на весь плейлист, а не на один случайный трек.
  */
-export async function hubWavePlaylist(playlistId: string, limit = 24): Promise<HubMedia[]> {
+export async function hubWavePlaylist(playlistId: string, limit = 24, exclude?: string[]): Promise<HubMedia[]> {
   try {
-    const q = '/wave-playlist?playlistId=' + encodeURIComponent(playlistId) + '&limit=' + limit
+    const q = '/wave-playlist?playlistId=' + encodeURIComponent(playlistId) + '&limit=' + limit + waveExcludeQs(exclude)
     return (JSON.parse(await hubCall(withNoAi(q))).results ?? []) as HubMedia[]
   } catch { return [] }
 }

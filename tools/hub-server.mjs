@@ -15,6 +15,7 @@ import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru
 import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, READY_EVIDENCE } from './wave-catalog.mjs'
+import { dropExcluded, excludeSetOfParams, waveWant } from './wave-exclude.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
@@ -2538,6 +2539,9 @@ if (url.pathname === '/wave-playlist') {
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 24) || 24))
   const plId = String(url.searchParams.get('playlistId') || '').trim()
   if (!plId) return json(res, 400, { error: 'нужен playlistId' })
+  // Догрузка: фронт присылает треки, которые уже в очереди, и просим с запасом.
+  const excluded = excludeSetOfParams(url.searchParams)
+  const want = waveWant(limit, excluded)
   markPlayback()
   try {
     const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
@@ -2597,10 +2601,10 @@ if (url.pathname === '/wave-playlist') {
     const { events } = readListen()
     const noveltyRaw = Number(url.searchParams.get('novelty'))
     const novelty = Number.isFinite(noveltyRaw) ? Math.min(1, Math.max(0, noveltyRaw)) : 0.3
-    const wave = catalogWave(events, limit, null, { seedVec, novelty })
+    const wave = catalogWave(events, want, null, { seedVec, novelty })
     if (!wave) return json(res, 200, { results: [], error: 'каталог без векторов' })
     const clean = filterAiMarked(filterDisliked(wave.results), wantsNoAi(url))
-    return json(res, 200, { results: applyTrackCovers(clean), seeds: used })
+    return json(res, 200, { results: applyTrackCovers(dropExcluded(clean, excluded).slice(0, limit)), seeds: used })
   } catch (e) {
     return json(res, 500, { error: String((e && e.message) || e).slice(0, 120) })
   }
@@ -2608,6 +2612,9 @@ if (url.pathname === '/wave-playlist') {
 
 if (url.pathname === '/wave') {
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
+  // Догрузка волны: фронт перечисляет треки, которые уже в очереди.
+  const excluded = excludeSetOfParams(url.searchParams)
+  const want = waveWant(limit, excluded)
   markPlayback() // пользователь активно листает: фон уступает дорогу
   const tWave = Date.now()
   try {
@@ -2631,20 +2638,20 @@ if (url.pathname === '/wave') {
     // чтобы выдача не была зашорена, но и не превращалась в случайную.
     const noveltyRaw = Number(url.searchParams.get('novelty'))
     const novelty = Number.isFinite(noveltyRaw) ? Math.min(1, Math.max(0, noveltyRaw)) : 0.3
-    const fromCatalog = scope === 'own' ? null : catalogWave(events, limit, url.searchParams.get('seed'), { onlyNew: scope === 'new', seedVec, genres, novelty })
+    const fromCatalog = scope === 'own' ? null : catalogWave(events, want, url.searchParams.get('seed'), { onlyNew: scope === 'new', seedVec, genres, novelty })
     if (fromCatalog) {
       perf.record('wave', Date.now() - tWave)
       perf.record('wave:' + scope, Date.now() - tWave)
       // Ручные дизлайки (data/dislikes.json) отсекаем здесь: rankCatalog про них не знает,
       // и раньше трек с кнопки «дизлайк» спокойно возвращался в волну.
       const clean = filterAiMarked(filterDisliked(fromCatalog.results), wantsNoAi(url))
-      return json(res, 200, { ...fromCatalog, results: applyTrackCovers(clean) })
+      return json(res, 200, { ...fromCatalog, results: applyTrackCovers(dropExcluded(clean, excluded).slice(0, limit)) })
     }
     // scope=own — тот же пул, что у /mix: локальные файлы, профиль из каталога.
-    const mix = await localMix(events, limit)
+    const mix = await localMix(events, want)
     let map = null
     try { map = await navidromeSongMap() } catch { map = null }
-    const results = filterAiMarked(filterDisliked(resolveSongIds(mix.results, map)), wantsNoAi(url))
+    const results = dropExcluded(filterAiMarked(filterDisliked(resolveSongIds(mix.results, map)), wantsNoAi(url)), excluded).slice(0, limit)
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
     return json(res, 200, { results: applyTrackCovers(results), ready: mix.ready, evidence: mix.evidence, threshold: READY_EVIDENCE })
   } catch (e) {

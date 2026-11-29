@@ -133,6 +133,16 @@ function fmtUpdated(iso?: string): string {
 /** «01 - Artist - Title.mp3» -> «01artisttitle»: сравнение имени файла с названием трека. */
 const normName = (s: string) => String(s || '').toLowerCase().replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[^a-zа-яё0-9]+/gi, '')
 
+type HistRow = { artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string; scUrl?: string }
+
+/** Локальное зеркало истории: хаб может быть недоступен, а «Недавние» должны жить. */
+function localHist(): HistRow[] {
+  try {
+    const v = JSON.parse(localStorage.getItem('mango.hist') || '[]')
+    return Array.isArray(v) ? v.slice(0, 20) : []
+  } catch { return [] }
+}
+
 function hubToItem(h: HubMedia): Item {
   const ymId = String(h.id || '').startsWith('ym:') ? String(h.id).slice(3) : undefined
   // SoundCloud-результат узнаём по id sc:… и храним его url: без него трек
@@ -645,7 +655,7 @@ export default function App2() {
   // hideAi в зависимостях: тумблер меняет то, что отдаёт хаб, поэтому данные
   // перезапрашиваем, а не только фильтруем уже загруженное на клиенте.
   useEffect(() => {
-    hubHistory(14).then(setHist).catch(() => {})
+    hubHistory(20).then((r) => setHist(r.length ? r : localHist())).catch(() => setHist(localHist()))
     hubSearches().then(setSHist).catch(() => {})
     hubWeekly(18).then(setWeekly).catch(() => {})
     hubTaste().then(setTaste).catch(() => {})
@@ -732,8 +742,17 @@ export default function App2() {
   // пишем трек в историю прослушиваний
   useEffect(() => {
     if (!current?.title) return
-    hubHistoryAdd({ artist: current.artist, title: current.title, cover: current.cover, songId: current.songId, ymId: current.ymId, source: current.source, scUrl: current.scUrl })
-      .then(() => hubHistory(14).then(setHist).catch(() => {}))
+    const entry = { artist: current.artist || '', title: current.title, cover: current.cover, songId: current.songId, ymId: current.ymId, source: current.source, scUrl: current.scUrl }
+    // Пишем на старте трека, поэтому скипнутый трек тоже остаётся в «Недавних».
+    // Локальная копия — на случай, когда хаб недоступен.
+    try {
+      const k = (x: HistRow) => ((x.artist || '') + '|' + (x.title || '')).toLowerCase()
+      const next = [entry, ...localHist().filter((x) => k(x) !== k(entry))].slice(0, 20)
+      localStorage.setItem('mango.hist', JSON.stringify(next))
+      setHist((h) => (h.length ? h : next))
+    } catch { /* нет хранилища — не беда */ }
+    hubHistoryAdd(entry)
+      .then(() => hubHistory(20).then(setHist).catch(() => {}))
       .catch(() => {})
   }, [current?.key])
 
@@ -747,6 +766,11 @@ export default function App2() {
   }, [current?.songId, current?.title, current?.artist])
   const queueRef = useRef(queue)
   queueRef.current = queue
+  // Флаги догрузки волны: один запрос в полёте, признак «каталог кончился» и
+  // отложенный next(), который ждёт порцию, потому что очередь уже доиграла.
+  const topUpRef = useRef(false)
+  const waveDeadRef = useRef(false)
+  const pendingNextRef = useRef(false)
   // Действия плеера в ref: медиа-клавиши и горячие клавиши регистрируются
   // один раз, поэтому им нужны свежие next/prev/seek, а не замыкание
   // первого рендера. Обновляется в конце тела компонента.
@@ -1034,11 +1058,27 @@ export default function App2() {
   // Затравка волны: трек, от которого играет волна. null — обычная волна по вкусу.
   // Затравка волны. kind нужен, чтобы отличать «волна по треку» от «по плейлисту»:
   // у плейлиста нет артиста, а подпись и кикер у них разные.
-  const [waveSeed, setWaveSeed] = useState<{ kind: 'track' | 'playlist'; artist: string; title: string; cover?: string } | null>(null)
+  const [waveSeed, setWaveSeed] = useState<{ kind: 'track' | 'playlist'; artist: string; title: string; cover?: string; scUrl?: string; playlistId?: string } | null>(() => {
+    // Очередь живёт только в памяти: заход в приложение её обнуляет. Затравку
+    // помним, чтобы новая волна продолжилась от того же трека или плейлиста.
+    try {
+      const v = JSON.parse(localStorage.getItem('mango.waveSeed') || 'null')
+      return v && (v.kind === 'track' || v.kind === 'playlist') && v.title ? v : null
+    } catch { return null }
+  })
+  // Волна — это очередь, которую можно продолжать. Флаг нужен, чтобы догрузка
+  // не подмешивала /wave в плейлист или в результаты поиска.
+  const [waveQueue, setWaveQueue] = useState(false)
 
   // Ползунок новизны: 0 — строго по вкусу, 1 — исследовать. Переживает перезапуск.
   const [novelty, setNovelty] = useState<number>(() => waveNovelty())
   useEffect(() => { setWaveNovelty(novelty) }, [novelty])
+  useEffect(() => {
+    try {
+      if (waveSeed) localStorage.setItem('mango.waveSeed', JSON.stringify(waveSeed))
+      else localStorage.removeItem('mango.waveSeed')
+    } catch { /* нет хранилища — не беда */ }
+  }, [waveSeed])
 
   // --- wave ---
   async function startWave(seed?: string, scopeArg?: 'all' | 'own' | 'new') {
@@ -1053,6 +1093,8 @@ export default function App2() {
       const items = r.map(hubToItem)
       const fresh = items.filter((x) => !recentRef.current.includes(x.key))
       setQueue(fresh.length >= 8 ? fresh : items)
+      waveDeadRef.current = false
+      setWaveQueue(true)
       setIdx(0); setPlaying(true); setTab('wave')
     } finally { setWaveLoading(false) }
   }
@@ -1067,7 +1109,9 @@ export default function App2() {
       // хаб считает его по самому файлу. Для остальных параметр пустой.
       const r = await hubWaveSeed(artist, title, 24, waveScope, novelty, scUrl)
       if (!r.length) { setNote('Не нашёл похожих на этот трек'); return }
-      setWaveSeed({ kind: 'track', artist, title, cover })
+      setWaveSeed({ kind: 'track', artist, title, cover, scUrl })
+      waveDeadRef.current = false
+      setWaveQueue(true)
       setQueue(r.map(hubToItem)); setIdx(0); setPlaying(true); setTab('wave')
       setNote('')
     } catch { setNote('Не получилось собрать волну по треку') } finally { setWaveLoading(false) }
@@ -1101,14 +1145,48 @@ export default function App2() {
     return () => { alive = false }
   }, [tab, chartCountry])
 
+  /**
+   * Догрузка волны: тот же источник, что собрал очередь, плюс всё уже сыгранное
+   * в exclude. Хаб ранжирует детерминированно, поэтому без exclude следующая
+   * порция была бы теми же 24 треками.
+   */
+  async function topUpWave() {
+    if (topUpRef.current || waveDeadRef.current) return
+    topUpRef.current = true
+    const before = queueRef.current
+    const exclude = before.slice(-200).map((x) => (x.artist || '') + '|' + (x.title || ''))
+    try {
+      const r = waveSeed?.kind === 'playlist' && waveSeed.playlistId
+        ? await hubWavePlaylist(waveSeed.playlistId, 24, exclude)
+        : waveSeed?.kind === 'track'
+          ? await hubWaveSeed(waveSeed.artist, waveSeed.title, 24, waveScope, novelty, waveSeed.scUrl, exclude)
+          : await hubWave(24, undefined, waveScope, novelty, exclude)
+      const seen = new Set(before.map((x) => x.key))
+      const lastKey = before[before.length - 1]?.key
+      // Повтор через день — норма, один и тот же трек подряд — уже нет.
+      const add = r.map(hubToItem).filter((x) => !seen.has(x.key) && x.key !== lastKey)
+      if (!add.length) {
+        // Условие выхода обязательно: пустой ответ не должен дёргать хаб снова.
+        waveDeadRef.current = true
+        if (pendingNextRef.current) { pendingNextRef.current = false; setPlaying(false) }
+        setNote('Волна закончилась — новых треков больше нет')
+        return
+      }
+      setQueue((q) => [...q, ...add])
+      if (pendingNextRef.current) {
+        pendingNextRef.current = false
+        setIdx(before.length)
+        setPlaying(true)
+      }
+    } finally { topUpRef.current = false }
+  }
+
+  // За 3 трека до конца: холодный /wave идёт около 2 с, на стыке это была бы пауза.
   useEffect(() => {
-    if (tab !== 'wave' || !queue.length) return
-    if (idx < queue.length - 4) return
-    hubWave(12).then((r) => {
-      const add = r.map(hubToItem).filter((x) => !queueRef.current.some((y) => y.key === x.key))
-      if (add.length) setQueue((q) => [...q, ...add])
-    })
-  }, [idx, tab, queue.length])
+    if (!waveQueue || waveDeadRef.current || !queue.length) return
+    if (queue.length - idx > 3) return
+    void topUpWave()
+  }, [idx, queue.length, waveQueue])
 
   /** Событие в /listen: одна попытка, ошибки глотаем — старый хаб не должен мешать. */
   function listen(it: Item | undefined, type: 'start' | 'finish' | 'skip' | 'like' | 'dislike', at?: number, total?: number) {
@@ -1136,13 +1214,24 @@ export default function App2() {
   function playItem(list: Item[], i: number) {
     if (current && list[i]?.key !== current.key) skipEarly(current)
     setQueue(list); setIdx(i); setPlaying(true)
+    // Не волна: догрузка не должна подмешивать сюда треки из /wave.
+    setWaveQueue(false)
   }
   function next(fromUser = false) {
     if (!queue.length) return
     if (current?.ymId && playing) hubFeedback(current.ymId, 'trackFinished')
     if (repeat === 'one') { if (audio.current) { audio.current.currentTime = 0; audio.current.play().catch(() => {}) } return }
     if (fromUser === true) skipEarly(current)
-    if (!shuffleOn && repeat === 'off' && idx === queue.length - 1) { setPlaying(false); return }
+    if (!shuffleOn && repeat === 'off' && idx === queue.length - 1) {
+      // Волна не кончается: догружаем следующую порцию и идём дальше.
+      // Обычная очередь (плейлист, поиск) по-прежнему встаёт на последнем треке.
+      if (waveQueue && !waveDeadRef.current) {
+        pendingNextRef.current = true
+        void topUpWave()
+        return
+      }
+      setPlaying(false); return
+    }
     setIdx((i) => {
       if (!shuffleOn) return (i + 1) % queue.length
       if (queue.length < 2) return i
@@ -1230,6 +1319,7 @@ export default function App2() {
       const t = arr[i]; arr[i] = arr[j]; arr[j] = t
     }
     setShuffleOn(true)
+    setWaveQueue(false)
     setQueue(arr); setIdx(0); setPlaying(true); setTab('library')
     setNote('Перемешано всё: ' + arr.length + ' треков')
   }
@@ -1256,7 +1346,13 @@ export default function App2() {
   /** Поток умер или завис: сбрасываем play, объясняем причину и идём дальше. */
   /** Пустая очередь + play = запустить волну: иначе кнопка только щёлкает флагом и молчит. */
   function togglePlayOrStart() {
-    if (!current) { void startWave(); return }
+    if (!current) {
+      // Волна заново — но от сохранённой затравки, если она была.
+      if (waveSeed?.kind === 'playlist' && waveSeed.playlistId) void waveByPlaylist({ id: waveSeed.playlistId, name: waveSeed.title } as Playlist)
+      else if (waveSeed?.kind === 'track') void startWaveByTrack(waveSeed.artist, waveSeed.title, waveSeed.cover, waveSeed.scUrl)
+      else void startWave()
+      return
+    }
     setPlaying((p) => !p)
   }
 
@@ -1520,7 +1616,10 @@ export default function App2() {
         artist: '',
         title: p.name,
         cover: 'http://127.0.0.1:4540/playlist-cover?id=' + encodeURIComponent(p.id),
+        playlistId: p.id,
       })
+      waveDeadRef.current = false
+      setWaveQueue(true)
       setQueue(r.map(hubToItem)); setIdx(0); setPlaying(true); setTab('wave'); setSongOpen(null)
       // Тост не нужен: источник волны уже виден в кикере и в затравке рядом с кнопкой.
       setNote('')
@@ -1699,6 +1798,7 @@ export default function App2() {
     const items = r.map(hubToItem)
     const fresh = items.filter((x) => !recentRef.current.includes(x.key))
     setQueue(fresh.length >= 8 ? fresh : items)
+    setWaveQueue(false)
     setIdx(0); setPlaying(true)
   }
 
