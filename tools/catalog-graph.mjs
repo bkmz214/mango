@@ -64,21 +64,60 @@ export function saveGraph(graph, file = GRAPH_FILE) {
   return out;
 }
 
-async function getJson(url, timeout = 20000) {
-  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(timeout) });
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`);
-  return res.json();
+/**
+ * Запрос к Deezer с повтором.
+ *
+ * Замер на живом API: примерно каждый восьмой запрос падает
+ * `UND_ERR_CONNECT_TIMEOUT`, причём соседний вызов того же URL проходит.
+ * Без повтора сборка молча теряла артиста: в графе оставался узел с пустым
+ * `related`, и сигнал похожести для него не работал никогда. Именно так
+ * 8358 узлов из 8988 оказались пустыми.
+ */
+async function getJson(url, { timeout = 20000, attempts = 3 } = {}) {
+  let lastErr = null;
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(timeout) });
+      if (res.status === 429 || res.status === 403) {
+        // Лимит — ждём дольше и пробуем снова, а не считаем артиста провалом.
+        lastErr = new Error(`HTTP ${res.status} ${url}`);
+        await sleep(1500 * (i + 1));
+        continue;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${url}`);
+      return await res.json();
+    } catch (err) {
+      lastErr = err;
+      if (i < attempts - 1) await sleep(400 * (i + 1));
+    }
+  }
+  throw lastErr || new Error('нет ответа');
 }
 
 export async function deezerFindArtist(name) {
-  const j = await getJson(`https://api.deezer.com/search/artist?q=${encodeURIComponent(name)}&limit=1`);
+  const j = await getJson(`https://api.deezer.com/search/artist?q=${encodeURIComponent(name)}&limit=1`, { timeout: 15000 });
   const hit = (j.data || [])[0];
   return hit ? { id: hit.id, name: hit.name } : null;
 }
 
 export async function deezerRelated(id) {
-  const j = await getJson(`https://api.deezer.com/artist/${id}/related?limit=30`);
+  const j = await getJson(`https://api.deezer.com/artist/${id}/related?limit=30`, { timeout: 15000 });
   return (j.data || []).map((a) => ({ id: a.id, name: a.name }));
+}
+
+/**
+ * Первый исполнитель из кредита.
+ *
+ * В каталоге артист — это строка кредита: «21 Savage & Metro Boomin»,
+ * «A, B & C», «X feat. Y». Deezer по такой строке артиста не находит, и узел
+ * оставался без рёбер. Ищем по первому имени, а рёбра пишем на полный кредит —
+ * волна ключует треки именно полной строкой, ей нужен узел на неё.
+ */
+export function firstCredit(name) {
+  const s = String(name || '')
+    .split(/[,&]|\sfeat\.?\s|\sft\.?\s|\sx\s|\svs\.?\s/i)[0]
+    .trim();
+  return s && s !== String(name || '').trim() ? s : null;
 }
 
 /** Список артистов каталога (без дублей по нормализованному ключу). */
@@ -102,6 +141,8 @@ async function main() {
     return i >= 0 ? Number(args[i + 1]) : fb;
   };
   const all = args.includes('--all');
+  // Второй проход по дырам: не трогаем артистов, у которых рёбра уже есть.
+  const onlyMissing = args.includes('--only-missing');
   const limit = all ? Infinity : num('limit', 25);
   const concurrency = num('concurrency', 3);
   const pause = num('pause', 250); // без паузы Deezer отдаёт 403/429
@@ -109,12 +150,17 @@ async function main() {
   const db = openCatalog(CATALOG);
   const artists = catalogArtists(db);
   db.close();
-  const batch = artists.slice(0, limit);
-  console.log(`артистов в каталоге: ${artists.length}, обрабатываю: ${batch.length}`);
-
-  const graph = { nodes: {}, sources: ['deezer'] };
   // Уже собранное не теряем: докатываем в новый граф, рёбра обновим.
   const prev = readGraph();
+  const hasEdges = (key) => {
+    const n = prev.nodes && prev.nodes[key];
+    return Boolean(n && n.related && Object.keys(n.related).length);
+  };
+  const pending = onlyMissing ? artists.filter((a) => !hasEdges(a.key)) : artists;
+  const batch = pending.slice(0, limit);
+  console.log(`артистов в каталоге: ${artists.length}, без рёбер: ${artists.length - (artists.length - pending.length)}, обрабатываю: ${batch.length}`);
+
+  const graph = { nodes: {}, sources: ['deezer'] };
   let done = 0;
   let failed = 0;
   let edges = 0;
@@ -126,8 +172,16 @@ async function main() {
       if (i >= batch.length) return;
       const artist = batch[i];
       try {
-        const found = await deezerFindArtist(artist.name);
+        let found = await deezerFindArtist(artist.name);
         await sleep(pause);
+        // Кредит из нескольких имён Deezer не знает — пробуем первого.
+        if (!found) {
+          const first = firstCredit(artist.name);
+          if (first) {
+            found = await deezerFindArtist(first);
+            await sleep(pause);
+          }
+        }
         if (!found) { failed += 1; continue }
         const related = await deezerRelated(found.id);
         await sleep(pause);

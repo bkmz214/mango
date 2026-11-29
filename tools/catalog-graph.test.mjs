@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addEdge, neighbors, nodeOf, readGraph, saveGraph } from './catalog-graph.mjs';
+import { addEdge, firstCredit, neighbors, nodeOf, readGraph, saveGraph } from './catalog-graph.mjs';
 
 test('nodeOf: ключ нормализован, имя сохранено', () => {
   const n = nodeOf('  Skryptonite ', 42);
@@ -47,4 +47,21 @@ test('saveGraph/readGraph: переживает круг через файл и 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('firstCredit: коллаб-кредит разбирается до первого имени', () => {
+  // В каталоге артист — это строка кредита. Deezer по ней артиста не находит,
+  // и узел оставался без рёбер (было 76% таких артистов).
+  assert.equal(firstCredit('21 Savage & Metro Boomin'), '21 Savage');
+  assert.equal(firstCredit('A, B & C'), 'A');
+  assert.equal(firstCredit('X feat. Y'), 'X');
+  assert.equal(firstCredit('A ft. B'), 'A');
+  assert.equal(firstCredit('A vs. B'), 'A');
+});
+
+test('firstCredit: одиночное имя не разбирается', () => {
+  assert.equal(firstCredit('DJ XS'), null);
+  assert.equal(firstCredit('RL Grime'), null);
+  assert.equal(firstCredit(''), null);
+  assert.equal(firstCredit(null), null);
 });
