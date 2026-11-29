@@ -182,7 +182,10 @@ export async function deezerSearchYear(artist, title, { albumYears, fetchJsonImp
   const want = normTitle(title);
   const wantArtist = normTitle(artist);
   if (!want) return 0;
-  const q = 'artist:' + JSON.stringify(String(artist || '')) + ' track:' + JSON.stringify(String(title || ''));
+  // Простой q=artist title, а НЕ artist:"X" track:"Y".
+  // Расширенный синтаксис Deezer в /search молча отдаёт 0 результатов:
+  // проверено на пяти треках, у которых обычный запрос находит всё.
+  const q = (String(artist || '') + ' ' + String(title || '')).trim();
   const url = 'https://api.deezer.com/search?limit=5&q=' + encodeURIComponent(q);
   let j = null;
   try { j = await fetchJsonImpl(url); } catch { return 0; }
