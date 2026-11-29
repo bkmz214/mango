@@ -25,6 +25,29 @@ test('artistMatches: чужой артист не проходит', () => {
   assert.equal(artistMatches('CASAP', 'Hummer Lema'), false);
 });
 
+// Регрессия: подстрочная сверка затащила в каталог 8 треков HYUKOH вместо
+// хардтекка HYUK, 5 испанских «Topi Reta & Virtuals» и 8 испанских VELER.
+test('artistMatches: имя сравнивается по целому слову, а не подстрокой', () => {
+  // hyuk — начало слова hyukoh, но не слово: чужой артист.
+  assert.equal(artistMatches('hyuk', 'HYUKOH'), false);
+  assert.equal(artistMatches('hyuk', 'HYUKOH & Yaeji'), false);
+  // А это тот же артист, просто в коллаборации.
+  assert.equal(artistMatches('hyuk', 'HYUK'), true);
+  assert.equal(artistMatches('hyuk', 'HYUK & Yaeji'), true);
+});
+
+test('artistMatches: настоящая коллаборация проходит в любой позиции', () => {
+  assert.ok(artistMatches('VLNCRSH', 'Elven & VLNCRSH'), 'гостем в чужом треке — тоже наш артист');
+  assert.ok(artistMatches('ASTXR', 'WXCHSXN & ASTXR'));
+  assert.ok(artistMatches('PLAYA SSK', 'PLAYA SSK, WARMANE & TRXSHBXY'));
+  assert.ok(artistMatches('F. Noize', 'Partyraiser & F. Noize'));
+});
+
+test('artistMatches: односложное имя в середине — часть чужого имени', () => {
+  // «Zero 7 & Sophie Barker» это не SOPHIE: sophie — первое слово фамилии.
+  assert.equal(artistMatches('SOPHIE', 'Zero 7 & Sophie Barker'), false);
+});
+
 test('artistMatches: слишком короткий запрос не считается совпадением', () => {
   assert.equal(artistMatches('a', 'A'), false);
   assert.equal(artistMatches('', 'CASAP'), false);

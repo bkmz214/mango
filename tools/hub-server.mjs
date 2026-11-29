@@ -2001,6 +2001,16 @@ function artistQueries(name) {
   return [...new Set([full, ...parts])].filter(Boolean)
 }
 
+// Ключ трека для склейки источников: регистр, пробелы и пунктуация не должны
+// делать из одного трека два. Нормализация та же, что в growArtistMatch.
+function growTrackKey(artist, title) {
+  const n = (s) => String(s || '').toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9а-яё]+/gi, ' ')
+    .trim()
+  return n(artist) + '|' + n(title)
+}
+
 // Поиск Deezer по artist:"имя" цепляет чужие треки («Sei Lean» → «Lean on Me»,
 // «Astxr» → «Astro»/«Artist»). В каталог берём только реальное совпадение артиста.
 function growArtistMatch(query, track) {
@@ -2111,11 +2121,32 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
         let tracks = []
         let fromItunes = false
         if (hit && hit.id) tracks = await growTracksFor(hit, hit.name || a.name, perArtist)
-        if (!tracks.length) {
+        // Добираем iTunes, когда Deezer НЕДОДАЛ, а не только когда он пуст.
+        //
+        // Раньше здесь стояло `if (!tracks.length)`, и один посредственный трек
+        // из Deezer закрывал богатый источник. Замер на живых затравках:
+        // у DJ XS Deezer /top пуст, а поиск отдаёт один чужой «Impilo Yase Ebusuku» —
+        // и восьми настоящих треков из iTunes не появлялось. У Astxr то же:
+        // Deezer давал один FAVYALA вместо двадцати. Именно поэтому у владельца
+        // 8 из 10 любимых треков не было в каталоге.
+        const needMore = tracks.length < perArtist
+        if (needMore) {
           const it = await growItunesTracks(a.name, perArtist)
           if (it.length) {
             // Приводим к форме Deezer-трека: дальше код общий.
-            tracks = it.map((t) => ({ id: t.id, title: t.title, artist: { name: t.artist }, album: { title: t.album, cover_big: t.cover }, preview: t.preview, rank: 0, genre: t.genre }))
+            const mapped = it.map((t) => ({ id: t.id, title: t.title, artist: { name: t.artist }, album: { title: t.album, cover_big: t.cover }, preview: t.preview, rank: 0, genre: t.genre }))
+            // Склейка по нормализованному artist+title, а не по id: у Deezer и
+            // iTunes разные пространства идентификаторов, и один и тот же трек
+            // пришёл бы дважды. upsertTrack потом всё равно дедуплицирует по key,
+            // но здесь важно не тратить слоты perArtist на дубли.
+            const seenKey = new Set(tracks.map((t) => growTrackKey((t.artist && t.artist.name) || a.name, t.title)))
+            for (const t of mapped) {
+              const k = growTrackKey((t.artist && t.artist.name) || a.name, t.title)
+              if (seenKey.has(k)) continue
+              seenKey.add(k)
+              tracks.push(t)
+              if (tracks.length >= perArtist) break
+            }
             fromItunes = true
             GROW.itunes = (GROW.itunes || 0) + 1
           }

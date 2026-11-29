@@ -38,16 +38,58 @@ export function translitRu(s) {
   return out.replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-/** Одно и то же имя в двух алфавитах. */
+/**
+ * Входит ли имя в список артистов как подряд идущие слова.
+ *
+ * `edgeOnly` — для односложных имён: `sophie` в «Zero 7 & Sophie Barker»
+ * это начало чужой фамилии, а не артист SOPHIE. Поэтому односложное имя
+ * принимается только в начале или в конце списка, где коллаборации и живут.
+ */
+function containsRun(hay, needle, edgeOnly = false) {
+  for (let i = 0; i + needle.length <= hay.length; i += 1) {
+    let ok = true;
+    for (let k = 0; k < needle.length; k += 1) if (hay[i + k] !== needle[k]) { ok = false; break }
+    if (!ok) continue;
+    if (!edgeOnly) return true;
+    if (i === 0 || i + needle.length === hay.length) return true;
+  }
+  return false;
+}
+
+/**
+ * Одно и то же имя в двух алфавитах.
+ *
+ * Сверка по ЦЕЛОМУ СЛОВУ, а не подстрокой, и слово может стоять в любом месте
+ * списка артистов: «Elven & VLNCRSH» — это настоящий VLNCRSH, гостем.
+ *
+ * Почему не подстрока: на ней `hyuk` совпадал с `hyukoh` (корейская
+ * инди-группа), и в каталог приехали 8 чужих треков вместо хардтекка. Так же
+ * `virtuals` тянул испанский «Topi Reta & Virtuals», а `veler` — испанского
+ * VELER. Разница именно в границе слова: `astxr` — слово в «ASTXR & igmynd»,
+ * а `hyuk` — только начало слова «hyukoh».
+ */
 export function sameName(a, b) {
   const q = normArtist(a);
   const v = normArtist(b);
   if (q.length < 2 || v.length < 2) return false;
-  if (v === q || v.includes(q) || q.includes(v)) return true;
+  if (v === q) return true;
+  const qt = q.split(' ').filter(Boolean);
+  const vt = v.split(' ').filter(Boolean);
+  if (!qt.length || !vt.length) return false;
+  // Односложное имя в середине списка — почти всегда часть чужого имени:
+  // «Zero 7 & Sophie Barker» это не SOPHIE, а `sophie` там — первое слово
+  // чужой фамилии. В начале и в конце списка коллаборации такое безопасно.
+  const edgeOnly = qt.length === 1;
+  if (containsRun(vt, qt, edgeOnly)) return true;
+  // Алфавиты разные (Дора / Dora): то же самое, но по транслиту.
   const tq = translitRu(q);
   const tv = translitRu(v);
   if (tq.length < 2 || tv.length < 2) return false;
-  return tv === tq || tv.includes(tq) || tq.includes(tv);
+  if (tv === tq) return true;
+  const tqt = tq.split(' ').filter(Boolean);
+  const tvt = tv.split(' ').filter(Boolean);
+  if (!tqt.length || !tvt.length) return false;
+  return containsRun(tvt, tqt, tqt.length === 1);
 }
 
 /** Совпадает ли артист трека с тем, кого искали (в том числе в другом алфавите). */
