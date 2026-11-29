@@ -504,21 +504,33 @@ const DAY_MS = 24 * 3600 * 1000
  * Возвращает null, если объяснять нечем: UI обязан это уважать и не
  * выдумывать текст, иначе получится враньё про «слушал 12 раз».
  */
-export function buildWhy({ sim = 0, plays = 0, lastTrack = 0, lastArtist = 0, dislikes = 0, now = Date.now() } = {}) {
+export function buildWhy({ sim = 0, plays = 0, lastTrack = 0, lastArtist = 0, dislikes = 0, trend = 0, lang = '', langLabel = '', affinity = 0, now = Date.now() } = {}) {
   const s = Number(sim)
   if (!Number.isFinite(s)) return null
   const days = (ts) => (Number.isFinite(Number(ts)) && Number(ts) > 0 ? Math.floor((now - Number(ts)) / DAY_MS) : null)
   const lastPlayedDays = days(lastTrack)
   const artistLastDays = days(lastArtist)
-  const p = Number(plays) || 0
+  // plays = null — «неизвестно», а не «ноль». У каталожных треков истории
+  // прослушиваний под рукой нет, и написать «ещё не играл» значило бы соврать.
+  const playsUnknown = plays === null || plays === undefined
+  const p = playsUnknown ? null : (Number(plays) || 0)
   const kind = p === 0 ? 'new' : s >= SIMILAR_HI ? 'taste' : 'near'
+  const trendW = Number(trend) || 0
+  const affinityW = Number(affinity) || 0
   // Текст собираем здесь, а не в UI: иначе каждый экран придумает свою
   // формулировку и они разойдутся.
   const parts = []
   if (Number.isFinite(s) && s > 0) parts.push('совпадение с профилем ' + (Math.round(s * 100) / 100).toFixed(2))
   if (p === 0) parts.push('ещё не играл')
-  else if (lastPlayedDays != null) parts.push('слушал ' + p + ' раз, последний ' + (lastPlayedDays === 0 ? 'сегодня' : lastPlayedDays + ' дн. назад'))
-  else parts.push('слушал ' + p + ' раз')
+  else if (p != null && lastPlayedDays != null) parts.push('слушал ' + p + ' раз, последний ' + (lastPlayedDays === 0 ? 'сегодня' : lastPlayedDays + ' дн. назад'))
+  else if (p != null) parts.push('слушал ' + p + ' раз')
+  // Дальше — сигналы, которые поднимают трек поверх чистого косинуса. Человек
+  // видит, ЧЕМ именно волна его подняла: трендом, языком или соседом по графу.
+  if (trendW > 0) parts.push('сейчас в топе чартов')
+  // «на русский» — неверный падеж, а таблицу склонений заводить ради одной фразы
+  // незачем: подпись с двоеточием читается верно для любого языка, включая иврит.
+  if (lang && langLabel) parts.push('язык твоего профиля: ' + String(langLabel).toLowerCase())
+  if (affinityW > 0) parts.push('артист рядом с теми, кого ты слушаешь')
   if (artistLastDays != null && (lastPlayedDays == null || artistLastDays < lastPlayedDays)) {
     parts.push('артист был ' + (artistLastDays === 0 ? 'сегодня' : artistLastDays + ' дн. назад'))
   }
@@ -530,6 +542,11 @@ export function buildWhy({ sim = 0, plays = 0, lastTrack = 0, lastArtist = 0, di
     lastPlayedDays,
     artistLastDays,
     artistDislikes: Number(dislikes) || 0,
+    // Новые сигналы отдаём отдельными полями, а не только текстом: UI может
+    // показать их значками, не разбирая строку.
+    trend: trendW,
+    lang: String(lang || ''),
+    affinity: Math.round(affinityW * 1000) / 1000,
     text: parts.join(' · '),
   }
 }

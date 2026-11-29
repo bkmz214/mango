@@ -75,3 +75,40 @@ test('buildWhy: текст не пустой, если есть хоть оди�
   const w = buildWhy({ sim: 0.2, plays: 0, now: NOW })
   assert.ok(w.text.length > 0)
 })
+
+test('buildWhy: тренд, язык и сосед по графу попадают в текст и в поля', () => {
+  const w = buildWhy({
+    sim: 0.5, plays: null,
+    trend: 0.8, lang: 'ru', langLabel: 'русский', affinity: 0.6, now: NOW,
+  });
+  assert.match(w.text, /сейчас в топе чартов/);
+  assert.match(w.text, /язык твоего профиля: русский/);
+  assert.match(w.text, /артист рядом с теми, кого ты слушаешь/);
+  assert.equal(w.trend, 0.8);
+  assert.equal(w.lang, 'ru');
+  assert.equal(w.affinity, 0.6);
+});
+
+test('buildWhy: без сигналов лишних фраз в тексте нет', () => {
+  const w = buildWhy({ sim: 0.5, plays: null, now: NOW });
+  assert.doesNotMatch(w.text, /в топе/);
+  assert.doesNotMatch(w.text, /язык твоего профиля/);
+  assert.doesNotMatch(w.text, /артист рядом/);
+  assert.equal(w.trend, 0);
+  assert.equal(w.lang, '');
+});
+
+test('buildWhy: plays=null — прослушивания неизвестны, а не «ещё не играл»', () => {
+  // У каталожного трека истории под рукой нет. Написать «ещё не играл» —
+  // значит соврать: он мог играть месяц назад, за пределами окна heardIds.
+  const w = buildWhy({ sim: 0.5, plays: null, now: NOW });
+  assert.equal(w.plays, null);
+  assert.doesNotMatch(w.text, /ещё не играл/);
+  assert.doesNotMatch(w.text, /слушал/);
+});
+
+test('buildWhy: plays=0 по-прежнему значит «ещё не играл»', () => {
+  const w = buildWhy({ sim: 0.5, plays: 0, now: NOW });
+  assert.equal(w.plays, 0);
+  assert.match(w.text, /ещё не играл/);
+});

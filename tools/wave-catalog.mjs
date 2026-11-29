@@ -1,8 +1,8 @@
 import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog.mjs';
 import { matrixFor, cosineAt, cosinePair, centerVector } from './vector-cache.mjs'
 // Вес события — общий с rank.mjs: иначе played_ratio считается по-разному в двух местах.
-import { eventWeight, cancelSkips, annotateSkips, READY_EVIDENCE } from './rank.mjs'
-import { trackLang, langBonus } from './lang.mjs'
+import { eventWeight, cancelSkips, annotateSkips, READY_EVIDENCE, buildWhy } from './rank.mjs'
+import { trackLang, langBonus, langLabel, LANG_BONUS_MAX } from './lang.mjs'
 import { artistKeyOf, affinityMap, AFFINITY_BOOST } from './artist-affinity.mjs'
 
 const DAY = 86400000;
@@ -438,6 +438,9 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
 
   const base = new Float32Array(n)
   const order = []
+  // Что подняло трек поверх чистого косинуса. Нужно для «почему этот трек»:
+  // без этого человек видит «похоже на твой вкус» и не понимает, за что.
+  const whyOf = new Map()
   // Соль — не рандом ради рандома: разброс в 2% от диапазона косинусов двигает
   // только близкие по оценке треки. Вкус по-прежнему решает, но «Обновить» при
   // новизне 0% перестаёт возвращать ровно тот же список.
@@ -449,6 +452,7 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
     if (genreOk && !genreOk(m.meta[i])) { base[i] = Infinity; continue }
     base[i] = cosineAt(m, i, profileVec)
+    const signals = { cos: base[i], trend: 0, lang: '', langLabel: '', affinity: 0 }
     // Язык: только подъём, никогда не штраф. Считаем добавкой, а не множителем:
     // косинус бывает отрицательным, и умножение там работало бы наоборот.
     if (langMults && langMults.size) {
@@ -457,14 +461,21 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       // в кэше, поэтому на следующем запросе это уже чтение поля, а не разбор строк.
       const lang = meta._lang !== undefined ? meta._lang : (meta._lang = trackLang(meta.artist, meta.title))
       const mult = lang ? langMults.get(lang) : 1
-      if (mult > 1) base[i] += langBonus(mult)
+      if (mult > 1) {
+        const bonus = langBonus(mult)
+        base[i] += bonus
+        // В объяснение язык идёт только когда добавка заметная. На этой истории
+        // английский получает 0.003 из потолка 0.02 — писать «язык твоего
+        // профиля» почти на каждом треке значило бы выдавать шум за сигнал.
+        if (bonus >= LANG_BONUS_MAX / 2) { signals.lang = lang || ''; signals.langLabel = langLabel(lang) }
+      }
     }
     // «Популярно сейчас»: добавка к оценке, а не отдельный источник выдачи.
     // Трек из топа поднимается над соседями с почти таким же вкусом, но не
     // обгоняет то, что человеку ближе по звуку — вкус остаётся первым.
     if (trendBoost > 0 && trends && trends.size) {
       const w = trends.get(m.ids[i])
-      if (w) base[i] += w * trendBoost
+      if (w) { base[i] += w * trendBoost; signals.trend = w }
     }
     // Похожие артисты: сосед любимого поднимается над почти равными по вкусу.
     // Ключ артиста считаем один раз и кладём в meta — матрица живёт в кэше,
@@ -474,10 +485,11 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       const ak = meta._ak !== undefined ? meta._ak : (meta._ak = artistKeyOf(meta.artist))
       if (ak) {
         const w = affinity.get(ak)
-        if (w) base[i] += w * affinityBoost
+        if (w) { base[i] += w * affinityBoost; signals.affinity = w }
       }
     }
     if (jitter) base[i] += (jitter() - 0.5) * 0.02
+    whyOf.set(i, signals)
     order.push(i)
   }
   order.sort((a, b) => base[b] - base[a])
@@ -565,6 +577,18 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
         // Пометка «сейчас в топе»: фронт показывает её на карточке, и человек
         // видит, что волна подхватила популярное, а не просто «похожее».
         trend: Number(row.trend_rank) > 0 ? Number(row.trend_rank) : 0,
+        // «Почему этот трек» на каталожной выдаче. plays: null — истории
+        // прослушиваний у каталога под рукой нет, и «ещё не играл» было бы
+        // выдумкой; профиль и так отсеял услышанное через heardIds.
+        why: (() => {
+          const sig = whyOf.get(picked)
+          if (!sig) return null
+          return buildWhy({
+            sim: sig.cos, plays: null,
+            trend: sig.trend, lang: sig.lang, langLabel: sig.langLabel,
+            affinity: sig.affinity,
+          })
+        })(),
       },
     })
   }

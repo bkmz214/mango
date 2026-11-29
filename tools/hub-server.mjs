@@ -8,7 +8,7 @@ import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { indexAll } from './embed.mjs'
-import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, RECENT_DAYS } from './rank.mjs'
+import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, buildWhy, RECENT_DAYS } from './rank.mjs'
 import { openCatalog, countWithVectors, findByKey, findByDeezerId, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru.mjs'
@@ -568,6 +568,10 @@ async function handle(req, res) {
       // Близость к профилю — тем же полем, что у каталога: фронт показывает по нему
       // «почему этот трек», и локальный трек не должен выпадать из этого ряда.
       item.score = Math.round(c.sim * 1000) / 1000
+      // Объяснение и для локального: раньше волна давала его только каталогу,
+      // и на диске-треках кнопка «почему» просто не появлялась. plays: null —
+      // истории под рукой нет, выдумывать «ещё не играл» нельзя.
+      item.why = buildWhy({ sim: c.sim, plays: null })
       return item
     })
   }
@@ -2699,6 +2703,10 @@ function catalogItem(row) {
   if (row.preview_url) item.preview = row.preview_url
   // Место в живом чарте: 0 — не тренд. Фронт показывает «в топе».
   if (Number(row.trend) > 0) item.trend = Number(row.trend)
+  // «Почему этот трек»: rankCatalog уже собрал объяснение из косинуса,
+  // тренда, языка и соседа по графу. Сборка элемента — единственное место,
+  // где оно терялось: без этой строки фронт показывал только ярлык reason.
+  if (row.why) item.why = row.why
   return item
 }
 

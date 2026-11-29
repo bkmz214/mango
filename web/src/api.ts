@@ -367,6 +367,19 @@ export type HubMedia = {
   explicit?: number
   /** Место в живом чарте: >0 — трек сейчас в топе. Фронт рисует пометку «в топе». */
   trend?: number
+  /** «Почему этот трек»: хаб собирает из косинуса, тренда, языка и графа. */
+  why?: {
+    kind: string
+    similarity: number
+    plays: number | null
+    lastPlayedDays: number | null
+    artistLastDays: number | null
+    artistDislikes: number
+    trend?: number
+    lang?: string
+    affinity?: number
+    text: string
+  }
 }
 
 export async function hubCall(path: string, body?: string, method?: string): Promise<string> {

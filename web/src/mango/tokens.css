@@ -386,6 +386,11 @@ button:focus:not(:focus-visible) { outline: none; }
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
 .card-wrap:hover .why-dot, .why-dot:focus-visible, .why-dot.on { opacity: 1; }
+/* В строке трека точки нет отдельного слоя: она стоит в потоке flex-строки,
+   поэтому position снимаем — иначе absolute накрыл бы длительность. */
+.why-dot.inline { position: static; flex: none; width: 26px; height: 26px; opacity: .5; }
+.why-dot.inline::after { width: 20px; height: 20px; }
+.track:hover .why-dot.inline, .why-dot.inline:focus-visible, .why-dot.inline.on { opacity: 1; }
 .why-dot:hover::after, .why-dot.on::after { background: color-mix(in srgb, var(--accent) 70%, #000); border-color: transparent; color: #16101c; }
 .why-pop {
   position: fixed; z-index: 240; width: 264px;

@@ -22,7 +22,13 @@ import Onboarding, { type OnboardingChoice } from './Onboarding'
 import Setup from './Setup'
 
 type Tab = 'wave' | 'search' | 'library' | 'playlists' | 'charts' | 'import'
-type Why = { kind: string; similarity: number; plays: number; lastPlayedDays: number | null; artistLastDays: number | null; artistDislikes: number; text: string }
+type Why = {
+  kind: string; similarity: number; plays: number | null
+  lastPlayedDays: number | null; artistLastDays: number | null; artistDislikes: number
+  // Сигналы, которые подняли трек поверх чистого косинуса: тренд, язык, граф.
+  trend?: number; lang?: string; affinity?: number
+  text: string
+}
 type Item = {
   key: string; title: string; artist: string; cover?: string; duration?: number
   ymId?: string; songId?: string; preview?: string; source?: string; reason?: string
@@ -150,7 +156,7 @@ function hubToItem(h: HubMedia): Item {
   // SoundCloud-результат узнаём по id sc:… и храним его url: без него трек
   // из поиска нельзя ни играть, ни скачать.
   const scUrl = String(h.id || '').startsWith('sc:') ? String(h.url || '') : undefined
-  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl, trend: h.trend }
+  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl, trend: h.trend, why: h.why }
 }
 function songToItem(s: Song): Item {
   // Каталожный трек: нет songId, зато есть прямой cover/preview.
@@ -2362,6 +2368,19 @@ export default function App2() {
                       {it.artist}{it.reason ? ' · ' + it.reason : ''}
                     </div>
                   </div>
+                  {it.why && (
+                    <button
+                      className={'why-dot inline' + (whyPop?.key === it.key ? ' on' : '')}
+                      aria-label={'Почему этот трек: ' + it.title}
+                      aria-expanded={whyPop?.key === it.key}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (whyPop?.key === it.key) { setWhyPop(null); return }
+                        const r = e.currentTarget.getBoundingClientRect()
+                        setWhyPop({ x: r.left - 6, y: r.bottom + 8, key: it.key, why: it.why! })
+                      }}
+                    />
+                  )}
                   <SourceBadge item={it} />
                   <div className="track-dur">{fmt(it.duration)}</div>
                 </div>
@@ -3231,18 +3250,36 @@ export default function App2() {
             <b>{Math.round((whyPop.why.similarity || 0) * 100)}%</b>
           </div>
           <div className="why-bar"><i style={{ width: Math.max(2, Math.round((whyPop.why.similarity || 0) * 100)) + '%' }} /></div>
-          <div className="why-row">
-            <span>Слушал</span>
-            <b>{whyPop.why.plays ? times(whyPop.why.plays) : 'ни разу'}</b>
-          </div>
-          <div className="why-row">
-            <span>Последний раз</span>
-            <b>{whyPop.why.lastPlayedDays == null ? '—' : whyPop.why.lastPlayedDays + ' дн. назад'}</b>
-          </div>
-          <div className="why-row">
-            <span>Артист был</span>
-            <b>{whyPop.why.artistLastDays == null ? 'впервые' : whyPop.why.artistLastDays + ' дн. назад'}</b>
-          </div>
+          {/* plays == null — истории нет (каталожный трек). Раньше попап писал
+              «ни разу» и «впервые»: это было выдумкой, теперь строки просто нет. */}
+          {whyPop.why.plays != null && (
+            <div className="why-row">
+              <span>Слушал</span>
+              <b>{whyPop.why.plays ? times(whyPop.why.plays) : 'ни разу'}</b>
+            </div>
+          )}
+          {whyPop.why.lastPlayedDays != null && (
+            <div className="why-row">
+              <span>Последний раз</span>
+              <b>{whyPop.why.lastPlayedDays} дн. назад</b>
+            </div>
+          )}
+          {whyPop.why.artistLastDays != null && (
+            <div className="why-row">
+              <span>Артист был</span>
+              <b>{whyPop.why.artistLastDays} дн. назад</b>
+            </div>
+          )}
+          {/* Сигналы, которые подняли трек поверх чистого косинуса. */}
+          {(whyPop.why.trend ?? 0) > 0 && (
+            <div className="why-row"><span>В чартах</span><b>сейчас в топе</b></div>
+          )}
+          {whyPop.why.lang ? (
+            <div className="why-row"><span>Язык профиля</span><b>{whyPop.why.lang}</b></div>
+          ) : null}
+          {(whyPop.why.affinity ?? 0) > 0 && (
+            <div className="why-row"><span>Похожий артист</span><b>рядом с твоими</b></div>
+          )}
           {whyPop.why.artistDislikes > 0 && (
             <div className="why-note">Этот артист у тебя в дизлайках — в волну почти не попадает</div>
           )}
