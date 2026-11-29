@@ -722,9 +722,9 @@ function waveExcludeQs(exclude?: string[]): string {
   for (const k of exclude.slice(-200)) out += '&exclude=' + encodeURIComponent(k)
   return out
 }
-export async function hubWave(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[]): Promise<HubMedia[]> {
+export async function hubWave(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[], salt?: number): Promise<HubMedia[]> {
   const nov = novelty == null ? waveNovelty() : novelty
-  const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov)) + waveExcludeQs(exclude)
+  const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov)) + waveExcludeQs(exclude) + (salt ? '&salt=' + Math.abs(Math.floor(salt)) : '')
   try { return (JSON.parse(await hubCall(withNoAi(q))).results ?? []) } catch { return [] }
 }
 
@@ -736,9 +736,9 @@ export async function hubWave(limit = 20, seed?: string | number, scope: 'all' |
  * поэтому хаб эмбеддит сам файл по ссылке. Вектор вкуса при этом остаётся один —
  * здесь считается вектор ОДНОГО трека, чтобы было с чем сравнивать.
  */
-export async function hubWaveSeed(artist: string, title: string, limit = 20, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, scUrl?: string, exclude?: string[]): Promise<HubMedia[]> {
+export async function hubWaveSeed(artist: string, title: string, limit = 20, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, scUrl?: string, exclude?: string[], salt?: number): Promise<HubMedia[]> {
   const nov = novelty == null ? waveNovelty() : novelty
-  const q = '/wave?limit=' + limit + '&seedArtist=' + encodeURIComponent(artist || '') + '&seedTitle=' + encodeURIComponent(title || '') + (scUrl ? '&scUrl=' + encodeURIComponent(scUrl) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov)) + waveExcludeQs(exclude)
+  const q = '/wave?limit=' + limit + '&seedArtist=' + encodeURIComponent(artist || '') + '&seedTitle=' + encodeURIComponent(title || '') + (scUrl ? '&scUrl=' + encodeURIComponent(scUrl) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov)) + waveExcludeQs(exclude) + (salt ? '&salt=' + Math.abs(Math.floor(salt)) : '')
   try { return (JSON.parse(await hubCall(withNoAi(q))).results ?? []) } catch { return [] }
 }
 

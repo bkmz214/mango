@@ -319,10 +319,26 @@ export function blendProfiles(prior, live, { half = 12 } = {}) {
 }
 
 /**
+ * Детерминированный ГПСЧ (mulberry32): одна соль — одна выдача.
+ * Нужен, чтобы «Обновить» давало другой набор треков, но повтор запроса
+ * с той же солью был воспроизводим — иначе это лотерея, которую нечем проверить.
+ */
+function seededRnd(seed) {
+  let a = (Number(seed) || 1) >>> 0;
+  return function next() {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, novelty = 0 }) {
+export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, novelty = 0, salt = 0 }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -343,7 +359,7 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       const p = sorted[pi];
       if (out.length >= limit) break;
       const take = Math.min(quotas[pi], limit - out.length);
-      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, novelty });
+      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, novelty, salt });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -393,10 +409,15 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
 
   const base = new Float32Array(n)
   const order = []
+  // Соль — не рандом ради рандома: разброс в 2% от диапазона косинусов двигает
+  // только близкие по оценке треки. Вкус по-прежнему решает, но «Обновить» при
+  // новизне 0% перестаёт возвращать ровно тот же список.
+  const jitter = Number(salt) ? seededRnd(salt) : null
   for (let i = 0; i < n; i += 1) {
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
     if (genreOk && !genreOk(m.meta[i])) { base[i] = Infinity; continue }
     base[i] = cosineAt(m, i, profileVec)
+    if (jitter) base[i] += (jitter() - 0.5) * 0.02
     order.push(i)
   }
   order.sort((a, b) => base[b] - base[a])

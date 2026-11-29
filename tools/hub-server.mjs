@@ -16,6 +16,7 @@ import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, READY_EVIDENCE } from './wave-catalog.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant } from './wave-exclude.mjs'
+import { itunesTracksFor } from './grow-sources.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
@@ -1896,7 +1897,7 @@ function catalogMoodStations() {
 // Берём артистов, которые реально нравятся (онбординг + лайки/дослушивания),
 // тянем их топ-треки из Deezer и считаем векторы. Работает фоном и тихо:
 // при воспроизведении пауза, батчами, с потолком на запуск.
-const GROW = (globalThis.__grow ||= { running: false, at: 0, added: 0, failed: 0, artists: 0, last: '', ts: 0 })
+const GROW = (globalThis.__grow ||= { running: false, at: 0, added: 0, failed: 0, artists: 0, last: '', ts: 0, itunes: 0, auto: 0 })
 
 function tasteArtists(db, events, limit = 12) {
   const score = new Map()
@@ -1972,6 +1973,15 @@ function growArtistMatch(query, track) {
   })
 }
 
+/**
+ * Треки артиста в iTunes. Deezer не знает часть артистов вообще (CASAP — новый
+ * slowed-артист: поиск отдаёт «Camino a mi casa» и «Lunatico»), а iTunes находит
+ * и отдаёт превью. Сверка артиста живёт в grow-sources.mjs — на ней тесты.
+ */
+function growItunesTracks(name, perArtist) {
+  return itunesTracksFor(name, perArtist, itunesSearch)
+}
+
 // /artist/{id}/top у мелких артистов пустой (HYUK, DJ XS, PLAYA SSK — 0 треков),
 // а /search?q=artist:"имя" их находит. Берём оба источника и склеиваем по id.
 async function growTracksFor(hit, name, perArtist) {
@@ -2021,10 +2031,21 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
           const h = (sj.data || [])[0]
           if (h && h.id) { hit = h; break }
         }
-        if (!hit || !hit.id) { GROW.last = 'не нашёл артиста: ' + a.name; continue }
-        // top у мелких артистов пуст — growTracksFor добирает поиском по имени
-        const tracks = await growTracksFor(hit, hit.name || a.name, perArtist)
+        // Deezer знает не всех: у новых и мелких артистов он пуст, а iTunes есть.
+        let tracks = []
+        if (hit && hit.id) tracks = await growTracksFor(hit, hit.name || a.name, perArtist)
+        let fromItunes = false
+        if (!tracks.length) {
+          const it = await growItunesTracks(a.name, perArtist)
+          if (it.length) {
+            // Приводим к форме Deezer-трека: дальше код общий.
+            tracks = it.map((t) => ({ id: t.id, title: t.title, artist: { name: t.artist }, album: { title: t.album, cover_big: t.cover }, preview: t.preview, rank: 0 }))
+            fromItunes = true
+            GROW.itunes = (GROW.itunes || 0) + 1
+          }
+        }
         if (!tracks.length) { GROW.last = 'нет треков с превью: ' + a.name; continue }
+        if (fromItunes) GROW.last = 'iTunes: ' + a.name
         for (const t of tracks) {
           const artistName = (t.artist && t.artist.name) || a.name
           const { id, inserted } = upsertTrack(db, {
@@ -2329,6 +2350,9 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     excludeIds: heardIds(db, events, opts.onlyNew ? null : 14),
     genres: opts.genres || null,
     novelty: opts.novelty || 0,
+    // Соль: при новизне 0% выдача была детерминированной и «Обновить» возвращало
+    // ровно те же треки. Разные соли — разные наборы, та же соль — воспроизводимо.
+    salt: Number(opts.salt) || 0,
   })
   if (!rows.length) return null
   const evidence = profile ? profile.evidence : 0
@@ -2664,11 +2688,12 @@ if (url.pathname === '/wave') {
       } catch { seedVec = null }
     }
     const genres = (url.searchParams.get('genre') || '').trim() || null
+    const salt = Number(url.searchParams.get('salt')) || 0
     // Ползунок новизны: 0 — строго по вкусу, 1 — исследовать. По умолчанию 0.3,
     // чтобы выдача не была зашорена, но и не превращалась в случайную.
     const noveltyRaw = Number(url.searchParams.get('novelty'))
     const novelty = Number.isFinite(noveltyRaw) ? Math.min(1, Math.max(0, noveltyRaw)) : 0.3
-    const fromCatalog = scope === 'own' ? null : catalogWave(events, want, url.searchParams.get('seed'), { onlyNew: scope === 'new', seedVec, genres, novelty })
+    const fromCatalog = scope === 'own' ? null : catalogWave(events, want, url.searchParams.get('seed'), { onlyNew: scope === 'new', seedVec, genres, novelty, salt })
     if (fromCatalog) {
       perf.record('wave', Date.now() - tWave)
       perf.record('wave:' + scope, Date.now() - tWave)
@@ -3352,3 +3377,19 @@ server.listen(PORT, '127.0.0.1', () => console.log('hub on ' + PORT))
 setTimeout(() => { pruneJobs(); pruneAudioCache() }, 5000).unref()
 setInterval(pruneJobs, 5 * 60 * 1000).unref()
 setInterval(pruneAudioCache, 60 * 60 * 1000).unref()
+
+// Автопополнение каталога: раз в сутки, когда ничего не играет и каталог не занят.
+// Иначе новинки любимых артистов не появляются никогда: /grow дёргался только руками.
+const GROW_EVERY_MS = 24 * 60 * 60 * 1000
+setTimeout(function autoGrowTick() {
+  try {
+    const db = getCatalog()
+    const idle = Date.now() - (globalThis.__playbackAt || 0) > 10 * 60 * 1000
+    const due = !GROW.ts || Date.now() - GROW.ts > GROW_EVERY_MS
+    if (db && idle && due && !GROW.running) {
+      GROW.auto += 1
+      growFromTaste(db).catch((e) => { GROW.last = String((e && e.message) || e).slice(0, 160) })
+    }
+  } catch { /* автопополнение не должно ронять хаб */ }
+  setTimeout(autoGrowTick, 30 * 60 * 1000).unref()
+}, 3 * 60 * 1000).unref()

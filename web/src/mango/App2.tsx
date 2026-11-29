@@ -771,6 +771,10 @@ export default function App2() {
   const topUpRef = useRef(false)
   const waveDeadRef = useRef(false)
   const pendingNextRef = useRef(false)
+  // Соль волны: своя на каждый запуск. Догрузка идёт с той же солью, чтобы
+  // порция продолжала ту же волну, а «Обновить» начинает новую.
+  const waveSaltRef = useRef(0)
+  const newSalt = () => Date.now() % 2147483647
   // Действия плеера в ref: медиа-клавиши и горячие клавиши регистрируются
   // один раз, поэтому им нужны свежие next/prev/seek, а не замыкание
   // первого рендера. Обновляется в конце тела компонента.
@@ -1083,9 +1087,10 @@ export default function App2() {
   // --- wave ---
   async function startWave(seed?: string, scopeArg?: 'all' | 'own' | 'new') {
     setWaveSeed(null)
+    waveSaltRef.current = newSalt()
     setWaveLoading(true)
     try {
-      const r = await hubWave(24, seed, scopeArg || waveScope, novelty)
+      const r = await hubWave(24, seed, scopeArg || waveScope, novelty, undefined, waveSaltRef.current)
       if (!r.length) {
         setNote(scopeArg === 'new' || waveScope === 'new' ? 'Новых треков не осталось — всё уже слушал' : 'Волна пуста — нет треков с векторами')
         return
@@ -1102,12 +1107,13 @@ export default function App2() {
   /** «Моя волна по треку»: похожее на конкретный трек, даже если его нет на диске. */
   async function startWaveByTrack(artist: string, title: string, cover?: string, scUrl?: string) {
     if (!title) return
+    waveSaltRef.current = newSalt()
     setWaveLoading(true)
     setNote('Собираю волну по треку…')
     try {
       // scUrl — только для треков SoundCloud: у них нет каталожного вектора,
       // хаб считает его по самому файлу. Для остальных параметр пустой.
-      const r = await hubWaveSeed(artist, title, 24, waveScope, novelty, scUrl)
+      const r = await hubWaveSeed(artist, title, 24, waveScope, novelty, scUrl, undefined, waveSaltRef.current)
       if (!r.length) { setNote('Не нашёл похожих на этот трек'); return }
       setWaveSeed({ kind: 'track', artist, title, cover, scUrl })
       waveDeadRef.current = false
@@ -1161,8 +1167,8 @@ export default function App2() {
         : waveSeed?.kind === 'playlist' && waveSeed.playlistId
         ? await hubWavePlaylist(waveSeed.playlistId, 24, exclude)
         : waveSeed?.kind === 'track'
-          ? await hubWaveSeed(waveSeed.artist, waveSeed.title, 24, waveScope, novelty, waveSeed.scUrl, exclude)
-          : await hubWave(24, undefined, waveScope, novelty, exclude)
+          ? await hubWaveSeed(waveSeed.artist, waveSeed.title, 24, waveScope, novelty, waveSeed.scUrl, exclude, waveSaltRef.current)
+          : await hubWave(24, undefined, waveScope, novelty, exclude, waveSaltRef.current)
       const seen = new Set(before.map((x) => x.key))
       const lastKey = before[before.length - 1]?.key
       // Повтор через день — норма, один и тот же трек подряд — уже нет.
