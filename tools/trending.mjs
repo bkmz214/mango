@@ -129,3 +129,80 @@ export function trendBonus(score, { boost = TREND_BOOST } = {}) {
   const s = Math.max(0, Math.min(1, Number(score) || 0))
   return s * boost
 }
+
+/**
+ * Ключ названия: нижний регистр, только буквы и цифры, одиночные пробелы.
+ * Пунктуация и диакритика схлопываются, поэтому «Beni Al» и «beni-al» — одно.
+ */
+export function trendTitleKey(t) {
+  return String(t || '').toLowerCase().replace(/[^a-z0-9а-яё]+/gi, ' ').trim()
+}
+
+/**
+ * Ядро названия — без всего в скобках.
+ *
+ * Чарт Apple и база Deezer/iTunes расходятся как раз в скобках: чарт пишет
+ * «[Beni Al Afro House Remix]», источник — «(Afro House Remix)». Ни точного
+ * совпадения, ни вложенности тут нет, а трек один и тот же. Ядро у обоих
+ * «Beni Al» — по нему и сверяем.
+ */
+function titleCore(t) {
+  // Три альтернативы, а не один класс с экранированием: в классе `]` и `)`
+  // требуют разного экранирования, и одна ошибка делает всю регулярку битой.
+  // Проходов несколько — на случай вложенных скобок: «A (B [C])» -> «A».
+  let s = String(t || '')
+  for (let i = 0; i < 4; i += 1) {
+    const next = s.replace(/\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}/g, ' ')
+    if (next === s) break
+    s = next
+  }
+  return trendTitleKey(s)
+}
+
+/**
+ * Часть названия до цензурной маски.
+ *
+ * В чартах Apple мат заменён на «***» («так п***й»), а источник отдаёт
+ * настоящий текст («так похуй»). Совпадение целых названий тут невозможно
+ * в принципе, но видимый префикс совпадает — и его достаточно, потому что
+ * артист проверяется отдельно.
+ */
+function visiblePrefix(t) {
+  const s = String(t || '')
+  const i = s.indexOf('*')
+  return i > 0 ? trendTitleKey(s.slice(0, i)) : ''
+}
+
+/**
+ * Один ли это трек по названию.
+ *
+ * Принимает сырые названия, а не готовые ключи: маска цензуры и скобки
+ * теряются при нормализации, и восстановить их потом нельзя.
+ *
+ * Порядок проверок — от строгого к мягкому, поэтому обычные треки сверяются
+ * как раньше, а мягкие ветки включаются только когда строгое сравнение молчит.
+ */
+export function trendTitleOk(want, got) {
+  if (!want || !got) return false
+  const a = trendTitleKey(want)
+  const b = trendTitleKey(got)
+  if (!a || !b) return false
+  // Точное совпадение или вложенность: «Song» и «Song (Remix)».
+  // Точное совпадение или вложенность: «Song» и «Song (Remix)».
+  // Вложенность только от трёх знаков: иначе «п» (из цензурной «п***»)
+  // найдётся внутри «прощание» и склеит разные треки.
+  if (a === b) return true
+  if (a.length >= 3 && b.includes(a)) return true
+  if (b.length >= 3 && a.includes(b)) return true
+  // Ядро без скобок: чарт и источник по-разному расставляют ремиксы.
+  const ca = titleCore(want)
+  const cb = titleCore(got)
+  if (ca && cb && ca === cb) return true
+  // Цензура: сравниваем только видимую часть. Короче трёх знаков не берём —
+  // «п***» подошло бы к половине каталога.
+  const pw = visiblePrefix(want)
+  if (pw.length >= 3 && (b === pw || b.startsWith(pw))) return true
+  const pg = visiblePrefix(got)
+  if (pg.length >= 3 && (a === pg || a.startsWith(pg))) return true
+  return false
+}

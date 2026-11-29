@@ -9,7 +9,7 @@ import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSea
 import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes } from './rank.mjs'
-import { openCatalog, countWithVectors, findByKey, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
+import { openCatalog, countWithVectors, findByKey, findByDeezerId, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru.mjs'
 import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
@@ -23,7 +23,7 @@ import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
-import { mergeTrends, regionsLabel, DEFAULT_REGIONS } from './trending.mjs'
+import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
 import { langProfile, langMultipliers, catalogLangShares, topLangs } from './lang.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
@@ -2141,18 +2141,6 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
 // В волне это не источник выдачи, а добавка к оценке (см. liveTrends/trendBonus).
 const TREND = (globalThis.__trend ||= { running: false, at: 0, ts: 0, tracks: 0, added: 0, embedded: 0, failed: 0, regions: [], last: '', auto: 0 })
 
-/**
- * Превью для трека из чарта. В фиде Apple его нет, а без превью трек нельзя
- * ни сыграть, ни посчитать — значит для нового трека ищем его в iTunes.
- * Сверяем артиста и название: поиск по «artist title» цепляет каверы и ремиксы.
- */
-const trendTitleKey = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9а-яё]+/gi, ' ').trim()
-
-/** Тот же трек по названию: точное совпадение или вложенность (ремикс/версия). */
-function trendTitleOk(want, got) {
-  if (!want || !got) return false
-  return got === want || got.includes(want) || want.includes(got)
-}
 
 /**
  * Превью для трека из чарта. В фиде Apple его нет, а без превью трек нельзя
@@ -2185,29 +2173,34 @@ const asDeezerTrack = (t, artist) => ({
  * артиста идёт через artistMatches, который понимает оба алфавита.
  */
 async function trendPreview(artist, title) {
-  const want = trendTitleKey(title)
+  // Цензурное название не найти ни в Deezer, ни в iTunes: там настоящий текст,
+  // а в чарте Apple мат заменён на «***» («так п***й» против «так похуй»).
+  // Такой запрос по названию гарантированно пуст, поэтому идём по артисту —
+  // сверку по видимому префиксу делает trendTitleOk.
+  const masked = String(title).includes('*')
+  const queries = masked ? [artist, artist + ' ' + title, title] : [artist + ' ' + title, title]
   // Deezer: сначала точная пара, потом одно название — в чарте артист может
   // быть записан иначе («Icegergert & A-THIS 52»), а трек всё равно есть.
-  for (const q of [artist + ' ' + title, title]) {
+  for (const q of queries) {
     try {
       const sj = await deezerJson('https://api.deezer.com/search?q=' + encodeURIComponent(q) + '&limit=10')
       for (const t of sj.data || []) {
         if (!t || !t.preview || !t.title) continue
         if (!artistMatches(artist, (t.artist && t.artist.name) || '')) continue
-        if (!trendTitleOk(want, trendTitleKey(t.title))) continue
+        if (!trendTitleOk(title, t.title)) continue
         return asDeezerTrack(t, artist)
       }
     } catch { /* Deezer не ответил — идём в iTunes */ }
   }
   // iTunes: пауза перед серией запросов, иначе он начинает отвечать ошибкой.
   await new Promise((r) => setTimeout(r, 250))
-  for (const q of [artist + ' ' + title, title]) {
+  for (const q of queries) {
     let list = []
     try { list = await itunesSearch(q, 10) } catch { list = [] }
     for (const t of list || []) {
       if (!t || !t.preview) continue
       if (!artistMatches(artist, t.artist)) continue
-      if (trendTitleOk(want, trendTitleKey(t.title))) return t
+      if (trendTitleOk(title, t.title)) return t
     }
   }
   return null
@@ -2247,22 +2240,33 @@ async function refreshTrending(db, { regions = DEFAULT_REGIONS, perChart = 50, m
     const handleOne = async (t, rank) => {
       try {
         let row = findByKey(db, t.artist, t.title)
+        let preview = (row && row.preview_url) || null
         if (!row) {
           // Нового трека в каталоге нет: нужны превью и жанр, иначе он мёртвый.
           const hit = await trendPreview(t.artist, t.title)
           if (!hit || !hit.preview) return false
-          const { id, inserted } = upsertTrack(db, {
-            deezer_id: String(hit.id),
-            artist: t.artist,
-            title: t.title,
-            album: t.album || hit.album || null,
-            preview_url: hit.preview,
-            cover_url: t.cover || hit.cover || null,
-            genre: t.genre || hit.genre || null,
-            popularity: 100 - Math.min(99, rank),
-          })
-          if (inserted) TREND.added += 1
-          row = { id }
+          // Тот же релиз мог уже лежать в каталоге под настоящим названием:
+          // поиск по ключу его не находит, потому что ключ собран из зацензуренного
+          // названия чарта. deezer_id у них один, а колонка UNIQUE — вставлять нельзя.
+          const same = findByDeezerId(db, String(hit.id))
+          if (same) {
+            row = same
+            preview = same.preview_url || hit.preview
+          } else {
+            const { id, inserted } = upsertTrack(db, {
+              deezer_id: String(hit.id),
+              artist: t.artist,
+              title: t.title,
+              album: t.album || hit.album || null,
+              preview_url: hit.preview,
+              cover_url: t.cover || hit.cover || null,
+              genre: t.genre || hit.genre || null,
+              popularity: 100 - Math.min(99, rank),
+            })
+            if (inserted) TREND.added += 1
+            row = { id }
+            preview = hit.preview
+          }
         }
         setTrend(db, row.id, rank, now)
         // Вектор: без него трек невидим волне. Раньше здесь стоял только upsert,
@@ -2270,7 +2274,7 @@ async function refreshTrending(db, { regions = DEFAULT_REGIONS, perChart = 50, m
         let vec = null
         try { vec = getVector(db, row.id) } catch { vec = null }
         if (vec && vec.length) return true
-        const preview = (findByKey(db, t.artist, t.title) || {}).preview_url || null
+        if (!preview) preview = (db.prepare('SELECT preview_url FROM tracks WHERE id = ?').get(row.id) || {}).preview_url || null
         return await embedOne(row.id, preview)
       } catch (e) {
         TREND.last = String((e && e.message) || e).slice(0, 120)

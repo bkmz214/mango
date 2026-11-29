@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
-import { openCatalog, upsertTrack, setTrend, liveTrends } from './catalog.mjs';
+import { openCatalog, upsertTrack, setTrend, liveTrends, findByDeezerId } from './catalog.mjs';
 
 function freshDb(name) {
   const path = join(tmpdir(), `mango-trend-test-${name}-${process.pid}.db`);
@@ -69,4 +69,23 @@ test('liveTrends: границы TTL уважаются', () => {
   setTrend(db, id, 1, Math.floor(now / 1000) - 6 * 86400);
   assert.equal(liveTrends(db, { now }).size, 1);
   assert.equal(liveTrends(db, { now, days: 3 }).size, 0);
+});
+
+test('findByDeezerId: находит трек под настоящим названием, когда ключ не сходится', () => {
+  // Сценарий чарта: Apple цензурирует мат, Deezer отдаёт оригинал. Ключи разные,
+  // deezer_id один — по нему и находим, чтобы не вставлять вторую строку
+  // (колонка deezer_id UNIQUE, вставка падала бы).
+  const db = freshDb('bydid');
+  const id = upsertTrack(db, { deezer_id: '4242', artist: 'madk1d', title: 'так похуй' }).id;
+  const found = findByDeezerId(db, '4242');
+  assert.equal(found.id, id);
+  assert.equal(found.title, 'так похуй');
+});
+
+test('findByDeezerId: чужой и пустой id — null, а не падение', () => {
+  const db = freshDb('bydid-miss');
+  upsertTrack(db, { deezer_id: '1', artist: 'A', title: 'B' });
+  assert.equal(findByDeezerId(db, '999'), null);
+  assert.equal(findByDeezerId(db, ''), null);
+  assert.equal(findByDeezerId(null, '1'), null);
 });

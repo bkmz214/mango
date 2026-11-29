@@ -5,6 +5,8 @@ import {
   regionsLabel,
   trendFresh,
   trendBonus,
+  trendTitleKey,
+  trendTitleOk,
   TREND_BOOST,
   DEFAULT_REGIONS,
   TREND_TTL_DAYS,
@@ -122,4 +124,47 @@ test('DEFAULT_REGIONS: русское и мировое на месте', () => 
   assert.ok(DEFAULT_REGIONS.includes('ru'));
   assert.ok(DEFAULT_REGIONS.includes('us'));
   assert.equal(DEFAULT_REGIONS.length, 4);
+});
+
+// --- Сверка названий: чарт Apple против базы Deezer/iTunes -------------------
+// Пары взяты из настоящего прогона: именно на них прогон терял треки.
+
+test('trendTitleKey: пунктуация и регистр не мешают', () => {
+  assert.equal(trendTitleKey('Beni Al'), trendTitleKey('beni-al'));
+  assert.equal(trendTitleKey('  Так   п***й '), 'так п й');
+});
+
+test('trendTitleOk: обычный трек и его ремикс — один трек', () => {
+  assert.ok(trendTitleOk('Song', 'Song (Remix)'));
+  assert.ok(trendTitleOk('Song (Remix)', 'Song'));
+  assert.ok(trendTitleOk('Song', 'Song'));
+});
+
+test('trendTitleOk: разные скобки в чарте и источнике не ломают сверку', () => {
+  // Реальный случай: чарт RU, позиция 21. В чарте квадратные скобки и повтор
+  // названия, в Deezer/iTunes — круглые и без повтора.
+  const chart = 'Beni Al (Ta Ki Seni Görene Kadar) [Beni Al Afro House Remix]';
+  const deezer = 'Beni Al (Ta Ki Seni Görene Kadar) (Afro House Remix)';
+  const itunes = 'Beni Al (Ta Ki Seni Görene Kadar) [Remix]';
+  assert.ok(trendTitleOk(chart, deezer));
+  assert.ok(trendTitleOk(chart, itunes));
+});
+
+test('trendTitleOk: цензурная маска чарта не мешает найти настоящий текст', () => {
+  // Реальный случай: Apple цензурирует мат, Deezer отдаёт оригинал.
+  assert.ok(trendTitleOk('так п***й', 'так похуй'));
+});
+
+test('trendTitleOk: чужие треки не склеиваются', () => {
+  assert.ok(!trendTitleOk('Beni Al', 'Sadece İkimiz'));
+  assert.ok(!trendTitleOk('Song One', 'Song Two'));
+  // Короткая маска не должна подходить ко всему подряд.
+  assert.ok(!trendTitleOk('п***', 'прощание'));
+});
+
+test('trendTitleOk: пустое название — не совпадение', () => {
+  assert.ok(!trendTitleOk('', 'Song'));
+  assert.ok(!trendTitleOk('Song', ''));
+  assert.ok(!trendTitleOk(null, null));
+  assert.ok(!trendTitleOk('!!!', '???'));
 });

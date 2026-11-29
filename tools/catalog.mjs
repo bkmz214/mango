@@ -150,6 +150,23 @@ export function findByKey(db, artist, title) {
   }
 }
 
+/**
+ * Трек по id источника (Deezer/iTunes).
+ *
+ * Нужен там, где название в одном источнике искажено и поиск по ключу промахивается:
+ * в чарте Apple мат зацензурен («так п***й»), а в базе Deezer трек лежит под
+ * настоящим названием («так похуй»). Ключи у них разные, а deezer_id — один,
+ * и колонка UNIQUE: вторую строку с тем же id вставить нельзя.
+ */
+export function findByDeezerId(db, deezerId) {
+  if (!db || !deezerId) return null;
+  try {
+    return db.prepare('SELECT id, artist, title, album, cover_url, preview_url FROM tracks WHERE deezer_id = ?').get(String(deezerId)) || null;
+  } catch {
+    return null;
+  }
+}
+
 /** Все треки с векторами: id, artist, title, album, preview_url, vec. */
 export function listWithVectors(db) {
   const rows = db
