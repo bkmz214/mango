@@ -14,7 +14,7 @@ import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from 
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
-  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
+  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
   type SourceProbe, type YmState,
 } from './../api'
@@ -506,6 +506,9 @@ export default function App2() {
   const [online, setOnline] = useState<boolean | null>(null)
   const [hubOk, setHubOk] = useState<boolean | null>(null)
   const [note, setNote] = useState('')
+  // Честная пометка деградации волны: какой ступенью пришлось расширить выдачу.
+  // null — обычная волна, и тогда в полосе настроек ничего не добавляется.
+  const [waveDegraded, setWaveDegraded] = useState<{ step: number; label: string } | null>(null)
 
   const [query, setQuery] = useState('')
   // Скрывать треки, помеченные как сгенерированные ИИ (по тегам файла).
@@ -1100,12 +1103,15 @@ export default function App2() {
     waveSaltRef.current = newSalt()
     setWaveLoading(true)
     try {
-      const r = await hubWave(24, seed, scopeArg || waveScope, novelty, undefined, waveSaltRef.current)
-      if (!r.length) {
-        setNote(scopeArg === 'new' || waveScope === 'new' ? 'Новых треков не осталось — всё уже слушал' : 'Волна пуста — нет треков с векторами')
+      const rep = await hubWaveDetail(24, seed, scopeArg || waveScope, novelty, undefined, waveSaltRef.current)
+      // Шаг деградации показываем только когда он был: обычная волна молчит.
+      setWaveDegraded(rep.degraded)
+      if (!rep.results.length) {
+        // Хаб сам скажет, что делать, если пусто по-настоящему (каталог и библиотека пусты).
+        setNote(rep.error || (scopeArg === 'new' || waveScope === 'new' ? 'Новых треков не осталось — всё уже слушал' : 'Волна пуста — нет треков с векторами'))
         return
       }
-      const items = r.map(hubToItem)
+      const items = rep.results.map(hubToItem)
       const fresh = items.filter((x) => !recentRef.current.includes(x.key))
       setQueue(fresh.length >= 8 ? fresh : items)
       waveDeadRef.current = false
@@ -1126,6 +1132,8 @@ export default function App2() {
       const r = await hubWaveSeed(artist, title, 24, waveScope, novelty, scUrl, undefined, waveSaltRef.current)
       if (!r.length) { setNote('Не нашёл похожих на этот трек'); return }
       setWaveSeed({ kind: 'track', artist, title, cover, scUrl })
+      // Волна по треку идёт своим путём — старая пометка деградации к ней не относится.
+      setWaveDegraded(null)
       waveDeadRef.current = false
       setWaveQueue(true)
       setQueue(r.map(hubToItem)); setIdx(0); setPlaying(true); setTab('wave')
@@ -1630,6 +1638,7 @@ export default function App2() {
       if (!r.length) { setNote('Не хватило данных: у треков плейлиста нет векторов'); return }
       // Затравка нужна и здесь: иначе снять волну по плейлисту можно было только
       // полной пересборкой, а откуда она взялась — нигде не видно.
+      setWaveDegraded(null)
       setWaveSeed({
         kind: 'playlist',
         artist: '',
@@ -1818,6 +1827,7 @@ export default function App2() {
     const fresh = items.filter((x) => !recentRef.current.includes(x.key))
     setQueue(fresh.length >= 8 ? fresh : items)
     // Станция — такая же продолжаемая очередь, как волна: догружаем тем же id.
+    setWaveDegraded(null)
     setWaveSeed({ kind: 'station', artist: '', title: st.name, stationId: st.id })
     waveDeadRef.current = false
     setWaveQueue(true)
@@ -2133,7 +2143,19 @@ export default function App2() {
               >
                 <div className="hero-art"><span className="hero-art-fill" />{current?.cover && <img className="hero-img" src={current.cover} alt="" decoding="async" onError={(e) => { e.currentTarget.style.opacity = '0' }} />}</div>
                 <div className="hero-meta">
-                  <div className="hero-kicker">{waveSeed ? (waveSeed.kind === 'playlist' ? 'волна по плейлисту' : waveSeed.kind === 'station' ? 'станция' : 'волна по треку') : 'персональный поток'}</div>
+                  {/* Честная пометка деградации: волна расширила выдачу — говорим об этом
+                      прямо, а не подменяем молча. Живёт в кикере: это про источник волны. */}
+                  <div className="hero-kicker">
+                    {waveSeed ? (waveSeed.kind === 'playlist' ? 'волна по плейлисту' : waveSeed.kind === 'station' ? 'станция' : 'волна по треку') : 'персональный поток'}
+                    {waveDegraded && (
+                      <span
+                        className="kicker-deg"
+                        data-tip="Волна не нашла треков по обычным правилам и расширила поиск. Чем дальше шаг, тем шире выборка."
+                      >
+                        {' · '}{waveDegraded.label}
+                      </span>
+                    )}
+                  </div>
                   <div className="hero-title">{current ? current.title : 'Моя волна'}</div>
                   <p className="hero-sub">{current ? shortArtists(current.artist) : 'Волна по твоему вкусу — из твоей библиотеки и истории'}</p>
                   <div className="hero-play">
@@ -2204,6 +2226,8 @@ export default function App2() {
                   <span className="wave-help" tabIndex={0} role="button" aria-label="Что такое новизна"
                     data-tip="Насколько волна уходит от привычного. 0% — почти всё знакомое, как ты обычно слушаешь. 100% — больше незнакомых треков, чтобы найти новое. Двигай и отпусти — волна пересоберётся.">?</span>
                 </label>
+                {/* Пометка деградации живёт в hero-kicker, а не здесь: на 980 полоса
+                    и так в один ряд, и лишний элемент ломал её в два. */}
                 <span className="wave-bar-spacer" />
                 {/* Единственный вход в пересборку волны: кнопку из топбара убрали,
                     она дублировала эту и работала с любой вкладки. */}

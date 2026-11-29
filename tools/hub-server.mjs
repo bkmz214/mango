@@ -18,6 +18,7 @@ import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet
 import { dropExcluded, excludeSetOfParams, waveWant } from './wave-exclude.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
+import { buildWaveLadder } from './wave-ladder.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
@@ -2387,13 +2388,17 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   // Готовый вектор затравки (онлайн-трек) важнее id каталога.
   // tasteEvents — сузить историю до жанров станции; общий профиль остаётся prior.
   const tasteEvents = opts.tasteEvents && opts.tasteEvents.length ? opts.tasteEvents : events
-  let profile = opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs })
-  if (!seedId && !opts.seedVec && tasteEvents !== events) {
+  // Шаг «без профиля»: когда сигнала мало, детерминированная выборка каталога
+  // лучше пустого ответа — rankCatalog(profile: null) это уже умеет.
+  const noProfile = Boolean(opts.noProfile)
+  // Затравка трека — не вкус: её не выбрасываем даже на шаге «без профиля».
+  let profile = opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : noProfile ? null : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+  if (!noProfile && !seedId && !opts.seedVec && tasteEvents !== events) {
     // Своих событий в жанре может быть два-три: пока их мало, ведёт общий вкус.
     const global = buildProfile(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
     if (global && global.vec) profile = blendProfiles(global, profile)
   }
-  if (!seedId && !opts.seedVec) {
+  if (!noProfile && !seedId && !opts.seedVec) {
     // Онбординг — prior, поведение вытесняет его по мере evidence (3 трека не перебивают выбор).
     let prior = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
     if (!(prior && prior.vec)) {
@@ -2409,7 +2414,7 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   }
   // Несколько направлений вкуса: меломану один центроид даёт «среднее» по всем жанрам.
   let multi = null
-  if (!seedId && !opts.seedVec) {
+  if (!noProfile && !seedId && !opts.seedVec) {
     try {
       const built = buildProfiles(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
       if (built && built.profiles && built.profiles.length > 1) multi = built.profiles
@@ -2418,7 +2423,9 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
   const rows = rankCatalog(db, {
     profile, profiles: multi, limit,
-    excludeIds: heardIds(db, events, opts.onlyNew ? null : 14),
+    // heardDays: 14 по умолчанию, 7 и null — ступени ослабления фильтра услышанного.
+    // heardIds с days=null фильтр снимает (скип трек не прячет, это уже решено там).
+    excludeIds: heardIds(db, events, opts.onlyNew ? null : (opts.heardDays === undefined ? 14 : opts.heardDays)),
     genres: opts.genres || null,
     novelty: opts.novelty || 0,
     // Соль: при новизне 0% выдача была детерминированной и «Обновить» возвращало
@@ -2764,22 +2771,42 @@ if (url.pathname === '/wave') {
     // чтобы выдача не была зашорена, но и не превращалась в случайную.
     const noveltyRaw = Number(url.searchParams.get('novelty'))
     const novelty = Number.isFinite(noveltyRaw) ? Math.min(1, Math.max(0, noveltyRaw)) : 0.3
-    const fromCatalog = scope === 'own' ? null : catalogWave(events, want, url.searchParams.get('seed'), { onlyNew: scope === 'new', seedVec, genres, novelty, salt })
-    if (fromCatalog) {
-      perf.record('wave', Date.now() - tWave)
-      perf.record('wave:' + scope, Date.now() - tWave)
-      // Ручные дизлайки (data/dislikes.json) отсекаем здесь: rankCatalog про них не знает,
-      // и раньше трек с кнопки «дизлайк» спокойно возвращался в волну.
-      const clean = filterAiMarked(filterDisliked(fromCatalog.results), wantsNoAi(url))
-      return json(res, 200, { ...fromCatalog, results: applyTrackCovers(dropExcluded(clean, excluded).slice(0, limit)) })
-    }
-    // scope=own — тот же пул, что у /mix: локальные файлы, профиль из каталога.
-    const mix = await localMix(events, want)
-    let map = null
-    try { map = await navidromeSongMap() } catch { map = null }
-    const results = dropExcluded(filterAiMarked(filterDisliked(resolveSongIds(mix.results, map)), wantsNoAi(url)), excluded).slice(0, limit)
+    // Лестница деградации: пустой ответ — не повод показывать пустоту.
+    // Сначала пробуем шире (7 дней → без фильтра → без профиля → библиотека),
+    // и каждый шаг честно помечаем в ответе полем degraded.
+    let navMap = null
+    try { navMap = await navidromeSongMap() } catch { navMap = null }
+    const ladder = await buildWaveLadder({
+      scope,
+      // Шаг каталога: свой фильтр услышанного, свой пул и свой профиль.
+      catalog: (a) => catalogWave(events, want, url.searchParams.get('seed'), {
+        onlyNew: a.onlyNew, seedVec, genres, novelty, salt,
+        heardDays: a.heardDays, noProfile: a.noProfile,
+      }),
+      // Последняя ступень — локальная библиотека: тот же пул, что у /mix.
+      local: async () => {
+        const mix = await localMix(events, want)
+        return { ...mix, results: resolveSongIds(mix.results, navMap) }
+      },
+      // Ручные дизлайки (data/dislikes.json) отсекаем здесь: rankCatalog про них
+      // не знает, и раньше трек с кнопки «дизлайк» спокойно возвращался в волну.
+      clean: (list) => dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded),
+    })
+    perf.record('wave', Date.now() - tWave)
+    perf.record('wave:' + scope, Date.now() - tWave)
+    const results = applyTrackCovers(ladder.results.slice(0, limit))
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
-    return json(res, 200, { results: applyTrackCovers(results), ready: mix.ready, evidence: mix.evidence, threshold: READY_EVIDENCE })
+    return json(res, 200, {
+      results,
+      // null — обычная волна; иначе { step, label } для честной пометки в UI.
+      degraded: ladder.degraded,
+      // Пусто только тогда, когда не помогла ни одна ступень, и с советом, что делать.
+      error: ladder.error || undefined,
+      ready: Boolean(ladder.meta && ladder.meta.ready),
+      evidence: (ladder.meta && ladder.meta.evidence) || 0,
+      threshold: READY_EVIDENCE,
+      source: (ladder.meta && ladder.meta.source) || 'local',
+    })
   } catch (e) {
     return json(res, 500, { error: e.message })
   }

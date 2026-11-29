@@ -190,6 +190,12 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 .wave-bar-sep { width: 1px; height: 22px; background: var(--line); flex: none; }
 .wave-bar-spacer { flex: 1; }
+/* Пометка деградации: волна расширила выдачу. Продолжение кикера, а не кнопка:
+   тот же мелкий капс, но приглушённый — это статус, а не действие. */
+.kicker-deg {
+  margin-left: 2px; color: var(--txt-2); font-weight: 600;
+  text-transform: none; letter-spacing: 0; font-size: 12px; white-space: nowrap;
+}
 .wave-seg {
   height: 34px; padding: 0 14px; border-radius: 8px;
   font-size: 13px; font-weight: 600; color: var(--txt-2);

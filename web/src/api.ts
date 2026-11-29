@@ -722,10 +722,39 @@ function waveExcludeQs(exclude?: string[]): string {
   for (const k of exclude.slice(-200)) out += '&exclude=' + encodeURIComponent(k)
   return out
 }
-export async function hubWave(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[], salt?: number): Promise<HubMedia[]> {
+/**
+ * Ответ волны целиком. Хаб больше не отдаёт пустоту молча: если пришлось
+ * расширить выдачу (ослабить фильтр услышанного, взять фонд, отбросить профиль),
+ * он присылает degraded — и об этом надо сказать человеку, а не подменять тихо.
+ */
+export type WaveReply = {
+  results: HubMedia[]
+  /** null — обычная волна; иначе какой ступенью пришлось расширить выдачу. */
+  degraded: { step: number; label: string } | null
+  /** Заполнено только когда пусто по-настоящему — с советом, что делать. */
+  error?: string
+  ready?: boolean
+}
+
+export async function hubWaveDetail(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[], salt?: number): Promise<WaveReply> {
   const nov = novelty == null ? waveNovelty() : novelty
   const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov)) + waveExcludeQs(exclude) + (salt ? '&salt=' + Math.abs(Math.floor(salt)) : '')
-  try { return (JSON.parse(await hubCall(withNoAi(q))).results ?? []) } catch { return [] }
+  try {
+    const j = JSON.parse(await hubCall(withNoAi(q)))
+    const d = j && j.degraded
+    return {
+      results: (j && j.results) ?? [],
+      degraded: d && d.label ? { step: Number(d.step) || 0, label: String(d.label) } : null,
+      error: j && typeof j.error === 'string' && j.error ? j.error : undefined,
+      ready: Boolean(j && j.ready),
+    }
+  } catch {
+    return { results: [], degraded: null }
+  }
+}
+
+export async function hubWave(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[], salt?: number): Promise<HubMedia[]> {
+  return (await hubWaveDetail(limit, seed, scope, novelty, exclude, salt)).results
 }
 
 /**
