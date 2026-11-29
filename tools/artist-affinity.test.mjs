@@ -57,7 +57,8 @@ test('affinityMap: веса всегда в 0..1 и потолок буста н
   ]);
   const m = affinityMap(g, ['A', 'B', 'C']);
   for (const v of m.values()) assert.ok(v > 0 && v <= 1);
-  assert.ok(AFFINITY_BOOST > 0 && AFFINITY_BOOST < 0.05);
+  // 0.05 — документированный потолок (дока №8): выше граф перебивает вкус.
+  assert.ok(AFFINITY_BOOST > 0 && AFFINITY_BOOST <= 0.05);
 });
 
 test('affinityMap: артиста нет в графе — пустая карта, а не падение', () => {
