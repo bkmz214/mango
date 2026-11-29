@@ -41,6 +41,8 @@ type Item = {
   ai?: boolean
   // Место в живом чарте: 0 или нет — не тренд. Показываем «в топе».
   trend?: number
+  // Год выпуска: есть только у каталога. В станциях эр это главный признак.
+  year?: number
 }
 type Dl = { id: string; title: string; artist: string; pct: number; status: string }
 type MixTrack = { artist: string; title: string; songId?: string; cover?: string; score: number; reason: string; why?: Why }
@@ -156,7 +158,7 @@ function hubToItem(h: HubMedia): Item {
   // SoundCloud-результат узнаём по id sc:… и храним его url: без него трек
   // из поиска нельзя ни играть, ни скачать.
   const scUrl = String(h.id || '').startsWith('sc:') ? String(h.url || '') : undefined
-  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl, trend: h.trend, why: h.why }
+  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl, trend: h.trend, year: h.year, why: h.why }
 }
 function songToItem(s: Song): Item {
   // Каталожный трек: нет songId, зато есть прямой cover/preview.
@@ -1880,6 +1882,9 @@ export default function App2() {
   const acts = useMemo(() => stations.filter((s) => s.kind === 'activity').slice(0, 14), [stations])
   // Языковые станции: отдельная полка, потому что это не жанр и не настроение.
   const langs = useMemo(() => stations.filter((s) => s.kind === 'lang').slice(0, 6), [stations])
+  // Эпохи: полка по десятилетиям выпуска. Хаб отдаёт только те десятилетия,
+  // где год известен у достаточного числа треков — пустой «90-х» не бывает.
+  const eras = useMemo(() => stations.filter((s) => s.kind === 'era').slice(0, 8), [stations])
   async function playStation(st: { id: string; name: string }) {
     setTab('wave'); setNote('станция «' + st.name + '»…')
     const r = await hubStation(st.id, 24)
@@ -2415,6 +2420,12 @@ export default function App2() {
                 </Rail>
               )}
 
+              {eras.length > 0 && (
+                <Rail title="Эпохи" count={eras.length} unit="stations" open={!closed.eras} onToggle={() => toggleRail('eras')}>
+                  {eras.map((s) => <StationCard key={s.id} name={s.name} color={s.color} onClick={() => playStation(s)} />)}
+                </Rail>
+              )}
+
               <div className="rail-head"><div className="rail-title">Дальше в волне</div><div className="rail-more">{Math.max(0, queue.length - idx - 1)} треков</div></div>
               {queue.slice(idx + 1, idx + 9).map((it, i) => (
                 <div key={it.key} className="track" onClick={() => playItem(queue, idx + 1 + i)}>
@@ -2424,7 +2435,7 @@ export default function App2() {
                     <div className="track-title">{it.title}</div>
                     <div className="track-sub">
                       {it.trend ? <span className="trend-tag" data-tip="Трек сейчас в топе чартов — волна подхватила его, потому что он подходит по вкусу">в топе</span> : null}
-                      {it.artist}{it.reason ? ' · ' + it.reason : ''}
+                      {it.artist}{it.year ? ' · ' + it.year : ''}{it.reason ? ' · ' + it.reason : ''}
                     </div>
                   </div>
                   {it.why && (
