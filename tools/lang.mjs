@@ -173,12 +173,40 @@ export function langMultiplier(want, have, { pow = LANG_POW, max = LANG_MAX_BOOS
  * @param {Map<string, number>} profile         язык -> вес из истории
  * @param {Map<string, number>} catalogShares   язык -> доля треков в каталоге
  */
-export function langMultipliers(profile, catalogShares) {
+export function langMultipliers(profile, catalogShares, { disliked = null } = {}) {
   const shares = langShares(profile)
   const have = catalogShares instanceof Map ? catalogShares : new Map(Object.entries(catalogShares || {}))
   const out = new Map()
   for (const [lang, share] of shares) out.set(lang, langMultiplier(share, have.get(lang) || 0))
+  // Дизлайк языка — явное действие человека, поэтому он опускает язык ниже
+  // единицы, а не просто снимает буст. Остаётся добавкой к оценке: жёстким
+  // фильтром язык не делаем даже здесь (правило из доки №8).
+  for (const lang of disliked || []) {
+    const l = String(lang || '').trim().toLowerCase()
+    if (l) out.set(l, LANG_DISLIKE_MULT)
+  }
   return out
+}
+
+/**
+ * Множитель для языка, который человек явно не хочет слышать.
+ *
+ * Не ноль: обнуление превратило бы язык в жёсткий фильтр, а в каталоге
+ * английского 92% — «не хочу английский» истребило бы всю выдачу. 0.4 даёт
+ * штраф в половину потолка буста, то есть отодвигает язык, но не запрещает.
+ */
+export const LANG_DISLIKE_MULT = 0.4
+
+/**
+ * Штраф за язык. Симметричен langBonus: множитель ниже единицы опускает трек,
+ * и ровно настолько же, насколько буст его поднимает.
+ */
+export function langPenalty(mult, { bonusMax = LANG_BONUS_MAX } = {}) {
+  const m = Number(mult)
+  if (!(m < 1) || !(m > 0)) return 0
+  const span = Math.max(1e-6, 1 - LANG_DISLIKE_MULT)
+  const ratio = Math.min(1, (1 - m) / span)
+  return -Math.min(bonusMax, ratio * bonusMax)
 }
 
 /**

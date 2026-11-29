@@ -16,6 +16,7 @@ import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE } from './wave-catalog.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf } from './wave-exclude.mjs'
+import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto } from './wave-local.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
@@ -25,7 +26,7 @@ import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTa
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
 import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
-import { langProfile, langMultipliers, catalogLangShares, topLangs } from './lang.mjs'
+import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang } from './lang.mjs'
 import { affinityMap, affinitySeeds, graphReserve } from './artist-affinity.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
@@ -1475,10 +1476,26 @@ function eventsWithDislikes(events) {
 
 function readDislikes() { try { return JSON.parse(fs.readFileSync(DISLIKES_FILE, 'utf8')) } catch { return [] } }
 function writeDislikes(list) { try { fs.writeFileSync(DISLIKES_FILE, JSON.stringify(list.slice(0, 500))) } catch { /* ignore */ } }
-function dislikeKey(x) { return (String(x.artist || '') + '|' + String(x.title || '')).toLowerCase() }
+/**
+ * Канонический ключ дизлайка для дедупликации и удаления.
+ *
+ * Три уровня в одном списке: трек (без scope, старый формат), артист и язык.
+ * Префикс обязателен: без него дизлайк артиста «HYUK» и трек «HYUK — …» с тем же
+ * именем считались бы одним и тем же.
+ */
+function dislikeIdentity(x) {
+  const scope = String((x && x.scope) || '').trim().toLowerCase()
+  if (scope === 'artist') return 'artist|' + normStr(x.artist)
+  if (scope === 'lang') return 'lang|' + String(x.lang || '').trim().toLowerCase()
+  return 'track|' + dislikeKeyOf(x && x.artist, x && x.title)
+}
+/**
+ * Отсев по дизлайкам: трек, артист и язык — в одном месте (tools/dislikes.mjs).
+ * Язык определяется тем же trackLang, что и в волне, иначе фильтр и профиль
+ * расходились бы в том, какой язык у трека.
+ */
 function filterDisliked(list) {
-  const bad = new Set(readDislikes().map(dislikeKey))
-  return list.filter((t) => !bad.has(dislikeKey(t)))
+  return filterByDislikes(list, readDislikes(), trackLang)
 }
 
 /**
@@ -1504,9 +1521,17 @@ if (url.pathname === '/dislikes' && req.method === 'POST') {
   req.on('end', () => {
     try {
       const b = JSON.parse(raw || '{}')
-      if (!b.title) return json(res, 400, { error: 'no title' })
-      const list = readDislikes().filter((x) => dislikeKey(x) !== dislikeKey(b))
-      list.unshift({ artist: b.artist || '', title: b.title || '', at: Date.now() })
+      const scope = String(b.scope || '').trim().toLowerCase()
+      if (scope === 'artist' && !String(b.artist || '').trim()) return json(res, 400, { error: 'no artist' })
+      if (scope === 'lang' && !String(b.lang || '').trim()) return json(res, 400, { error: 'no lang' })
+      if (scope !== 'artist' && scope !== 'lang' && !b.title) return json(res, 400, { error: 'no title' })
+      const list = readDislikes().filter((x) => dislikeIdentity(x) !== dislikeIdentity(b))
+      const entry = scope === 'artist'
+        ? { artist: String(b.artist || '').trim(), scope: 'artist', at: Date.now() }
+        : scope === 'lang'
+          ? { lang: String(b.lang || '').trim().toLowerCase(), scope: 'lang', at: Date.now() }
+          : { artist: b.artist || '', title: b.title || '', at: Date.now() }
+      list.unshift(entry)
       writeDislikes(list)
       return json(res, 200, { ok: true, total: list.length })
     } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
@@ -1520,9 +1545,10 @@ if (url.pathname === '/dislikes' && req.method === 'DELETE') {
   req.on('end', () => {
     try {
       const b = JSON.parse(raw || '{}')
-      if (!b.title) return json(res, 400, { error: 'no title' })
-      const key = dislikeKey(b)
-      const list = readDislikes().filter((x) => dislikeKey(x) !== key)
+      const scope = String(b.scope || '').trim().toLowerCase()
+      if (scope !== 'artist' && scope !== 'lang' && !b.title) return json(res, 400, { error: 'no title' })
+      const key = dislikeIdentity(b)
+      const list = readDislikes().filter((x) => dislikeIdentity(x) !== key)
       writeDislikes(list)
       return json(res, 200, { ok: true, count: list.length })
     } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
@@ -1967,6 +1993,51 @@ function activityStations() {
   }
 }
 
+// Языковые станции: отдельная полка, а не жёсткий фильтр волны.
+//
+// Бриф (дока №8): 33% россиян предпочитают русский, 49% — всё равно. Языковой
+// буст в волне упирается в потолок 0.02 и долю не создаёт, поэтому «хочу русское»
+// честнее выразить станцией, чем множителем. Считаем только языки, которых в
+// каталоге хватает на полную выдачу: на 20 треков нужно минимум 40.
+const LANG_STATIONS = [
+  { lang: 'ru', name: 'Русское' },
+  { lang: 'en', name: 'Английское' },
+]
+const LANG_STATION_MIN = 40
+
+function languageStations() {
+  const db = getCatalog()
+  if (!db) return []
+  try {
+    const rows = db.prepare("SELECT artist, title, cover_url FROM tracks").all()
+    const counts = new Map()
+    const covers = new Map()
+    for (const r of rows) {
+      const l = trackLang(r.artist, r.title)
+      if (!l) continue
+      counts.set(l, (counts.get(l) || 0) + 1)
+      if (r.cover_url && !covers.get(l)) covers.set(l, r.cover_url)
+    }
+    const out = []
+    for (const st of LANG_STATIONS) {
+      const n = counts.get(st.lang) || 0
+      if (n < LANG_STATION_MIN) continue
+      out.push({
+        id: 'lang:' + st.lang,
+        name: st.name,
+        kind: 'lang',
+        langs: [st.lang],
+        cover: covers.get(st.lang) || '',
+        image: covers.get(st.lang) || '',
+        count: n,
+      })
+    }
+    return out
+  } catch (e) {
+    console.error('language stations:', String((e && e.message) || e))
+    return []
+  }
+}
 // Настроения по КАТАЛОГУ, а не по 49 локальным файлам: раньше кнопка влияла на 1% выдачи.
 // Кластеры считаются по векторам MuQ, имя — по преобладающему жанру участников.
 const catalogMoodCache = (globalThis.__catalogMoodCache ||= { at: 0, list: null, centers: null })
@@ -2505,7 +2576,7 @@ async function localStations() {
   // Порядок важен: local:N индексирует clusters, поэтому настроения идут первыми.
   // Настроения: сначала каталог (влияет на всю волну), локальные кластеры — только фолбэк.
   const catMoods = catalogMoodStations()
-  const list = (catMoods.length ? catMoods : moodList).concat(catalogGenreStations(), activityStations())
+  const list = (catMoods.length ? catMoods : moodList).concat(catalogGenreStations(), activityStations(), languageStations())
   stationsCache.localList = moodList
   stationsCache.at = now
   stationsCache.list = list
@@ -2813,7 +2884,8 @@ function catalogWave(events, limit, seedParam, opts = {}) {
       // Сравниваем не с равномерностью, а с каталогом: человек хочет слышать язык
       // в своей доле, а каталог предлагает свою. Дефицит — и есть повод поднять.
       const shares = catalogLangShares(matrixFor(db).meta)
-      langMults = langMultipliers(lp, shares)
+      // Дизлайк языка опускает его ниже единицы — мягким штрафом, не фильтром.
+      langMults = langMultipliers(lp, shares, { disliked: [...langDislikeSet(readDislikes())] })
       langs = topLangs(lp, 3)
     } catch { langMults = null; langs = [] }
   }
@@ -2839,6 +2911,8 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     // heardIds с days=null фильтр снимает (скип трек не прячет, это уже решено там).
     excludeIds: heardIds(db, events, opts.onlyNew ? null : (opts.heardDays === undefined ? 14 : opts.heardDays)),
     genres: opts.genres || null,
+    // Язык — фильтр только у станции, в обычной волне его нет.
+    langs: opts.langs || null,
     novelty: opts.novelty || 0,
     // Соль: при новизне 0% выдача была детерминированной и «Обновить» возвращало
     // ровно те же треки. Разные соли — разные наборы, та же соль — воспроизводимо.
@@ -3768,6 +3842,18 @@ if (url.pathname === '/yt-url') {
         const cat = catalogWave(events, want, null, { seedVec: Float32Array.from(center) })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         const meta = catMoods.find((x) => x.id === id) || { id }
+        return json(res, 200, { results: items.slice(0, limit), station: meta })
+      }
+      const lMatch = /^lang:([a-z]{2})$/.exec(id)
+      if (lMatch) {
+        const st = await localStations()
+        const meta = st.list.find((x) => x.id === id)
+        if (!meta) return json(res, 404, { error: 'unknown station', id })
+        const { events } = readListen()
+        // Внутри языка ранжирует общий профиль: «русское» — это про язык,
+        // а не про отдельный вкус к русскому.
+        const cat = catalogWave(events, want, null, { langs: meta.langs })
+        const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         return json(res, 200, { results: items.slice(0, limit), station: meta })
       }
       const gMatch = /^genre:(.+)$/.exec(id)

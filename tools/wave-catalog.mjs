@@ -2,7 +2,7 @@ import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog
 import { matrixFor, cosineAt, cosinePair, centerVector } from './vector-cache.mjs'
 // Вес события — общий с rank.mjs: иначе played_ratio считается по-разному в двух местах.
 import { eventWeight, cancelSkips, annotateSkips, READY_EVIDENCE, buildWhy } from './rank.mjs'
-import { trackLang, langBonus, langLabel, LANG_BONUS_MAX } from './lang.mjs'
+import { trackLang, langBonus, langLabel, langPenalty, LANG_BONUS_MAX } from './lang.mjs'
 import { artistKeyOf, affinityMap, AFFINITY_BOOST } from './artist-affinity.mjs'
 
 const DAY = 86400000;
@@ -362,7 +362,7 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, affinity = null, affinityBoost = AFFINITY_BOOST }) {
+export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, affinity = null, affinityBoost = AFFINITY_BOOST }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -388,7 +388,9 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       const p = sorted[pi];
       if (out.length >= limit) break;
       const take = Math.min(quotas[pi], limit - out.length);
-      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, novelty, salt, trends, trendBoost, langMults, affinity, affinityBoost });
+      // langs обязателен: без него станция «Русское» отдавала весь каталог —
+      // многопрофильная ветка шла мимо фильтра и молча теряла его.
+      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, novelty, salt, trends, trendBoost, langMults, affinity, affinityBoost });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -424,12 +426,26 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       }
     : null
 
+  // Языковой фильтр для станций («Русское», «Английское»). Язык угадывается по
+  // письменности и словарю (lang.mjs), поэтому это фильтр станции, а не волны:
+  // в самой волне язык остаётся мягкой добавкой, иначе он выкосил бы 92% каталога.
+  const wantLangs = (Array.isArray(langs) ? langs : langs ? [langs] : [])
+    .map((l) => String(l).trim().toLowerCase())
+    .filter(Boolean)
+  const langOk = wantLangs.length
+    ? (row) => {
+        const l = String(trackLang(row && row.artist, row && row.title) || '').toLowerCase()
+        return Boolean(l) && wantLangs.includes(l)
+      }
+    : null
+  const ok = (row) => (!genreOk || genreOk(row)) && (!langOk || langOk(row))
+
   if (!profile) {
     // Без профиля порядка нет: отдаём детерминированную выборку, а не «популярность»,
     // которой в каталоге на самом деле нет.
     return m.meta
       .map((row, i) => ({ row, i }))
-      .filter(({ row }) => !genreOk || genreOk(row))
+      .filter(({ row }) => ok(row))
       .map(({ row, i }) => ({ row, h: (row.id * 2654435761) % 4294967296, i }))
       .sort((a, b) => a.h - b.h)
       .slice(0, limit)
@@ -450,7 +466,7 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
   const saltRand = Number(salt) ? seededRnd(Number(salt) * 7919 + 13) : null
   for (let i = 0; i < n; i += 1) {
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
-    if (genreOk && !genreOk(m.meta[i])) { base[i] = Infinity; continue }
+    if ((genreOk || langOk) && !ok(m.meta[i])) { base[i] = Infinity; continue }
     base[i] = cosineAt(m, i, profileVec)
     const signals = { cos: base[i], trend: 0, lang: '', langLabel: '', affinity: 0 }
     // Язык: только подъём, никогда не штраф. Считаем добавкой, а не множителем:
@@ -461,13 +477,15 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       // в кэше, поэтому на следующем запросе это уже чтение поля, а не разбор строк.
       const lang = meta._lang !== undefined ? meta._lang : (meta._lang = trackLang(meta.artist, meta.title))
       const mult = lang ? langMults.get(lang) : 1
-      if (mult > 1) {
-        const bonus = langBonus(mult)
+      if (mult !== 1) {
+        // Множитель ниже единицы — явный дизлайк языка: он опускает трек,
+        // а не только снимает буст. Оба направления добавкой к оценке.
+        const bonus = mult > 1 ? langBonus(mult) : langPenalty(mult)
         base[i] += bonus
         // В объяснение язык идёт только когда добавка заметная. На этой истории
         // английский получает 0.003 из потолка 0.02 — писать «язык твоего
         // профиля» почти на каждом треке значило бы выдавать шум за сигнал.
-        if (bonus >= LANG_BONUS_MAX / 2) { signals.lang = lang || ''; signals.langLabel = langLabel(lang) }
+        if (Math.abs(bonus) >= LANG_BONUS_MAX / 2) { signals.lang = lang || ''; signals.langLabel = langLabel(lang) }
       }
     }
     // «Популярно сейчас»: добавка к оценке, а не отдельный источник выдачи.

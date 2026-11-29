@@ -14,6 +14,8 @@ import {
   LANG_MAX_BOOST,
   LANG_BONUS_MAX,
   LANG_DEAD_ZONE,
+  LANG_DISLIKE_MULT,
+  langPenalty,
 } from './lang.mjs';
 
 test('scriptLang: кириллица — русский', () => {
@@ -194,4 +196,38 @@ test('langLabel: известный и неизвестный код', () => {
   assert.equal(langLabel('ru'), 'русский');
   assert.equal(langLabel('xx'), 'XX');
   assert.equal(langLabel(null), '');
+});
+
+test('langMultipliers: дизлайк языка опускает множитель ниже единицы', () => {
+  // Буст поднимает язык, дизлайк — опускает. Симметрия важна: иначе
+  // «не хочу английский» означало бы всего лишь «без буста».
+  const profile = new Map([['en', 0.5], ['ru', 0.5]]);
+  const shares = new Map([['en', 0.9], ['ru', 0.06]]);
+  const plain = langMultipliers(profile, shares);
+  assert.ok(plain.get('en') >= 1, 'без дизлайка английский не штрафуется');
+  const banned = langMultipliers(profile, shares, { disliked: ['en'] });
+  assert.equal(banned.get('en'), LANG_DISLIKE_MULT);
+  assert.ok(banned.get('ru') >= 1, 'остальные языки не тронуты');
+});
+
+test('langMultipliers: пустой список дизлайков ничего не меняет', () => {
+  const profile = new Map([['en', 0.5]]);
+  const shares = new Map([['en', 0.9]]);
+  assert.deepEqual(
+    [...langMultipliers(profile, shares, { disliked: [] })],
+    [...langMultipliers(profile, shares)],
+  );
+});
+
+test('langPenalty: штраф не больше потолка буста и не глушит язык в ноль', () => {
+  // Ноль превратил бы язык в жёсткий фильтр, а в каталоге английского 92%.
+  assert.equal(langPenalty(1), 0);
+  assert.equal(langPenalty(1.2), 0, 'выше единицы — это буст, не штраф');
+  assert.equal(langPenalty(0), 0, 'ноль не должен давать бесконечный штраф');
+  assert.ok(langPenalty(LANG_DISLIKE_MULT) <= 0);
+  assert.ok(Math.abs(langPenalty(LANG_DISLIKE_MULT)) <= LANG_BONUS_MAX);
+});
+
+test('langPenalty и langBonus одного масштаба: дизлайк не сильнее буста', () => {
+  assert.equal(Math.abs(langPenalty(LANG_DISLIKE_MULT)), langBonus(LANG_MAX_BOOST));
 });
