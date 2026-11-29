@@ -55,6 +55,9 @@ export function openCatalog(path) {
   // «сейчас», и старый вес не должен тянуть выдачу к тому, что все забыли.
   try { db.exec('ALTER TABLE tracks ADD COLUMN trend_rank INTEGER DEFAULT 0') } catch { /* колонка уже есть */ }
   try { db.exec('ALTER TABLE tracks ADD COLUMN trend_at INTEGER DEFAULT 0') } catch { /* колонка уже есть */ }
+  // Год выпуска. Ноль — «неизвестен», а не «1970»: станции эр фильтруют по диапазону,
+  // и беззнаковый ноль не должен попадать в «до 1970-х».
+  try { db.exec('ALTER TABLE tracks ADD COLUMN release_year INTEGER DEFAULT 0') } catch { /* колонка уже есть */ }
   return db;
 }
 
@@ -62,19 +65,27 @@ export function openCatalog(path) {
  * Добавляет трек, если такого ключа ещё нет.
  * @returns {{ id: number, inserted: boolean }}
  */
-export function upsertTrack(db, { deezer_id = null, artist, title, album = null, preview_url = null, cover_url = null, genre = null, tag = null, popularity = 0 }) {
+export function upsertTrack(db, { deezer_id = null, artist, title, album = null, preview_url = null, cover_url = null, genre = null, tag = null, popularity = 0, release_year = null }) {
   const key = normalizeKey(artist, title);
   const found = db.prepare('SELECT id FROM tracks WHERE key = ?').get(key);
   if (found) {
-    db.prepare('UPDATE tracks SET preview_url = COALESCE(?, preview_url), cover_url = COALESCE(?, cover_url), genre = COALESCE(?, genre), tag = COALESCE(?, tag), popularity = MAX(popularity, ?) WHERE id = ?')
-      .run(preview_url, cover_url, genre, tag, popularity, found.id)
+    db.prepare('UPDATE tracks SET preview_url = COALESCE(?, preview_url), cover_url = COALESCE(?, cover_url), genre = COALESCE(?, genre), tag = COALESCE(?, tag), popularity = MAX(popularity, ?), release_year = COALESCE(?, release_year) WHERE id = ?')
+      .run(preview_url, cover_url, genre, tag, popularity, release_year, found.id)
     return { id: found.id, inserted: false };
   }
   const now = Math.floor(Date.now() / 1000);
   const info = db
-    .prepare('INSERT INTO tracks (deezer_id, artist, title, album, preview_url, cover_url, genre, tag, popularity, key, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(deezer_id, artist, title, album, preview_url, cover_url, genre, tag, popularity, key, now);
+    .prepare('INSERT INTO tracks (deezer_id, artist, title, album, preview_url, cover_url, genre, tag, popularity, key, added_at, release_year) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(deezer_id, artist, title, album, preview_url, cover_url, genre, tag, popularity, key, now, Number(release_year) || 0);
   return { id: Number(info.lastInsertRowid), inserted: true };
+}
+
+/** Год выпуска: 0 — неизвестен. Ставится бэкфиллом (tools/release-year.mjs). */
+export function setReleaseYear(db, trackId, year) {
+  const y = Math.floor(Number(year) || 0);
+  if (y < 1900 || y > 2100) return false;
+  db.prepare('UPDATE tracks SET release_year = ? WHERE id = ?').run(y, trackId);
+  return true;
 }
 
 export function setVector(db, trackId, vec, model = 'unknown') {
@@ -171,7 +182,7 @@ export function findByDeezerId(db, deezerId) {
 export function listWithVectors(db) {
   const rows = db
     .prepare(
-      `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.cover_url, t.genre, t.tag, t.deezer_id, t.popularity, v.dim, v.vec
+      `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.cover_url, t.genre, t.tag, t.deezer_id, t.popularity, t.release_year, v.dim, v.vec
        FROM tracks t JOIN vectors v ON v.track_id = t.id`,
     )
     .all();

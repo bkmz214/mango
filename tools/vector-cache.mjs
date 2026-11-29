@@ -27,7 +27,7 @@ export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
 
   const rows = db
     .prepare(
-      `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.cover_url, t.deezer_id, t.popularity, t.genre, t.tag, COALESCE(t.trend_rank, 0) AS trend_rank, v.dim, v.vec
+      `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.cover_url, t.deezer_id, t.popularity, t.genre, t.tag, COALESCE(t.trend_rank, 0) AS trend_rank, COALESCE(t.release_year, 0) AS release_year, v.dim, v.vec
        FROM tracks t JOIN vectors v ON v.track_id = t.id
        ORDER BY t.id`,
     )
@@ -91,6 +91,8 @@ export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
       tag: r.tag,
       // Место в живом чарте: 0 — не тренд. Нужно выдаче для пометки «в топе».
       trend_rank: Number(r.trend_rank) || 0,
+      // Год выпуска: 0 — неизвестен. По нему фильтруют станции эр.
+      release_year: Number(r.release_year) || 0,
     };
   }
 
