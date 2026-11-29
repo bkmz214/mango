@@ -2,6 +2,7 @@ import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog
 import { matrixFor, cosineAt, cosinePair, centerVector } from './vector-cache.mjs'
 // Вес события — общий с rank.mjs: иначе played_ratio считается по-разному в двух местах.
 import { eventWeight, cancelSkips, READY_EVIDENCE } from './rank.mjs'
+import { trackLang, langBonus } from './lang.mjs'
 
 const DAY = 86400000;
 
@@ -358,7 +359,7 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, novelty = 0, salt = 0 }) {
+export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -384,7 +385,7 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       const p = sorted[pi];
       if (out.length >= limit) break;
       const take = Math.min(quotas[pi], limit - out.length);
-      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, novelty, salt });
+      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, novelty, salt, trends, trendBoost, langMults });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -445,6 +446,23 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
     if (genreOk && !genreOk(m.meta[i])) { base[i] = Infinity; continue }
     base[i] = cosineAt(m, i, profileVec)
+    // Язык: только подъём, никогда не штраф. Считаем добавкой, а не множителем:
+    // косинус бывает отрицательным, и умножение там работало бы наоборот.
+    if (langMults && langMults.size) {
+      const meta = m.meta[i]
+      // Язык считаем один раз на трек и запоминаем на объекте матрицы: она живёт
+      // в кэше, поэтому на следующем запросе это уже чтение поля, а не разбор строк.
+      const lang = meta._lang !== undefined ? meta._lang : (meta._lang = trackLang(meta.artist, meta.title))
+      const mult = lang ? langMults.get(lang) : 1
+      if (mult > 1) base[i] += langBonus(mult)
+    }
+    // «Популярно сейчас»: добавка к оценке, а не отдельный источник выдачи.
+    // Трек из топа поднимается над соседями с почти таким же вкусом, но не
+    // обгоняет то, что человеку ближе по звуку — вкус остаётся первым.
+    if (trendBoost > 0 && trends && trends.size) {
+      const w = trends.get(m.ids[i])
+      if (w) base[i] += w * trendBoost
+    }
     if (jitter) base[i] += (jitter() - 0.5) * 0.02
     order.push(i)
   }
@@ -530,6 +548,9 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
         preview_url: row.preview_url,
         cover_url: row.cover_url,
         score: Math.round(bestScore * 1000) / 1000,
+        // Пометка «сейчас в топе»: фронт показывает её на карточке, и человек
+        // видит, что волна подхватила популярное, а не просто «похожее».
+        trend: Number(row.trend_rank) > 0 ? Number(row.trend_rank) : 0,
       },
     })
   }

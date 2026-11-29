@@ -9,7 +9,7 @@ import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSea
 import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes } from './rank.mjs'
-import { openCatalog, countWithVectors, findByKey, getVector, normalizeKey, listWithVectors, upsertTrack, setVector } from './catalog.mjs'
+import { openCatalog, countWithVectors, findByKey, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru.mjs'
 import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
@@ -23,6 +23,9 @@ import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
+import { mergeTrends, regionsLabel, DEFAULT_REGIONS } from './trending.mjs'
+import { langProfile, langMultipliers, catalogLangShares, topLangs } from './lang.mjs'
+import { artistMatches } from './grow-sources.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
 const PORT = 4540
@@ -2132,6 +2135,168 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
   return GROW
 }
 
+// --- Тренды: «популярно прямо сейчас» ---------------------------------------
+// Отдельный сигнал от вкуса. Чарты RU/KZ (русское) и US/GB (мировое) сливаются
+// в один список: трек из двух чартов весит больше, чем топ-1 в одном.
+// В волне это не источник выдачи, а добавка к оценке (см. liveTrends/trendBonus).
+const TREND = (globalThis.__trend ||= { running: false, at: 0, ts: 0, tracks: 0, added: 0, embedded: 0, failed: 0, regions: [], last: '', auto: 0 })
+
+/**
+ * Превью для трека из чарта. В фиде Apple его нет, а без превью трек нельзя
+ * ни сыграть, ни посчитать — значит для нового трека ищем его в iTunes.
+ * Сверяем артиста и название: поиск по «artist title» цепляет каверы и ремиксы.
+ */
+const trendTitleKey = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9а-яё]+/gi, ' ').trim()
+
+/** Тот же трек по названию: точное совпадение или вложенность (ремикс/версия). */
+function trendTitleOk(want, got) {
+  if (!want || !got) return false
+  return got === want || got.includes(want) || want.includes(got)
+}
+
+/**
+ * Превью для трека из чарта. В фиде Apple его нет, а без превью трек нельзя
+ * ни сыграть, ни посчитать — значит ищем в двух источниках.
+ *
+ * Русский чарт в iTunes часто лежит транслитом («Дора» → «Dora»), поэтому
+ * сверка артиста идёт через sameName: она понимает оба алфавита. Deezer идёт
+ * вторым: он лучше знает русскоязычные и казахстанские релизы.
+ */
+/** Deezer-трек в общей форме. Превью там чаще, чем в iTunes, и лимит мягче. */
+const asDeezerTrack = (t, artist) => ({
+  id: String(t.id),
+  title: t.title,
+  artist: (t.artist && t.artist.name) || artist,
+  album: (t.album && t.album.title) || '',
+  cover: (t.album && t.album.cover_big) || '',
+  preview: t.preview,
+  genre: '',
+})
+
+/**
+ * Превью для трека из чарта. В фиде Apple его нет, а без превью трек нельзя
+ * ни сыграть, ни посчитать — значит ищем по двум источникам.
+ *
+ * Порядок важен и выведен замерами: Deezer первым (лимит мягче, русскоязычные
+ * релизы есть, превью почти всегда), iTunes вторым и с паузой — он режет серию
+ * запросов, и без паузы половина треков прогона оставалась без превью.
+ *
+ * Русский чарт в iTunes лежит транслитом («Дора» → «Dora»), поэтому сверка
+ * артиста идёт через artistMatches, который понимает оба алфавита.
+ */
+async function trendPreview(artist, title) {
+  const want = trendTitleKey(title)
+  // Deezer: сначала точная пара, потом одно название — в чарте артист может
+  // быть записан иначе («Icegergert & A-THIS 52»), а трек всё равно есть.
+  for (const q of [artist + ' ' + title, title]) {
+    try {
+      const sj = await deezerJson('https://api.deezer.com/search?q=' + encodeURIComponent(q) + '&limit=10')
+      for (const t of sj.data || []) {
+        if (!t || !t.preview || !t.title) continue
+        if (!artistMatches(artist, (t.artist && t.artist.name) || '')) continue
+        if (!trendTitleOk(want, trendTitleKey(t.title))) continue
+        return asDeezerTrack(t, artist)
+      }
+    } catch { /* Deezer не ответил — идём в iTunes */ }
+  }
+  // iTunes: пауза перед серией запросов, иначе он начинает отвечать ошибкой.
+  await new Promise((r) => setTimeout(r, 250))
+  for (const q of [artist + ' ' + title, title]) {
+    let list = []
+    try { list = await itunesSearch(q, 10) } catch { list = [] }
+    for (const t of list || []) {
+      if (!t || !t.preview) continue
+      if (!artistMatches(artist, t.artist)) continue
+      if (trendTitleOk(want, trendTitleKey(t.title))) return t
+    }
+  }
+  return null
+}
+
+async function refreshTrending(db, { regions = DEFAULT_REGIONS, perChart = 50, max = 150 } = {}) {
+  if (TREND.running) return TREND
+  TREND.running = true
+  TREND.at = Date.now()
+  TREND.added = 0
+  TREND.embedded = 0
+  TREND.failed = 0
+  TREND.tracks = 0
+  try {
+    const charts = {}
+    for (const code of regions) {
+      const { items, error } = await fetchChart(code, { limit: perChart })
+      if (items.length) charts[code] = items
+      else TREND.last = code + ': ' + (error || 'пусто')
+    }
+    TREND.regions = Object.keys(charts)
+    const merged = mergeTrends(charts, { perChart, max })
+    TREND.tracks = merged.length
+    if (!merged.length) return TREND
+    const now = Math.floor(Date.now() / 1000)
+    const embedOne = async (id, preview) => {
+      if (!preview) return false
+      try {
+        const got = await embedTrackUrl('http://127.0.0.1:4540/audio?noMark=1&u=' + encodeURIComponent(preview))
+        if (!got || !got.length) return false
+        setVector(db, id, got, 'OpenMuQ/MuQ-MuLan-large')
+        TREND.embedded += 1
+        return true
+      } catch { return false }
+    }
+    // true — трек в каталоге и с вектором; false — не вышло, попробуем ещё раз.
+    const handleOne = async (t, rank) => {
+      try {
+        let row = findByKey(db, t.artist, t.title)
+        if (!row) {
+          // Нового трека в каталоге нет: нужны превью и жанр, иначе он мёртвый.
+          const hit = await trendPreview(t.artist, t.title)
+          if (!hit || !hit.preview) return false
+          const { id, inserted } = upsertTrack(db, {
+            deezer_id: String(hit.id),
+            artist: t.artist,
+            title: t.title,
+            album: t.album || hit.album || null,
+            preview_url: hit.preview,
+            cover_url: t.cover || hit.cover || null,
+            genre: t.genre || hit.genre || null,
+            popularity: 100 - Math.min(99, rank),
+          })
+          if (inserted) TREND.added += 1
+          row = { id }
+        }
+        setTrend(db, row.id, rank, now)
+        // Вектор: без него трек невидим волне. Раньше здесь стоял только upsert,
+        // и «популярные» треки попадали в базу призраками.
+        let vec = null
+        try { vec = getVector(db, row.id) } catch { vec = null }
+        if (vec && vec.length) return true
+        const preview = (findByKey(db, t.artist, t.title) || {}).preview_url || null
+        return await embedOne(row.id, preview)
+      } catch (e) {
+        TREND.last = String((e && e.message) || e).slice(0, 120)
+        return false
+      }
+    }
+    // Первый проход. Неудачи — не приговор: сеть до Deezer флапает.
+    const missed = []
+    for (let i = 0; i < merged.length; i += 1) {
+      if (!(await handleOne(merged[i], i + 1))) missed.push(i)
+    }
+    // Второй проход по тем, кто не ответил с первого раза. Пауза нужна, чтобы
+    // не долбить тот же edge-узел, который только что отвалился по таймауту.
+    if (missed.length) {
+      await new Promise((r) => setTimeout(r, 3000))
+      for (const i of missed) {
+        if (!(await handleOne(merged[i], i + 1))) TREND.failed += 1
+      }
+    }
+    TREND.ts = Date.now()
+  } finally {
+    TREND.running = false
+  }
+  return TREND
+}
+
 // кластеры + имена + обложки; кэш 10 минут
 async function localStations() {
   const now = Date.now()
@@ -2352,6 +2517,8 @@ function catalogItem(row) {
   }
   if (row.cover_url) item.cover = row.cover_url
   if (row.preview_url) item.preview = row.preview_url
+  // Место в живом чарте: 0 — не тренд. Фронт показывает «в топе».
+  if (Number(row.trend) > 0) item.trend = Number(row.trend)
   return item
 }
 
@@ -2420,9 +2587,33 @@ function catalogWave(events, limit, seedParam, opts = {}) {
       if (built && built.profiles && built.profiles.length > 1) multi = built.profiles
     } catch { /* не смогли — работаем одним профилем */ }
   }
+  // Тренды: мягкая добавка к оценке. Вкус остаётся первым, «популярно сейчас»
+  // лишь поднимает трек над соседями с почти таким же совпадением.
+  // На шаге «без профиля» буста нет: там нет вкуса, с которым его складывать.
+  let trends = null
+  if (!noProfile && !opts.noTrends) {
+    try { trends = liveTrends(db) } catch { trends = null }
+  }
+  // Язык: тот же принцип, что у трендов — мягкая добавка к оценке, а не фильтр.
+  // Считается из той же истории, что и профиль, поэтому «слушаю русское» даёт
+  // русским трекам до +0.02, а всё остальное остаётся как было.
+  let langMults = null
+  let langs = []
+  if (!noProfile && !opts.noLang) {
+    try {
+      const lp = langProfile(eventsWithDislikes(events), eventWeight)
+      // Сравниваем не с равномерностью, а с каталогом: человек хочет слышать язык
+      // в своей доле, а каталог предлагает свою. Дефицит — и есть повод поднять.
+      const shares = catalogLangShares(matrixFor(db).meta)
+      langMults = langMultipliers(lp, shares)
+      langs = topLangs(lp, 3)
+    } catch { langMults = null; langs = [] }
+  }
   // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
   const rows = rankCatalog(db, {
     profile, profiles: multi, limit,
+    trends, trendBoost: trends && trends.size ? 0.05 : 0,
+    langMults,
     // heardDays: 14 по умолчанию, 7 и null — ступени ослабления фильтра услышанного.
     // heardIds с days=null фильтр снимает (скип трек не прячет, это уже решено там).
     excludeIds: heardIds(db, events, opts.onlyNew ? null : (opts.heardDays === undefined ? 14 : opts.heardDays)),
@@ -2442,6 +2633,8 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     threshold: READY_EVIDENCE,
     source: 'catalog',
     seed: seedId || null,
+    // Главные языки профиля: [{lang, label, share}]. Пусто — сигнала ещё нет.
+    langs,
   }
 }
 
@@ -2806,6 +2999,8 @@ if (url.pathname === '/wave') {
       evidence: (ladder.meta && ladder.meta.evidence) || 0,
       threshold: READY_EVIDENCE,
       source: (ladder.meta && ladder.meta.source) || 'local',
+      // На каких языках слушает человек: [{lang, label, share}]. Пусто — сигнала нет.
+      langs: (ladder.meta && ladder.meta.langs) || [],
     })
   } catch (e) {
     return json(res, 500, { error: e.message })
@@ -3222,6 +3417,30 @@ if (url.pathname === '/yt-url') {
     return json(res, 200, { ...GROW })
   }
 
+  // Тренды: «популярно прямо сейчас». GET — состояние, POST — перекачать чарты.
+  // Регионы по умолчанию: RU и KZ (русское), US и GB (мировое).
+  if (url.pathname === '/trending' && req.method === 'POST') {
+    const db = getCatalog()
+    if (!db) return json(res, 503, { error: 'каталог недоступен' })
+    if (TREND.running) return json(res, 200, { ok: true, already: true, ...TREND })
+    const raw = String(url.searchParams.get('regions') || '').trim()
+    const regions = raw ? raw.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean) : DEFAULT_REGIONS
+    refreshTrending(db, { regions }).catch((e) => { TREND.last = String((e && e.message) || e).slice(0, 160) })
+    return json(res, 202, { ok: true, started: true, regions })
+  }
+
+  if (url.pathname === '/trending') {
+    const db = getCatalog()
+    let live = []
+    if (db) {
+      try {
+        live = db.prepare('SELECT id, artist, title, genre, trend_rank, trend_at FROM tracks WHERE trend_rank > 0 ORDER BY trend_rank LIMIT 60').all()
+          .map((r) => ({ id: 'cat:' + r.id, artist: r.artist, title: r.title, genre: r.genre, rank: r.trend_rank, at: r.trend_at }))
+      } catch { live = [] }
+    }
+    return json(res, 200, { ...TREND, live, regions: TREND.regions.length ? TREND.regions : DEFAULT_REGIONS, label: regionsLabel(TREND.regions.length ? TREND.regions : DEFAULT_REGIONS) })
+  }
+
   if (url.pathname === '/charts/countries') {
     return json(res, 200, { results: COUNTRIES })
   }
@@ -3479,6 +3698,9 @@ setInterval(pruneAudioCache, 60 * 60 * 1000).unref()
 // Автопополнение каталога: раз в сутки, когда ничего не играет и каталог не занят.
 // Иначе новинки любимых артистов не появляются никогда: /grow дёргался только руками.
 const GROW_EVERY_MS = 24 * 60 * 60 * 1000
+// Тренды обновляем чаще, чем каталог: чарт живёт днями, а не месяцами.
+// Раз в 6 часов — компромисс между свежестью и четырьмя запросами к Apple.
+const TREND_EVERY_MS = 6 * 60 * 60 * 1000
 setTimeout(function autoGrowTick() {
   try {
     const db = getCatalog()
@@ -3491,3 +3713,18 @@ setTimeout(function autoGrowTick() {
   } catch { /* автопополнение не должно ронять хаб */ }
   setTimeout(autoGrowTick, 30 * 60 * 1000).unref()
 }, 3 * 60 * 1000).unref()
+
+// Чарты обновляются своим сроком, а не вместе с каталогом: «популярно сейчас»
+// устаревает за дни, а пополнение каталога — за недели.
+setTimeout(function autoTrendTick() {
+  try {
+    const db = getCatalog()
+    const idle = Date.now() - (globalThis.__playbackAt || 0) > 5 * 60 * 1000
+    const due = !TREND.ts || Date.now() - TREND.ts > TREND_EVERY_MS
+    if (db && idle && due && !TREND.running) {
+      TREND.auto += 1
+      refreshTrending(db).catch((e) => { TREND.last = String((e && e.message) || e).slice(0, 160) })
+    }
+  } catch { /* чарты не должны ронять хаб */ }
+  setTimeout(autoTrendTick, 30 * 60 * 1000).unref()
+}, 5 * 60 * 1000).unref()

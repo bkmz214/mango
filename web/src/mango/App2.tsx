@@ -33,6 +33,8 @@ type Item = {
   why?: Why
   // Трек помечен как сгенерированный ИИ (по тегам файла).
   ai?: boolean
+  // Место в живом чарте: 0 или нет — не тренд. Показываем «в топе».
+  trend?: number
 }
 type Dl = { id: string; title: string; artist: string; pct: number; status: string }
 type MixTrack = { artist: string; title: string; songId?: string; cover?: string; score: number; reason: string; why?: Why }
@@ -148,7 +150,7 @@ function hubToItem(h: HubMedia): Item {
   // SoundCloud-результат узнаём по id sc:… и храним его url: без него трек
   // из поиска нельзя ни играть, ни скачать.
   const scUrl = String(h.id || '').startsWith('sc:') ? String(h.url || '') : undefined
-  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl }
+  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: hubImg(h.cover), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl, trend: h.trend }
 }
 function songToItem(s: Song): Item {
   // Каталожный трек: нет songId, зато есть прямой cover/preview.
@@ -2355,7 +2357,10 @@ export default function App2() {
                   <button className="cover cover-btn" aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }} />
                   <div className="track-main">
                     <div className="track-title">{it.title}</div>
-                    <div className="track-sub">{it.artist}{it.reason ? ' · ' + it.reason : ''}</div>
+                    <div className="track-sub">
+                      {it.trend ? <span className="trend-tag" data-tip="Трек сейчас в топе чартов — волна подхватила его, потому что он подходит по вкусу">в топе</span> : null}
+                      {it.artist}{it.reason ? ' · ' + it.reason : ''}
+                    </div>
                   </div>
                   <SourceBadge item={it} />
                   <div className="track-dur">{fmt(it.duration)}</div>

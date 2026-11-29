@@ -365,6 +365,8 @@ export type HubMedia = {
   duration?: number
   songId?: string
   explicit?: number
+  /** Место в живом чарте: >0 — трек сейчас в топе. Фронт рисует пометку «в топе». */
+  trend?: number
 }
 
 export async function hubCall(path: string, body?: string, method?: string): Promise<string> {

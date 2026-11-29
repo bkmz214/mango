@@ -51,6 +51,10 @@ export function openCatalog(path) {
   try { db.exec('ALTER TABLE tracks ADD COLUMN cover_url TEXT') } catch { /* колонка уже есть */ }
   try { db.exec('ALTER TABLE tracks ADD COLUMN genre TEXT') } catch { /* колонка уже есть */ }
   try { db.exec('ALTER TABLE tracks ADD COLUMN tag TEXT') } catch { /* колонка уже есть */ }
+  // Тренд: место в чарте и когда этот чарт снят. Через неделю тренд перестаёт быть
+  // «сейчас», и старый вес не должен тянуть выдачу к тому, что все забыли.
+  try { db.exec('ALTER TABLE tracks ADD COLUMN trend_rank INTEGER DEFAULT 0') } catch { /* колонка уже есть */ }
+  try { db.exec('ALTER TABLE tracks ADD COLUMN trend_at INTEGER DEFAULT 0') } catch { /* колонка уже есть */ }
   return db;
 }
 
@@ -96,6 +100,36 @@ export function countWithVectors(db) {
 
 export function countTracks(db) {
   return Number(db.prepare('SELECT COUNT(*) AS n FROM tracks').get().n);
+}
+
+/**
+ * Отметить трек как тренд: место в чарте и время снятия.
+ * rank = 0 — снять отметку (трек выпал из всех чартов).
+ */
+export function setTrend(db, trackId, rank, at = Math.floor(Date.now() / 1000)) {
+  db.prepare('UPDATE tracks SET trend_rank = ?, trend_at = ? WHERE id = ?')
+    .run(Math.max(0, Number(rank) || 0), Math.floor(Number(at) || 0), trackId);
+}
+
+/**
+ * Живые тренды каталога: id -> вес 0..1 (чем выше в чарте, тем ближе к 1).
+ * Отдаём именно вес, а не ранг: ранжировщик не должен знать, из какого чарта цифра.
+ */
+export function liveTrends(db, { now = Date.now(), days = 7 } = {}) {
+  const out = new Map();
+  const cutoff = Math.floor(now / 1000) - days * 86400;
+  let rows = [];
+  try {
+    rows = db.prepare('SELECT id, trend_rank FROM tracks WHERE trend_rank > 0 AND trend_at >= ?').all(cutoff);
+  } catch {
+    return out;
+  }
+  // Нормируем по лучшему месту в выборке: топ-1 = 1, хвост чарта — около нуля.
+  const best = rows.reduce((m, r) => (m === 0 || r.trend_rank < m ? r.trend_rank : m), 0) || 1;
+  const worst = rows.reduce((m, r) => Math.max(m, r.trend_rank), best) || best;
+  const span = Math.max(1, worst - best);
+  for (const r of rows) out.set(Number(r.id), Math.round((1 - (r.trend_rank - best) / span) * 1000) / 1000);
+  return out;
 }
 
 /** Треки, у которых нет вектора и есть превью. */
