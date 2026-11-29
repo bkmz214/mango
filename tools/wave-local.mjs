@@ -77,22 +77,32 @@ export function localSlotPositions(length, count) {
  * - дизлайкнутое не берём никогда (`bad`);
  * - не больше `perArtist` треков одного артиста.
  *
+ * `taken`/`heard`/`bad` живут в пространстве имён `artist|title`, а `key`
+ * кандидата — id файла. Поэтому вызывающий передаёт `keyOf`, если сверять
+ * нужно не по id. Без него берётся `row.key`.
+ *
  * @param {Array<{key:string, artist:string, sim:number}>} rows  уже отсортированы по близости
  * @param {object} opts
  * @returns {Array} выбранные строки, не больше count
  */
-export function pickLocalCandidates(rows, { count = 0, perArtist = 2, taken = null, heard = null, bad = null, artistOf = null } = {}) {
+export function pickLocalCandidates(rows, { count = 0, perArtist = 2, taken = null, heard = null, bad = null, artistOf = null, keyOf = null } = {}) {
   const want = Math.max(0, Math.floor(Number(count) || 0))
   if (!want) return []
   const out = []
   const usedArtist = new Map()
   const take = typeof artistOf === 'function' ? artistOf : (r) => String((r && r.artist) || '').split(',')[0]
+  // У кандидата key — это id файла в Navidrome, а taken/bad собраны из
+  // artist|title (дизлайки и ?exclude=). Сверять их напрямую бессмысленно:
+  // при догрузке локальный трек приезжал второй раз. Ключ задаёт вызывающий.
+  const keyFor = typeof keyOf === 'function' ? keyOf : (r) => (r && r.key)
   for (const r of Array.isArray(rows) ? rows : []) {
     if (out.length >= want) break
-    if (!r || !r.key) continue
-    if (taken && taken.has(r.key)) continue
-    if (heard && heard.has(r.key)) continue
-    if (bad && bad.has(r.key)) continue
+    if (!r) continue
+    const key = keyFor(r)
+    if (!key) continue
+    if (taken && taken.has(key)) continue
+    if (heard && heard.has(key)) continue
+    if (bad && bad.has(key)) continue
     const a = String(take(r) || '').trim().toLowerCase()
     const n = a ? (usedArtist.get(a) || 0) : 0
     if (a && n >= perArtist) continue

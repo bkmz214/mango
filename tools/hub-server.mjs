@@ -15,7 +15,7 @@ import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru
 import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE } from './wave-catalog.mjs'
-import { dropExcluded, excludeSetOfParams, waveWant } from './wave-exclude.mjs'
+import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf } from './wave-exclude.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto } from './wave-local.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
@@ -549,7 +549,11 @@ async function handle(req, res) {
     const picked = pickLocalCandidates(cands, {
       count: want,
       perArtist: 2,
-      taken: new Set(rows.map((r) => trackKey(r.artist, r.title))),
+      // Ключ кандидата — id файла в Navidrome, а taken и ?exclude= собраны из
+      // artist|title. Без keyOf сверка не срабатывала ни разу, и при догрузке
+      // локальный трек приезжал второй раз (на живой волне — 7 повторов).
+      keyOf: (r) => waveKeyOf(r.artist, r.title),
+      taken: new Set(rows.map((r) => waveKeyOf(r.artist, r.title))),
       // Догрузка: фронт присылает ?exclude=artist|title, и локальный трек,
       // который уже в очереди, не должен приехать второй раз. Модуль зовёт это
       // bad (он же держит дизлайки) — семантика одна: «не брать этот ключ».

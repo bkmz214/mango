@@ -88,6 +88,29 @@ test('pickLocalCandidates: artistOf подменяется вызывающим'
   assert.equal(got.length, 1);
 });
 
+test('pickLocalCandidates: keyOf сверяет по artist|title, а не по id файла', () => {
+  // Живой баг: у кандидата key — id файла в Navidrome, а taken и ?exclude=
+  // собраны из artist|title. Без keyOf локальный трек приезжал второй раз
+  // при каждой догрузке волны.
+  const rows = [
+    { key: 'qgwp08v6ogcl', artist: 'Natsajk', title: 'Зачем___' },
+    { key: 'xtbqulasde5a', artist: 'SXLSH', title: 'panamera x hoodtrap' },
+  ];
+  const keyOf = (r) => (r.artist + '|' + r.title).toLowerCase();
+  const taken = new Set(['natsajk|зачем___']);
+  const got = pickLocalCandidates(rows, { count: 2, keyOf, taken });
+  assert.deepEqual(got.map((x) => x.key), ['xtbqulasde5a']);
+
+  const bad = new Set(['sxlsh|panamera x hoodtrap']);
+  const got2 = pickLocalCandidates(rows, { count: 2, keyOf, bad });
+  assert.deepEqual(got2.map((x) => x.key), ['qgwp08v6ogcl']);
+});
+
+test('pickLocalCandidates: без keyOf ключ остаётся id файла', () => {
+  const rows = [{ key: 'abc123', artist: 'A', title: 'X' }];
+  const got = pickLocalCandidates(rows, { count: 1, taken: new Set(['abc123']) });
+  assert.deepEqual(got, []);
+});
 test('pickLocalCandidates: пустой запрос не падает', () => {
   assert.deepEqual(pickLocalCandidates(null, { count: 3 }), []);
   assert.deepEqual(pickLocalCandidates([], { count: 3 }), []);
