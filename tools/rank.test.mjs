@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
 import {
-  eventWeight, playedRatio, dislikedTracks, dislikedArtistCounts,
-  rankMix, trackKey, ARTIST_DISLIKE_BAN, localDateKey,
+  eventWeight, playedRatio, dislikedTracks, dislikedArtistCounts, annotateSkips,
+  SKIP_STEPS, skipWeight, rankMix, trackKey, ARTIST_DISLIKE_BAN, localDateKey,
 } from './rank.mjs';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
 import { rankCatalog } from './wave-catalog.mjs';
@@ -24,12 +24,53 @@ test('playedRatio: не выходит за 0..1', () => {
   assert.equal(playedRatio({ pos: -10, dur: 100 }), 0);
 });
 
-test('eventWeight: ранний скип бьёт сильнее позднего', () => {
+test('eventWeight: одиночный скип — «не сегодня», почти без минуса', () => {
   const early = eventWeight({ type: 'skip', ratio: 0.03 });
   const mid = eventWeight({ type: 'skip', ratio: 0.4 });
-  assert.ok(early < mid, `ранний ${early} должен быть ниже среднего ${mid}`);
-  assert.ok(early < -0.5);
-  assert.ok(mid < 0);
+  // Один скип не приговор: человек мог быть не в настроении.
+  assert.ok(early > -0.1 && early < 0, `ранний ${early} должен быть мягким`);
+  assert.equal(early, mid, 'позиция скипа больше не делает его сильнее');
+});
+
+test('eventWeight: повторы одного трека нарастают до «фу»', () => {
+  const w1 = skipWeight({ type: 'skip', ratio: 0.05, skipRepeat: 1 });
+  const w2 = skipWeight({ type: 'skip', ratio: 0.05, skipRepeat: 2 });
+  const w3 = skipWeight({ type: 'skip', ratio: 0.05, skipRepeat: 3 });
+  assert.equal(w1, SKIP_STEPS[0]);
+  assert.equal(w2, SKIP_STEPS[1]);
+  assert.equal(w3, SKIP_STEPS[2]);
+  assert.ok(w3 <= -0.5, `третий скип ${w3} должен быть заметным минусом`);
+  assert.ok(w3 >= -0.8, 'но не тяжелее дизлайка');
+});
+
+test('eventWeight: артиста скипают пачкой — трек получает шаг вниз', () => {
+  const plain = skipWeight({ type: 'skip', ratio: 0.05, skipRepeat: 1, artistSkips: 1 });
+  const bunch = skipWeight({ type: 'skip', ratio: 0.05, skipRepeat: 1, artistSkips: 4 });
+  assert.ok(bunch < plain, `артист-пачка ${bunch} должен быть ниже ${plain}`);
+});
+
+test('annotateSkips: считает повторы по одному треку и не путает артистов', () => {
+  const ev = [
+    { type: 'skip', artist: 'A', title: 'x', ts: 1000 },
+    { type: 'start', artist: 'A', title: 'x', ts: 2000 },
+    { type: 'skip', artist: 'A', title: 'x', ts: 3000 },
+    { type: 'skip', artist: 'B', title: 'y', ts: 3500 },
+    { type: 'skip', artist: 'A', title: 'x', ts: 4000 },
+  ];
+  const out = annotateSkips(ev, 5000);
+  assert.deepEqual(out.filter((e) => e.type === 'skip').map((e) => e.skipRepeat), [1, 2, 1, 3]);
+  assert.equal(eventWeight(out[4]), SKIP_STEPS[2]);
+  assert.equal(out.length, ev.length, 'порядок и длина не меняются');
+});
+
+test('annotateSkips: скип старше окна не усиливает свежий', () => {
+  const now = Date.now();
+  const DAY = 86400000;
+  const out = annotateSkips([
+    { type: 'skip', artist: 'A', title: 'x', ts: now - 90 * DAY },
+    { type: 'skip', artist: 'A', title: 'x', ts: now },
+  ], now);
+  assert.equal(out[1].skipRepeat, 1);
 });
 
 test('eventWeight: скип после половины — не сигнал', () => {

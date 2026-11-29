@@ -1,7 +1,7 @@
 import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog.mjs';
 import { matrixFor, cosineAt, cosinePair, centerVector } from './vector-cache.mjs'
 // Вес события — общий с rank.mjs: иначе played_ratio считается по-разному в двух местах.
-import { eventWeight, cancelSkips, READY_EVIDENCE } from './rank.mjs'
+import { eventWeight, cancelSkips, annotateSkips, READY_EVIDENCE } from './rank.mjs'
 import { trackLang, langBonus } from './lang.mjs'
 import { artistKeyOf, affinityMap, AFFINITY_BOOST } from './artist-affinity.mjs'
 
@@ -68,8 +68,7 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
   const rows = [];
   const artists = new Map();
   // Скип, за которым было дослушивание, в профиль не идёт: человек трек принял.
-  for (const ev of cancelSkips(events)) {
-    const type = ev.type || ev.kind;
+  for (const ev of annotateSkips(cancelSkips(events), now)) {
     const weight = eventWeight(ev);
     if (!weight) continue;
     const vec = ev.catalogId
@@ -81,8 +80,11 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
     if (!vec) continue;
     const ageDays = Math.max(0, (now - (ev.ts || now)) / DAY);
     const decay = Math.exp(-ageDays / decayDays);
-    if (type === 'dislike') artists.set(ev.artist, (artists.get(ev.artist) || 0) - 1);
-    if (type === 'like') artists.set(ev.artist, (artists.get(ev.artist) || 0) + 1);
+    // topArtists — «кого я слушаю», а не «кого я лайкнул»: положительный вес
+    // с затуханием. Раньше здесь были только like/dislike, и профиль показывал
+    // 2 артиста при 72 в истории — отсюда ложный диагноз «профиль тонкий»
+    // в docs/DESIGN-NEXT-CHAT-8.md.
+    if (weight > 0) artists.set(ev.artist, (artists.get(ev.artist) || 0) + weight * decay);
     rows.push({ vec, weight, decay, artist: ev.artist });
   }
   return { rows, artists };
