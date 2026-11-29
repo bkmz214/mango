@@ -94,7 +94,7 @@ const round2 = (x) => Math.round(x * 100) / 100
  * из истории должны стать одной затравкой с суммой весов, а не двумя прогонами.
  * Имя для показа — самое длинное написание: у коллабораций оно полное.
  */
-export function mergeTasteSeeds(groups, { limit = 12, counts = new Map() } = {}) {
+export function mergeTasteSeeds(groups, { limit = 12, counts = new Map(), reserve = null } = {}) {
   const byKey = new Map()
   for (const g of Array.isArray(groups) ? groups : []) {
     if (!g) continue
@@ -121,5 +121,37 @@ export function mergeTasteSeeds(groups, { limit = 12, counts = new Map() } = {})
     }))
     // При равном весе порядок должен быть воспроизводимым, а не «как легло в Map».
     .sort((a, b) => b.w - a.w || a.name.localeCompare(b.name))
-  return list.slice(0, Math.max(1, limit))
+  const cap = Math.max(1, limit)
+  if (!reserve || typeof reserve !== 'object') return list.slice(0, cap)
+  // Квоты по источникам.
+  //
+  // Зачем: веса складываются, и сигнал, у которого много событий, забивает
+  // весь список. История даёт 111 затравок с весами до 1.3, соседи из графа
+  // весят 1 — и в топ-12 не попадают ни одним местом (замер: 0 из 12).
+  // Без квоты новый источник не работает вообще, сколько бы веса ему ни дали.
+  //
+  // Квота не «забирает» место у сильных сигналов: она гарантирует источнику
+  // только те слоты, которые иначе всё равно достались бы ему по весу, но
+  // позже — за пределами лимита. Приоритет остаётся за весом.
+  const taken = new Set()
+  const out = []
+  for (const [source, count] of Object.entries(reserve)) {
+    const want = Math.max(0, Number(count) || 0)
+    let got = 0
+    for (const item of list) {
+      if (got >= want || out.length >= cap) break
+      if (taken.has(item.name) || !item.sources.includes(source)) continue
+      taken.add(item.name)
+      out.push(item)
+      got += 1
+    }
+  }
+  for (const item of list) {
+    if (out.length >= cap) break
+    if (taken.has(item.name)) continue
+    taken.add(item.name)
+    out.push(item)
+  }
+  // Порядок в выдаче — по весу: квота решает «кто попал», а не «кто первый».
+  return out.sort((a, b) => b.w - a.w || a.name.localeCompare(b.name))
 }

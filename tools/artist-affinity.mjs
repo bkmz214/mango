@@ -1,0 +1,136 @@
+/**
+ * Похожие артисты как сигнал волны.
+ *
+ * Зачем: `data/artist-graph.json` строится давно (`catalog-graph.mjs`, рёбра
+ * «похожие» из Deezer), но в волне не участвует — он нужен был только CLI
+ * для пополнения каталога. При этом сигнал сильный и дешёвый: если человек
+ * слушает Portishead, то трек Massive Attack — почти наверняка попадание,
+ * и это видно без всяких векторов.
+ *
+ * Решение то же, что у трендов и языка: **добавка к оценке, а не фильтр**.
+ * Сосед любимого артиста поднимается над треками с почти таким же косинусом,
+ * но не обгоняет то, что человеку ближе по звуку. Жёсткий фильтр «только
+ * соседи» выкосил бы 76% каталога: рёбра есть лишь у 627 артистов из 2635.
+ *
+ * Модуль чистый: граф приходит аргументом, файл читает вызывающий код.
+ * Поэтому поведение проверяется тестом на маленьком графе, без сети и диска.
+ */
+
+import { normalizeKey } from './catalog.mjs'
+
+/**
+ * Сила добавки. Порядок тот же, что у остальных сигналов: косинусы живут
+ * в полосе 0.2–0.6, шаг между соседями ~0.002. Тренд даёт до 0.05, язык до
+ * 0.02. Сосед по графу — сигнал жанровый, но не «тот же трек», поэтому 0.03:
+ * двигает близкие по вкусу треки и не тащит чуждое.
+ */
+export const AFFINITY_BOOST = 0.03
+
+/**
+ * Ключ артиста. `normalizeKey` склеивает «артист|название», нам нужна левая
+ * часть — ровно так же, как это делает `artistKey` в catalog-graph.mjs.
+ * Дублируется здесь намеренно: волне нельзя зависеть от CLI-модуля, который
+ * при импорте тянет файловую систему и пути проекта.
+ */
+export function artistKeyOf(name) {
+  return normalizeKey(name, '').split('|')[0]
+}
+
+/**
+ * Соседи любимых артистов как карта «ключ → вес 0..1».
+ *
+ * Вес считается по числу любимых артистов, которые назвали его похожим:
+ * если Massive Attack похож и на Portishead, и на Tricky, это сильнее, чем
+ * сосед одного. Нормируем на максимум, чтобы вес всегда был в 0..1 и
+ * `AFFINITY_BOOST` оставался потолком.
+ *
+ * Сам любимый артист в карту не попадает: его треки и так берут максимум
+ * по вкусу, поднимать их ещё раз — значит закреплять за человеком то, что
+ * он и так слушает.
+ *
+ * @param {{nodes?: Record<string, {related?: Record<string, unknown>}>}} graph
+ * @param {string[]} artists имена любимых артистов (обычно profile.topArtists)
+ * @returns {Map<string, number>}
+ */
+export function affinityMap(graph, artists) {
+  const out = new Map()
+  const nodes = (graph && graph.nodes) || {}
+  const seeds = [...new Set((artists || []).map((a) => artistKeyOf(a)).filter(Boolean))]
+  if (!seeds.length) return out
+  const self = new Set(seeds)
+  for (const key of seeds) {
+    const node = nodes[key]
+    if (!node) continue
+    for (const toKey of Object.keys(node.related || {})) {
+      if (!toKey || self.has(toKey)) continue
+      out.set(toKey, (out.get(toKey) || 0) + 1)
+    }
+  }
+  let max = 0
+  for (const v of out.values()) if (v > max) max = v
+  if (max > 1) for (const [k, v] of out) out.set(k, Math.round((v / max) * 1000) / 1000)
+  return out
+}
+
+/** Сколько треков каталога вообще может получить добавку: честная цифра для отчёта. */
+export function affinityCoverage(graph, artistNames) {
+  const nodes = (graph && graph.nodes) || {}
+  const names = (artistNames || []).filter(Boolean)
+  if (!names.length) return 0
+  let hit = 0
+  for (const name of names) {
+    const key = artistKeyOf(name)
+    if (nodes[key] && Object.keys(nodes[key].related || {}).length) hit += 1
+  }
+  return Math.round((hit / names.length) * 1000) / 1000
+}
+
+/**
+ * Вес затравки из графа. Один — как у истории: это вывод, а не действие
+ * человека. Сосед, которого назвали все любимые артисты, получает полный вес,
+ * названный одним — половину, и в склейке проигрывает поиску и лайкам.
+ */
+export const AFFINITY_SEED_WEIGHT = 1
+
+/**
+ * Соседи любимых артистов как затравки для пополнения каталога.
+ *
+ * Зачем отдельный путь, если сигнал уже подключён к волне: он там бесполезен,
+ * пока соседей нет в каталоге. Замер на реальном профиле (RL Grime, Radera):
+ * 20 соседей в графе, ноль в каталоге. Из 12468 рёбер графа в каталог ведут
+ * 2482 — 20%. Поэтому граф работает не как добавка к выдаче, а как заказ
+ * на пополнение: сначала эти артисты появляются в каталоге, потом буст
+ * в волне начинает что-то поднимать.
+ *
+ * Имя берётся из ребра: в графе у него полное написание, а ключ нормализован.
+ *
+ * @returns {Array<{name: string, w: number, source: 'graph'}>}
+ */
+export function affinitySeeds(graph, artists) {
+  const nodes = (graph && graph.nodes) || {}
+  const seeds = [...new Set((artists || []).map((a) => artistKeyOf(a)).filter(Boolean))]
+  if (!seeds.length) return []
+  const byKey = new Map()
+  const self = new Set(seeds)
+  for (const key of seeds) {
+    const node = nodes[key]
+    if (!node) continue
+    for (const [toKey, edge] of Object.entries(node.related || {})) {
+      if (!toKey || self.has(toKey)) continue
+      const name = String((edge && edge.name) || toKey).trim()
+      if (!name || name.length > 80) continue
+      const hit = byKey.get(toKey)
+      if (hit) hit.n += 1
+      else byKey.set(toKey, { name, n: 1 })
+    }
+  }
+  let max = 0
+  for (const v of byKey.values()) if (v.n > max) max = v.n
+  const out = []
+  for (const v of byKey.values()) {
+    const share = max > 0 ? v.n / max : 0
+    const w = Math.round(AFFINITY_SEED_WEIGHT * share * 100) / 100
+    if (w > 0) out.push({ name: v.name, w, source: 'graph' })
+  }
+  return out
+}

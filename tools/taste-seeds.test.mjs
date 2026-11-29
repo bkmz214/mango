@@ -106,3 +106,44 @@ test('mergeTasteSeeds: пустые и нулевые веса не создаю
   const got = mergeTasteSeeds([{ name: '   ' }, { name: 'A', w: 0 }, null, { name: 'B', w: -3 }]);
   assert.deepEqual(got, []);
 });
+
+// --- Квоты по источникам ------------------------------------------------------
+// История даёт десятки затравок с весами выше, и без квоты новый источник
+// (соседи любимых из графа) не попадает в список вообще: замер дал 0 из 12.
+
+const heavy = Array.from({ length: 20 }, (_, i) => ({ name: 'H' + i, w: 10, source: 'history' }));
+const graphish = [{ name: 'G1', w: 1, source: 'graph' }, { name: 'G2', w: 1, source: 'graph' }];
+
+test('mergeTasteSeeds: без квоты граф вытесняется историей', () => {
+  const got = mergeTasteSeeds([...heavy, ...graphish], { limit: 5 });
+  assert.equal(got.length, 5);
+  assert.equal(got.filter((s) => s.sources.includes('graph')).length, 0);
+});
+
+test('mergeTasteSeeds: квота даёт источнику слоты', () => {
+  const got = mergeTasteSeeds([...heavy, ...graphish], { limit: 5, reserve: { graph: 2 } });
+  assert.equal(got.length, 5);
+  assert.equal(got.filter((s) => s.sources.includes('graph')).length, 2);
+  // Порядок всё равно по весу: история впереди.
+  assert.equal(got[0].sources.includes('history'), true);
+});
+
+test('mergeTasteSeeds: квота не дублирует и не превышает лимит', () => {
+  const got = mergeTasteSeeds([...heavy, ...graphish], { limit: 3, reserve: { graph: 5 } });
+  assert.equal(got.length, 3);
+  assert.equal(new Set(got.map((s) => s.name)).size, 3);
+});
+
+test('mergeTasteSeeds: квота на источник, которого нет, ничего не ломает', () => {
+  const got = mergeTasteSeeds([...heavy], { limit: 3, reserve: { graph: 2 } });
+  assert.equal(got.length, 3);
+  assert.equal(got.every((s) => s.sources.includes('history')), true);
+});
+
+test('mergeTasteSeeds: затравка из двух источников не занимает два слота', () => {
+  const got = mergeTasteSeeds(
+    [{ name: 'Both', w: 1, source: 'graph' }, { name: 'Both', w: 9, source: 'history' }, { name: 'X', w: 1, source: 'graph' }],
+    { limit: 3, reserve: { graph: 2 } },
+  );
+  assert.equal(got.filter((s) => s.name === 'Both').length, 1);
+});

@@ -25,6 +25,7 @@ import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
 import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
 import { langProfile, langMultipliers, catalogLangShares, topLangs } from './lang.mjs'
+import { affinityMap, affinitySeeds } from './artist-affinity.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
@@ -1917,7 +1918,20 @@ const GROW_CAP = Math.max(1, Number(process.env.GROW_CAP || 150))
  * осознанно), лайк (явное действие), онбординг (выбор при первом запуске),
  * история (фон). Склейка, дедуп и веса живут в taste-seeds.mjs — там же тесты.
  */
-function tasteSeeds(db, events, limit = 12) {
+/**
+ * Любимые артисты по истории — то, от чего идёт граф.
+ *
+ * Считается тем же buildProfile, что и волна: иначе затравки пополнения
+ * и буст в выдаче шли бы от разных «любимых» и расходились бы между собой.
+ */
+function topOfProfile(db, events) {
+  try {
+    const p = buildProfile(db, eventsWithDislikes(events || []), {})
+    return (p && p.topArtists) || []
+  } catch { return [] }
+}
+
+function tasteSeeds(db, events, limit = 12, topArtists = null) {
   // кто уже есть в каталоге и в каком объёме — чтобы не досчитывать пустое
   const counts = new Map()
   try {
@@ -1939,8 +1953,16 @@ function tasteSeeds(db, events, limit = 12) {
       ...seedsFromLikes(events || []),
       ...onboarding,
       ...seedsFromHistory(events || [], eventWeight),
+      // Похожие артисты: соседи любимых из графа. Вес низкий (как у истории),
+      // потому что это вывод, а не действие человека, но именно они закрывают
+      // дыру в каталоге: из 12468 рёбер графа в каталог ведут только 2482.
+      ...affinitySeeds(artistGraph(), (topArtists || [])),
     ],
-    { limit, counts },
+    // Квота для графа: без неё соседи любимых не попадают в список вообще —
+    // история даёт 111 затравок с весами выше, и все 12 слотов уходят ей.
+    // Два слота из двенадцати: этого хватает, чтобы каталог рос в сторону
+    // похожих артистов, но сильные сигналы (поиск, лайк) остаются первыми.
+    { limit, counts, reserve: { graph: 2 } },
   )
 }
 
@@ -2058,7 +2080,7 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
   GROW.capped = false
   try {
     const { events } = readListen()
-    const seeds = tasteSeeds(db, events, 12)
+    const seeds = tasteSeeds(db, events, 12, topOfProfile(db, events))
     GROW.artists = seeds.length
     for (const a of seeds) {
       // Потолок на прогон: следующий шанс — через сутки, а не через минуту.
@@ -2550,6 +2572,26 @@ function eventsForGenres(db, events, genres) {
 }
 
 /** Ответ волны из каталога или null, если каталога мало. */
+/**
+ * Граф похожих артистов с кэшем по mtime.
+ *
+ * Файл весит 1.5 МБ, а волна запрашивается часто — читать его на каждый
+ * запрос нельзя. Перечитываем только когда файл реально изменился:
+ * `catalog-graph.mjs` дописывает его отдельным прогоном.
+ */
+const GRAPH_CACHE = (globalThis.__artistGraph ||= { at: 0, graph: null })
+function artistGraph() {
+  const file = path.join(process.cwd(), 'data', 'artist-graph.json')
+  try {
+    const st = fs.statSync(file)
+    if (GRAPH_CACHE.graph && GRAPH_CACHE.at === st.mtimeMs) return GRAPH_CACHE.graph
+    const g = JSON.parse(fs.readFileSync(file, 'utf8'))
+    GRAPH_CACHE.at = st.mtimeMs
+    GRAPH_CACHE.graph = g && g.nodes ? g : null
+    return GRAPH_CACHE.graph
+  } catch { return null }
+}
+
 function catalogWave(events, limit, seedParam, opts = {}) {
   const db = getCatalog()
   if (!db) return null
@@ -2613,11 +2655,24 @@ function catalogWave(events, limit, seedParam, opts = {}) {
       langs = topLangs(lp, 3)
     } catch { langMults = null; langs = [] }
   }
+  // Похожие артисты: тот же принцип — мягкая добавка, не фильтр. Граф знает
+  // соседей любимых артистов из Deezer, и трек соседа почти наверняка в жанре,
+  // но поднимать его выше собственного вкуса нельзя: у 76% артистов каталога
+  // рёбер нет вообще, и жёсткий фильтр выкосил бы выдачу.
+  // На шаге «без профиля» сигнала нет: там нет topArtists, от которых идти.
+  let affinity = null
+  if (!noProfile && !opts.noAffinity && profile && profile.topArtists && profile.topArtists.length) {
+    try {
+      const g = artistGraph()
+      if (g) affinity = affinityMap(g, profile.topArtists)
+    } catch { affinity = null }
+  }
   // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
   const rows = rankCatalog(db, {
     profile, profiles: multi, limit,
     trends, trendBoost: trends && trends.size ? 0.05 : 0,
     langMults,
+    affinity,
     // heardDays: 14 по умолчанию, 7 и null — ступени ослабления фильтра услышанного.
     // heardIds с days=null фильтр снимает (скип трек не прячет, это уже решено там).
     excludeIds: heardIds(db, events, opts.onlyNew ? null : (opts.heardDays === undefined ? 14 : opts.heardDays)),

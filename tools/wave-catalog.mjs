@@ -3,6 +3,7 @@ import { matrixFor, cosineAt, cosinePair, centerVector } from './vector-cache.mj
 // Вес события — общий с rank.mjs: иначе played_ratio считается по-разному в двух местах.
 import { eventWeight, cancelSkips, READY_EVIDENCE } from './rank.mjs'
 import { trackLang, langBonus } from './lang.mjs'
+import { artistKeyOf, affinityMap, AFFINITY_BOOST } from './artist-affinity.mjs'
 
 const DAY = 86400000;
 
@@ -359,7 +360,7 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null }) {
+export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, affinity = null, affinityBoost = AFFINITY_BOOST }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -385,7 +386,7 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       const p = sorted[pi];
       if (out.length >= limit) break;
       const take = Math.min(quotas[pi], limit - out.length);
-      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, novelty, salt, trends, trendBoost, langMults });
+      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, novelty, salt, trends, trendBoost, langMults, affinity, affinityBoost });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -462,6 +463,17 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
     if (trendBoost > 0 && trends && trends.size) {
       const w = trends.get(m.ids[i])
       if (w) base[i] += w * trendBoost
+    }
+    // Похожие артисты: сосед любимого поднимается над почти равными по вкусу.
+    // Ключ артиста считаем один раз и кладём в meta — матрица живёт в кэше,
+    // поэтому дальше это чтение поля, а не повторная нормализация строки.
+    if (affinityBoost > 0 && affinity && affinity.size) {
+      const meta = m.meta[i]
+      const ak = meta._ak !== undefined ? meta._ak : (meta._ak = artistKeyOf(meta.artist))
+      if (ak) {
+        const w = affinity.get(ak)
+        if (w) base[i] += w * affinityBoost
+      }
     }
     if (jitter) base[i] += (jitter() - 0.5) * 0.02
     order.push(i)
