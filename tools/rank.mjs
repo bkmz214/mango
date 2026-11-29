@@ -150,6 +150,39 @@ export function eventWeight(ev) {
 }
 
 /**
+ * Скип отменяется, если этот же трек позже дослушали или лайкнули.
+ *
+ * Зачем: человек пропустил трек, потому что был не в настроении, а через неделю
+ * вернулся и дослушал целиком. Раньше минус за скип оставался в профиле навсегда
+ * и тянул вкус в сторону от трека, который человеку на самом деле нравится.
+ * Смотрим только на более позднее событие: скип после дослушивания — это снова
+ * «не сейчас», его не отменяем.
+ */
+export function cancelSkips(events) {
+  const list = events || []
+  // Ключ трека -> время последнего полноценного прослушивания.
+  const good = new Map()
+  for (const ev of list) {
+    const type = String((ev && ev.type) || '')
+    if (type !== 'finish' && type !== 'like') continue
+    const ratio = playedRatio(ev)
+    // «Дослушал» на 20% — это не дослушивание, отменять скип нечем.
+    if (type === 'finish' && ratio != null && ratio < 0.5) continue
+    const k = trackKey(ev.artist, ev.title)
+    if (k === '|') continue
+    const ts = Number(ev.ts) || 0
+    if (!good.has(k) || good.get(k) < ts) good.set(k, ts)
+  }
+  if (!good.size) return list
+  return list.filter((ev) => {
+    if (String((ev && ev.type) || '') !== 'skip') return true
+    const k = trackKey(ev.artist, ev.title)
+    const ts = good.get(k)
+    return !(ts != null && ts > (Number(ev.ts) || 0))
+  })
+}
+
+/**
  * Evidence — единая мера «сколько у нас сигнала о вкусе».
  * Взвешенная сумма с затуханием, а не сырой счётчик: двадцать «начал слушать»
  * не должны весить столько же, сколько двадцать дослушиваний, а вчерашний

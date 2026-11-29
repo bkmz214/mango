@@ -429,7 +429,17 @@ function menuNav(e: React.KeyboardEvent<HTMLElement>) {
 }
 
 /** Рейл: заголовок-переключатель, стрелки, прокрутка колесом. */
-function Rail({ title, count, open, onToggle, children, compact, hint }: { title: string; count: number; open: boolean; onToggle: () => void; children: any; compact?: boolean; hint?: string }) {
+/** Русское склонение: 1 станция, 2 станции, 8 станций. */
+function plural(n: number, one: string, few: string, many: string): string {
+  const a = Math.abs(n) % 100
+  const b = a % 10
+  if (a > 10 && a < 20) return many
+  if (b > 1 && b < 5) return few
+  if (b === 1) return one
+  return many
+}
+
+function Rail({ title, count, open, onToggle, children, compact, hint, unit }: { title: string; count: number; open: boolean; onToggle: () => void; children: any; compact?: boolean; hint?: string; unit?: 'stations' }) {
   const ref = useRef<HTMLDivElement>(null)
   // края рейла: стрелка гаснет, когда прокручивать некуда
   const [edge, setEdge] = useState({ left: true, right: true })
@@ -475,7 +485,7 @@ function Rail({ title, count, open, onToggle, children, compact, hint }: { title
         <div className="rail-tools">
           <button className="rail-arrow" data-tip="Назад" aria-label="Прокрутить рейл назад" disabled={edge.left} onClick={() => scroll(-1)}><ChevronLeft size={14} strokeWidth={2} /></button>
           <button className="rail-arrow" data-tip="Вперёд" aria-label="Прокрутить рейл вперёд" disabled={edge.right} onClick={() => scroll(1)}><ChevronRight size={14} strokeWidth={2} /></button>
-          <span className="rail-more">{count} треков</span>
+          <span className="rail-more">{count} {unit === 'stations' ? plural(count, 'станция', 'станции', 'станций') : plural(count, 'трек', 'трека', 'треков')}</span>
         </div>
       </div>
       {hint ? <div className="rail-hint">{hint}</div> : null}
@@ -2300,16 +2310,16 @@ export default function App2() {
                 </Rail>
               )}
 
-              <Rail title="Настроения" count={moods.length} open={!closed.moods} onToggle={() => toggleRail('moods')} hint={stations.some((s) => String(s.id).startsWith('local:')) ? 'настроения — из твоей музыки' : stations.some((s) => String(s.id).startsWith('mood:')) ? 'кластеры каталога' : undefined}>
+              <Rail title="Настроения" count={moods.length} unit="stations" open={!closed.moods} onToggle={() => toggleRail('moods')} hint={stations.some((s) => String(s.id).startsWith('local:')) ? 'настроения — из твоей музыки' : stations.some((s) => String(s.id).startsWith('mood:')) ? 'кластеры каталога' : undefined}>
                 {moods.map((s) => <StationCard key={s.id} name={s.name} color={s.color} onClick={() => playStation(s)} />)}
               </Rail>
 
-              <Rail title="Жанры" count={genres.length} open={!closed.genres} onToggle={() => toggleRail('genres')}>
+              <Rail title="Жанры" count={genres.length} unit="stations" open={!closed.genres} onToggle={() => toggleRail('genres')}>
                 {genres.map((s) => <StationCard key={s.id} name={s.name} color={s.color} onClick={() => playStation(s)} />)}
               </Rail>
 
               {acts.length > 0 && (
-                <Rail title="Занятия" count={acts.length} open={!closed.acts} onToggle={() => toggleRail('acts')}>
+                <Rail title="Занятия" count={acts.length} unit="stations" open={!closed.acts} onToggle={() => toggleRail('acts')}>
                   {acts.map((s) => <StationCard key={s.id} name={s.name} color={s.color} onClick={() => playStation(s)} />)}
                 </Rail>
               )}

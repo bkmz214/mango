@@ -2055,7 +2055,9 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
             album: (t.album && t.album.title) || null,
             preview_url: t.preview,
             cover_url: (t.album && t.album.cover_big) || null,
-            genre: a.genre || null,
+            // Жанр: у Deezer-ветки он пуст, у iTunes приходит из primaryGenreName.
+            // Без жанра пополненные треки невидимы жанровым и деятельным станциям.
+            genre: (t.genre || a.genre) || null,
             popularity: Number(t.rank) || 0,
           })
           // Вектор нужен всегда: трек без вектора — мёртвый груз, даже если он уже
@@ -2243,27 +2245,46 @@ if (url.pathname === '/history') {
   return json(res, 200, { results: applyTrackCovers(results) })
 }
 
-/** id услышанного: по catalogId, по ключу cat:NNN и по нормализованному artist|title. */
+/**
+ * id услышанного: по catalogId, по ключу cat:NNN и по нормализованному artist|title.
+ *
+ * Решает ПОСЛЕДНЕЕ событие по треку, а не любое. Раньше хватало события «start»,
+ * поэтому один скип на пятой секунде убирал трек из выдачи на две недели — хотя
+ * профиль уже наказал его минусом за скип. Теперь скип трек не «услышанным» не
+ * делает, а вернувшийся и дослушанный трек — делает.
+ */
 function heardIds(db, events, days = 14) {
-  const out = new Set()
   const now = Date.now()
   let byKey = null
-  for (const ev of events || []) {
-    const disliked = ev.type === 'dislike' || ev.kind === 'dislike'
-    if (!disliked && days != null && now - (ev.ts || 0) >= days * 86400000) continue
+  const idOf = (ev) => {
     const cid = Number(ev.catalogId)
-    if (Number.isFinite(cid) && cid > 0) { out.add(cid); continue }
+    if (Number.isFinite(cid) && cid > 0) return cid
     const k = String(ev.key || '')
     if (k.startsWith('cat:')) {
       const n = Number(k.slice(4))
-      if (Number.isFinite(n) && n > 0) { out.add(n); continue }
+      if (Number.isFinite(n) && n > 0) return n
     }
     if (!byKey) {
       byKey = new Map()
       try { for (const row of db.prepare('SELECT id, key FROM tracks').all()) byKey.set(row.key, row.id) } catch { byKey = new Map() }
     }
-    const hit = byKey.get(normalizeKey(ev.artist, ev.title))
-    if (hit) out.add(hit)
+    return byKey.get(normalizeKey(ev.artist, ev.title)) || 0
+  }
+  const last = new Map()
+  for (const ev of events || []) {
+    const id = idOf(ev)
+    if (!id) continue
+    const prev = last.get(id)
+    if (!prev || (Number(ev.ts) || 0) >= (Number(prev.ts) || 0)) {
+      last.set(id, { type: String(ev.type || ev.kind || ''), ts: Number(ev.ts) || 0 })
+    }
+  }
+  const out = new Set()
+  for (const [id, ev] of last) {
+    // Скип — не прослушивание: трек остаётся в игре, профиль сам его отодвинет.
+    if (ev.type === 'skip') continue
+    if (ev.type !== 'dislike' && days != null && now - ev.ts >= days * 86400000) continue
+    out.add(id)
   }
   return out
 }

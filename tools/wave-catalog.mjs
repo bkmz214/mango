@@ -1,7 +1,7 @@
 import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog.mjs';
 import { matrixFor, cosineAt, cosinePair, centerVector } from './vector-cache.mjs'
 // Вес события — общий с rank.mjs: иначе played_ratio считается по-разному в двух местах.
-import { eventWeight, READY_EVIDENCE } from './rank.mjs'
+import { eventWeight, cancelSkips, READY_EVIDENCE } from './rank.mjs'
 
 const DAY = 86400000;
 
@@ -65,7 +65,8 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
 
   const rows = [];
   const artists = new Map();
-  for (const ev of events || []) {
+  // Скип, за которым было дослушивание, в профиль не идёт: человек трек принял.
+  for (const ev of cancelSkips(events)) {
     const type = ev.type || ev.kind;
     const weight = eventWeight(ev);
     if (!weight) continue;

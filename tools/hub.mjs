@@ -245,6 +245,8 @@ export async function itunesSearch(q, limit = 12) {
     cover: (t.artworkUrl100 || '').replace('100x100', '600x600'),
     preview: t.previewUrl || '',
     duration: Math.round((t.trackTimeMillis || 0) / 1000),
+    // Жанр нужен пополнению каталога: без него трек не попадёт в жанровые станции.
+    genre: String(t.primaryGenreName || '').trim(),
     explicit: t.trackExplicitness === 'explicit' || t.collectionExplicitness === 'explicit' ? 1 : 0,
     source: 'itunes',
   }))
