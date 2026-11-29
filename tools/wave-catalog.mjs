@@ -362,7 +362,7 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, affinity = null, affinityBoost = AFFINITY_BOOST }) {
+export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, affinity = null, affinityBoost = AFFINITY_BOOST }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -390,7 +390,9 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       const take = Math.min(quotas[pi], limit - out.length);
       // langs обязателен: без него станция «Русское» отдавала весь каталог —
       // многопрофильная ветка шла мимо фильтра и молча теряла его.
-      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, novelty, salt, trends, trendBoost, langMults, affinity, affinityBoost });
+      // yearFrom/yearTo обязателен по той же причине, что и langs: без него
+      // станция «90-е» отдавала бы весь каталог — ветка идёт мимо фильтра.
+      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, affinity, affinityBoost });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -438,7 +440,21 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
         return Boolean(l) && wantLangs.includes(l)
       }
     : null
-  const ok = (row) => (!genreOk || genreOk(row)) && (!langOk || langOk(row))
+  // Фильтр эр: «90-е» — это release_year в диапазоне, а не «звучит как 90-е».
+  // Год 0 (неизвестен) не попадает в диапазон никогда: станция без года
+  // показывает пустоту, а не выдаёт случайные треки за «примерно те».
+  const yFrom = Number(yearFrom) || 0
+  const yTo = Number(yearTo) || 0
+  const eraOk = yFrom || yTo
+    ? (row) => {
+        const y = Number(row && row.release_year) || 0
+        if (!y) return false
+        if (yFrom && y < yFrom) return false
+        if (yTo && y > yTo) return false
+        return true
+      }
+    : null
+  const ok = (row) => (!genreOk || genreOk(row)) && (!langOk || langOk(row)) && (!eraOk || eraOk(row))
 
   if (!profile) {
     // Без профиля порядка нет: отдаём детерминированную выборку, а не «популярность»,
@@ -466,7 +482,7 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
   const saltRand = Number(salt) ? seededRnd(Number(salt) * 7919 + 13) : null
   for (let i = 0; i < n; i += 1) {
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
-    if ((genreOk || langOk) && !ok(m.meta[i])) { base[i] = Infinity; continue }
+    if ((genreOk || langOk || eraOk) && !ok(m.meta[i])) { base[i] = Infinity; continue }
     base[i] = cosineAt(m, i, profileVec)
     const signals = { cos: base[i], trend: 0, lang: '', langLabel: '', affinity: 0 }
     // Язык: только подъём, никогда не штраф. Считаем добавкой, а не множителем:
@@ -592,6 +608,8 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
         preview_url: row.preview_url,
         cover_url: row.cover_url,
         score: Math.round(bestScore * 1000) / 1000,
+        // Год выпуска: 0 — неизвестен. Нужен станциям эр и подписи на карточке.
+        release_year: Number(row.release_year) || 0,
         // Пометка «сейчас в топе»: фронт показывает её на карточке, и человек
         // видит, что волна подхватила популярное, а не просто «похожее».
         trend: Number(row.trend_rank) > 0 ? Number(row.trend_rank) : 0,
