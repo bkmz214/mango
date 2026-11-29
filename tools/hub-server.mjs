@@ -27,6 +27,7 @@ import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
 import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
 import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang } from './lang.mjs'
+import { eraStationList, ERA_STATION_MIN } from './release-year.mjs'
 import { affinityMap, affinitySeeds, graphReserve } from './artist-affinity.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
@@ -2038,6 +2039,29 @@ function languageStations() {
     return []
   }
 }
+// Станции эр: полка по десятилетиям выпуска.
+//
+// Зачем отдельная полка, а не настройка: бриф (дока №8) — 66% россиян любят
+// музыку 90-х, пик значимой музыки ~17 лет. Это не «ретро-вайб», а самый
+// большой ностальгический сегмент. Показываем только те десятилетия, где
+// год известен хотя бы у ERA_STATION_MIN треков: полка, которая отдаёт
+// треть треков и врёт про остальные, хуже отсутствия полки.
+function eraStations() {
+  const db = getCatalog()
+  if (!db) return []
+  try {
+    const rows = db.prepare(
+      'SELECT (release_year / 10) * 10 AS d, COUNT(*) AS n, (SELECT cover_url FROM tracks t2 WHERE (t2.release_year / 10) * 10 = (t.release_year / 10) * 10 AND t2.cover_url <> \'\' LIMIT 1) AS cover FROM tracks t WHERE release_year > 0 GROUP BY d ORDER BY d',
+    ).all()
+    const counts = new Map()
+    for (const r of rows) counts.set(Number(r.d), { n: Number(r.n), cover: r.cover || '' })
+    return eraStationList(counts, { min: ERA_STATION_MIN })
+  } catch (e) {
+    console.error('era stations:', String((e && e.message) || e))
+    return []
+  }
+}
+
 // Настроения по КАТАЛОГУ, а не по 49 локальным файлам: раньше кнопка влияла на 1% выдачи.
 // Кластеры считаются по векторам MuQ, имя — по преобладающему жанру участников.
 const catalogMoodCache = (globalThis.__catalogMoodCache ||= { at: 0, list: null, centers: null })
@@ -2576,7 +2600,7 @@ async function localStations() {
   // Порядок важен: local:N индексирует clusters, поэтому настроения идут первыми.
   // Настроения: сначала каталог (влияет на всю волну), локальные кластеры — только фолбэк.
   const catMoods = catalogMoodStations()
-  const list = (catMoods.length ? catMoods : moodList).concat(catalogGenreStations(), activityStations(), languageStations())
+  const list = (catMoods.length ? catMoods : moodList).concat(catalogGenreStations(), activityStations(), languageStations(), eraStations())
   stationsCache.localList = moodList
   stationsCache.at = now
   stationsCache.list = list
@@ -2772,6 +2796,8 @@ function catalogItem(row) {
   }
   if (row.cover_url) item.cover = row.cover_url
   if (row.preview_url) item.preview = row.preview_url
+  // Год выпуска: 0 — неизвестен, такое поле не отдаём вовсе.
+  if (Number(row.release_year) > 0) item.year = Number(row.release_year)
   // Место в живом чарте: 0 — не тренд. Фронт показывает «в топе».
   if (Number(row.trend) > 0) item.trend = Number(row.trend)
   // «Почему этот трек»: rankCatalog уже собрал объяснение из косинуса,
@@ -2913,6 +2939,10 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     genres: opts.genres || null,
     // Язык — фильтр только у станции, в обычной волне его нет.
     langs: opts.langs || null,
+    // Год выпуска — фильтр только у станции эр; в волне его нет вообще,
+    // иначе «90-е» незаметно выкосили бы весь каталог.
+    yearFrom: opts.yearFrom || null,
+    yearTo: opts.yearTo || null,
     novelty: opts.novelty || 0,
     // Соль: при новизне 0% выдача была детерминированной и «Обновить» возвращало
     // ровно те же треки. Разные соли — разные наборы, та же соль — воспроизводимо.
@@ -3853,6 +3883,18 @@ if (url.pathname === '/yt-url') {
         // Внутри языка ранжирует общий профиль: «русское» — это про язык,
         // а не про отдельный вкус к русскому.
         const cat = catalogWave(events, want, null, { langs: meta.langs })
+        const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
+        return json(res, 200, { results: items.slice(0, limit), station: meta })
+      }
+      const eMatch = /^era:(\d{4})$/.exec(id)
+      if (eMatch) {
+        const st = await localStations()
+        const meta = st.list.find((x) => x.id === id)
+        if (!meta) return json(res, 404, { error: 'unknown station', id })
+        const { events } = readListen()
+        // Внутри десятилетия ранжирует общий профиль: «90-е» — это про год
+        // выпуска, а не про отдельный вкус к 90-м.
+        const cat = catalogWave(events, want, null, { yearFrom: meta.yearFrom, yearTo: meta.yearTo })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         return json(res, 200, { results: items.slice(0, limit), station: meta })
       }
