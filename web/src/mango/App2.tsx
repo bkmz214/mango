@@ -1058,12 +1058,12 @@ export default function App2() {
   // Затравка волны: трек, от которого играет волна. null — обычная волна по вкусу.
   // Затравка волны. kind нужен, чтобы отличать «волна по треку» от «по плейлисту»:
   // у плейлиста нет артиста, а подпись и кикер у них разные.
-  const [waveSeed, setWaveSeed] = useState<{ kind: 'track' | 'playlist'; artist: string; title: string; cover?: string; scUrl?: string; playlistId?: string } | null>(() => {
+  const [waveSeed, setWaveSeed] = useState<{ kind: 'track' | 'playlist' | 'station'; artist: string; title: string; cover?: string; scUrl?: string; playlistId?: string; stationId?: string } | null>(() => {
     // Очередь живёт только в памяти: заход в приложение её обнуляет. Затравку
     // помним, чтобы новая волна продолжилась от того же трека или плейлиста.
     try {
       const v = JSON.parse(localStorage.getItem('mango.waveSeed') || 'null')
-      return v && (v.kind === 'track' || v.kind === 'playlist') && v.title ? v : null
+      return v && (v.kind === 'track' || v.kind === 'playlist' || v.kind === 'station') && v.title ? v : null
     } catch { return null }
   })
   // Волна — это очередь, которую можно продолжать. Флаг нужен, чтобы догрузка
@@ -1156,7 +1156,9 @@ export default function App2() {
     const before = queueRef.current
     const exclude = before.slice(-200).map((x) => (x.artist || '') + '|' + (x.title || ''))
     try {
-      const r = waveSeed?.kind === 'playlist' && waveSeed.playlistId
+      const r = waveSeed?.kind === 'station' && waveSeed.stationId
+        ? await hubStation(waveSeed.stationId, 24, exclude)
+        : waveSeed?.kind === 'playlist' && waveSeed.playlistId
         ? await hubWavePlaylist(waveSeed.playlistId, 24, exclude)
         : waveSeed?.kind === 'track'
           ? await hubWaveSeed(waveSeed.artist, waveSeed.title, 24, waveScope, novelty, waveSeed.scUrl, exclude)
@@ -1348,7 +1350,8 @@ export default function App2() {
   function togglePlayOrStart() {
     if (!current) {
       // Волна заново — но от сохранённой затравки, если она была.
-      if (waveSeed?.kind === 'playlist' && waveSeed.playlistId) void waveByPlaylist({ id: waveSeed.playlistId, name: waveSeed.title } as Playlist)
+      if (waveSeed?.kind === 'station' && waveSeed.stationId) void playStation({ id: waveSeed.stationId, name: waveSeed.title })
+      else if (waveSeed?.kind === 'playlist' && waveSeed.playlistId) void waveByPlaylist({ id: waveSeed.playlistId, name: waveSeed.title } as Playlist)
       else if (waveSeed?.kind === 'track') void startWaveByTrack(waveSeed.artist, waveSeed.title, waveSeed.cover, waveSeed.scUrl)
       else void startWave()
       return
@@ -1798,8 +1801,12 @@ export default function App2() {
     const items = r.map(hubToItem)
     const fresh = items.filter((x) => !recentRef.current.includes(x.key))
     setQueue(fresh.length >= 8 ? fresh : items)
-    setWaveQueue(false)
+    // Станция — такая же продолжаемая очередь, как волна: догружаем тем же id.
+    setWaveSeed({ kind: 'station', artist: '', title: st.name, stationId: st.id })
+    waveDeadRef.current = false
+    setWaveQueue(true)
     setIdx(0); setPlaying(true)
+    setNote('')
   }
 
   // --- shortcuts ---
@@ -2110,7 +2117,7 @@ export default function App2() {
               >
                 <div className="hero-art"><span className="hero-art-fill" />{current?.cover && <img className="hero-img" src={current.cover} alt="" decoding="async" onError={(e) => { e.currentTarget.style.opacity = '0' }} />}</div>
                 <div className="hero-meta">
-                  <div className="hero-kicker">{waveSeed ? (waveSeed.kind === 'playlist' ? 'волна по плейлисту' : 'волна по треку') : 'персональный поток'}</div>
+                  <div className="hero-kicker">{waveSeed ? (waveSeed.kind === 'playlist' ? 'волна по плейлисту' : waveSeed.kind === 'station' ? 'станция' : 'волна по треку') : 'персональный поток'}</div>
                   <div className="hero-title">{current ? current.title : 'Моя волна'}</div>
                   <p className="hero-sub">{current ? shortArtists(current.artist) : 'Волна по твоему вкусу — из твоей библиотеки и истории'}</p>
                   <div className="hero-play">
@@ -2122,7 +2129,7 @@ export default function App2() {
                     {waveSeed && (
                       <span
                         className="seed-pill"
-                        data-tip={waveSeed.kind === 'playlist' ? 'Волна собрана по плейлисту' : 'Волна собрана по этому треку'}
+                        data-tip={waveSeed.kind === 'playlist' ? 'Волна собрана по плейлисту' : waveSeed.kind === 'station' ? 'Играет станция — волна продолжится сама' : 'Волна собрана по этому треку'}
                       >
                         {waveSeed.cover && <img className="seed-pill-art" src={waveSeed.cover} alt="" />}
                         <span className="seed-pill-txt">{waveSeed.artist ? waveSeed.artist + ' — ' : ''}{waveSeed.title}</span>

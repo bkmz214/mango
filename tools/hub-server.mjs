@@ -2262,6 +2262,29 @@ function catalogItem(row) {
   return item
 }
 
+/**
+ * События прослушивания, относящиеся к жанрам станции.
+ * Общий профиль вкуса отвечает на «что мне нравится вообще», а внутри станции
+ * нужен ответ на «что мне нравится в этом жанре»: иначе фонк-слушателю станция
+ * Dance выдаст тех же артистов, что и волна, только отфильтрованных по жанру.
+ */
+function eventsForGenres(db, events, genres) {
+  const want = (genres || []).map((g) => String(g).trim().toLowerCase()).filter(Boolean)
+  if (!db || !want.length) return []
+  let keys = null
+  try {
+    const rows = db.prepare("SELECT artist, title FROM tracks WHERE genre IS NOT NULL AND genre <> ''").all()
+    keys = new Set()
+    for (const r of rows) {
+      const g = String(r.genre).trim().toLowerCase()
+      if (!want.some((w) => g === w || g.includes(w) || w.includes(g))) continue
+      keys.add((String(r.artist || '') + '|' + String(r.title || '')).toLowerCase())
+    }
+  } catch { return [] }
+  if (!keys.size) return []
+  return (events || []).filter((e) => keys.has((String(e.artist || '') + '|' + String(e.title || '')).toLowerCase()))
+}
+
 /** Ответ волны из каталога или null, если каталога мало. */
 function catalogWave(events, limit, seedParam, opts = {}) {
   const db = getCatalog()
@@ -2270,7 +2293,14 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   if (withVectors < CATALOG_MIN) return null
   const seedId = Number(seedParam || 0)
   // Готовый вектор затравки (онлайн-трек) важнее id каталога.
-  let profile = opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+  // tasteEvents — сузить историю до жанров станции; общий профиль остаётся prior.
+  const tasteEvents = opts.tasteEvents && opts.tasteEvents.length ? opts.tasteEvents : events
+  let profile = opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+  if (!seedId && !opts.seedVec && tasteEvents !== events) {
+    // Своих событий в жанре может быть два-три: пока их мало, ведёт общий вкус.
+    const global = buildProfile(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+    if (global && global.vec) profile = blendProfiles(global, profile)
+  }
   if (!seedId && !opts.seedVec) {
     // Онбординг — prior, поведение вытесняет его по мере evidence (3 трека не перебивают выбор).
     let prior = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
@@ -3124,6 +3154,9 @@ if (url.pathname === '/yt-url') {
   if (url.pathname === '/station') {
     const id = url.searchParams.get('id') || ''
     const limit = Math.max(1, Math.min(40, Number(url.searchParams.get('limit') || 20) || 20))
+    // Догрузка станции: фронт перечисляет, что уже в очереди, и просим с запасом.
+    const excluded = excludeSetOfParams(url.searchParams)
+    const want = waveWant(limit, excluded)
     try {
       // Жанровые и деятельные станции: играем каталог, отфильтрованный по жанрам.
       // Порядок оставляем по близости к профилю — это осмысленнее перемешивания.
@@ -3135,8 +3168,8 @@ if (url.pathname === '/yt-url') {
         const center = catalogMoodCache.centers && catalogMoodCache.centers[idx]
         if (!center) return json(res, 404, { error: 'unknown station', id })
         const { events } = readListen()
-        const cat = catalogWave(events, limit, null, { seedVec: Float32Array.from(center) })
-        const items = filterDisliked((cat && cat.results) || [])
+        const cat = catalogWave(events, want, null, { seedVec: Float32Array.from(center) })
+        const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         const meta = catMoods.find((x) => x.id === id) || { id }
         return json(res, 200, { results: items.slice(0, limit), station: meta })
       }
@@ -3148,8 +3181,10 @@ if (url.pathname === '/yt-url') {
         const genres = gMatch ? [gMatch[1]] : ((meta && meta.genres) || [])
         if (!genres.length) return json(res, 404, { error: 'unknown station', id })
         const { events } = readListen()
-        const cat = catalogWave(events, limit, null, { genres })
-        const items = filterDisliked((cat && cat.results) || [])
+        // Внутри жанра ранжирует профиль по событиям этого жанра, не общий.
+        const tasteEvents = eventsForGenres(getCatalog(), events, genres)
+        const cat = catalogWave(events, want, null, { genres, tasteEvents })
+        const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         return json(res, 200, { results: items.slice(0, limit), station: meta || { id, genres } })
       }
       const m = /^local:(\d+)$/.exec(id)
@@ -3159,7 +3194,7 @@ if (url.pathname === '/yt-url') {
       if (!cluster) return json(res, 404, { error: 'unknown station', id })
       let map = null
       try { map = await navidromeSongMap() } catch { map = null }
-      const items = filterDisliked(cluster.members.map((r) => localItem(r, map)))
+      const items = dropExcluded(filterDisliked(cluster.members.map((r) => localItem(r, map))), excluded)
       // перемешиваем: станция не должна быть одинаковой от запуска к запуску
       for (let i = items.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1))

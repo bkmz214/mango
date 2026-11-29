@@ -793,8 +793,8 @@ export async function hubStations(): Promise<Station[]> {
   try { return (JSON.parse(await hubCall('/stations')).results ?? []) } catch { return [] }
 }
 
-export async function hubStation(id: string, limit = 25): Promise<HubMedia[]> {
-  try { return (JSON.parse(await hubCall('/station?id=' + encodeURIComponent(id) + '&limit=' + limit)).results ?? []) } catch { return [] }
+export async function hubStation(id: string, limit = 25, exclude?: string[]): Promise<HubMedia[]> {
+  try { return (JSON.parse(await hubCall('/station?id=' + encodeURIComponent(id) + '&limit=' + limit + waveExcludeQs(exclude))).results ?? []) } catch { return [] }
 }
 
 export async function hubSimilar(id: string, limit = 20): Promise<HubMedia[]> {
