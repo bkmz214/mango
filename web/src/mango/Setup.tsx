@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import './setup.css'
-import { hubSetupConfig, hubSetupSave, type SetupConfig } from '../api'
+import { hubSetupConfig, hubSetupSave, hubHardware, type SetupConfig, type HardwareReport } from '../api'
+import './hardware.css'
+import HardwareCard from './HardwareCard'
 
 /**
  * Мастер первого запуска. Показывается, пока /config отдаёт непустой `missing`.
@@ -62,6 +64,11 @@ export default function Setup({ onDone }: Props) {
   const [error, setError] = useState('')
   const [badField, setBadField] = useState('')
   const [note, setNote] = useState('')
+  const [hw, setHw] = useState<HardwareReport | null>(null)
+
+  // Железо спрашиваем параллельно с конфигом: отдельный эндпоинт, и на старом
+  // хабе его может не быть — тогда карточки просто не будет.
+  useEffect(() => { hubHardware().then(setHw).catch(() => {}) }, [])
 
   useEffect(() => {
     hubSetupConfig().then((c) => {
@@ -127,6 +134,8 @@ export default function Setup({ onDone }: Props) {
             ничего не уходит наружу.
           </div>
         </div>
+
+        {hw && <HardwareCard hw={hw} />}
 
         {missing.length > 0 && (
           <div className="setup-todo">

@@ -20,6 +20,8 @@ import {
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
 import Setup from './Setup'
+import UpgradeBanner from './UpgradeBanner'
+import HardwareSettings from './HardwareSettings'
 
 type Tab = 'wave' | 'search' | 'library' | 'playlists' | 'charts' | 'import'
 type Why = {
@@ -2090,6 +2092,7 @@ export default function App2() {
       </aside>
 
       <main className="main">
+        <UpgradeBanner />
         <div className="top">
           <div className="searchbox">
             <Search size={18} strokeWidth={STROKE} />
@@ -2977,6 +2980,7 @@ export default function App2() {
                 ))}
               </div>
             </div>
+            <HardwareSettings />
             <div className="set-note">Дизлайкнутые треки и артисты больше не попадают в волну и станции. Язык — не пропадает совсем, а опускается в выдаче.</div>
           </div>
         </>

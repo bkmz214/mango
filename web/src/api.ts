@@ -943,6 +943,76 @@ export async function hubSetupSave(patch: unknown): Promise<SetupSaveResult> {
   try { return JSON.parse(await hubCall('/config', JSON.stringify(patch))) } catch (e) { return { ok: false, error: String(e) } }
 }
 
+/** Что за машина и что на ней разумно запускать. Считает хаб, не браузер. */
+export type HardwareReport = {
+  hardware: {
+    cpu: string
+    cores: number
+    ramGb: number
+    gpus: { name: string; vramMb: number }[]
+    torch: boolean
+    onnx: boolean
+    ffmpeg: boolean
+    disk: { freeGb: number | null; totalGb: number | null }
+  }
+  recommendation: {
+    backend: 'torch' | 'onnx' | 'none'
+    gpu: string
+    clips: number
+    threads: number
+    catalogPerTrackSec: number
+    fullTrackSec: number
+    seedTracks: number
+    eta: string
+    why: string
+  }
+  /** Что стоит и что можно доустановить. */
+  options: HardwareOption[]
+  /** Плашка «появилась видеокарта» — только когда отпечаток железа изменился. */
+  banner: { gpu: string; vramGb: number; downloadMb: number; text: string; detail: string } | null
+}
+
+/** Вариант обработки звука: уже стоит или можно поставить. */
+export type HardwareOption = {
+  id: 'onnx' | 'torch'
+  title: string
+  subtitle: string
+  downloadMb: number
+  installedMb: number
+  speed: string
+  needs: string
+  vpn: boolean
+  installed: boolean
+  available: boolean
+  reason: string
+}
+
+/** Состояние фоновой установки. */
+export type InstallState = {
+  running: boolean
+  backend: string
+  startedAt: number
+  done: boolean
+  error: string
+  needsRestart: boolean
+  tail: string[]
+}
+
+/** GET /hardware — детект железа и рекомендация по нагрузке. */
+export async function hubHardware(): Promise<HardwareReport | null> {
+  try { return JSON.parse(await hubCall('/hardware')) } catch { return null }
+}
+
+/** GET /hardware/install — как идёт установка быстрого режима. */
+export async function hubInstallState(): Promise<InstallState | null> {
+  try { return JSON.parse(await hubCall('/hardware/install')) } catch { return null }
+}
+
+/** POST /hardware/install — начать установку. Скачивание идёт фоном. */
+export async function hubInstallStart(backend: 'torch'): Promise<{ ok: boolean; error?: string; already?: boolean; downloadMb?: number }> {
+  try { return JSON.parse(await hubCall('/hardware/install', JSON.stringify({ backend }))) } catch (e) { return { ok: false, error: String(e) } }
+}
+
 // --- популярное по странам ---
 export type ChartCountry = { code: string; name: string }
 

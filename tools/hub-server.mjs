@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // HTTP-обёртка над Hub для приложения. Порт 4540.
+import { spawn } from 'node:child_process'
 import http from 'node:http'
 import { execFile, execFileSync } from 'node:child_process'
 import path from 'node:path'
@@ -24,6 +25,7 @@ import { buildWaveLadder } from './wave-ladder.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
+import { hardwareReport, optionsFor, detectHardware } from './hardware.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
 import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
 import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang } from './lang.mjs'
@@ -88,6 +90,20 @@ const ytDownloading = new Map()
 let seq = 0
 let indexing = null
 
+// Статус установки в том виде, в каком его видит фронт: без внутренних полей.
+function publicInstall() {
+  const i = globalThis.__hwInstall || {}
+  return {
+    running: Boolean(i.running),
+    backend: i.backend || "",
+    startedAt: i.startedAt || 0,
+    done: Boolean(i.done),
+    error: i.error || "",
+    needsRestart: Boolean(i.needsRestart),
+    // Последние строки pip: по ним видно, что процесс жив, а не завис.
+    tail: (i.lines || []).slice(-6),
+  }
+}
 function readJsonBody(req, max = 32768) {
   return new Promise((resolve, reject) => {
     let raw = ''
@@ -1099,6 +1115,68 @@ async function ndRestJson(base, auth, q) {
   }
 
   if (url.pathname === '/health') return json(res, 200, { ok: true })
+
+  // --- установка быстрого режима (torch) ---
+  // Скачивание 2.7 ГБ идёт минутами, поэтому запуск фоновый: POST отвечает сразу,
+  // прогресс человек видит через GET /hardware/install.
+  if (url.pathname === '/hardware/install' && req.method === 'POST') {
+    const INST = (globalThis.__hwInstall ||= { running: false, backend: '', startedAt: 0, lines: [], done: false, error: '', needsRestart: false })
+    if (INST.running) return json(res, 200, { ok: true, already: true, ...publicInstall() })
+    let body = {}
+    try { body = await readJsonBody(req) || {} } catch { return json(res, 400, { ok: false, error: 'битый JSON' }) }
+    const backend = String(body.backend || 'torch')
+    if (backend !== 'torch') return json(res, 400, { ok: false, error: 'ставится только torch' })
+    // Проверяем, что ставить есть куда: карта должна подходить, а место — быть.
+    const opt = optionsFor(detectHardware()).find((o) => o.id === backend)
+    if (!opt || !opt.available) return json(res, 400, { ok: false, error: (opt && opt.reason) || 'недоступно' })
+    if (opt.installed) return json(res, 200, { ok: true, already: true, installed: true })
+    // Именно venv эмбеддера, а не pyBin(): pyBin — это Python для yt-dlp,
+    // и torch, поставленный туда, эмбеддер не увидит.
+    const py = path.join(process.cwd(), 'embedder', '.venv', 'Scripts', 'python.exe')
+    if (!fs.existsSync(py)) return json(res, 503, { ok: false, error: 'не найден python эмбеддера' })
+    INST.running = true
+    INST.backend = backend
+    INST.startedAt = Date.now()
+    INST.lines = []
+    INST.done = false
+    INST.error = ''
+    INST.needsRestart = false
+    // Кэш /hardware помнит «torch не установлен» — после установки он обязан
+    // пересчитаться, иначе человек 10 минут видит старое состояние.
+    globalThis.__hwCache = null
+    const args = ['-m', 'pip', 'install', '--no-input', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu128']
+    const child = spawn(py, args, { cwd: process.cwd(), windowsHide: true })
+    const push = (chunk) => {
+      for (const raw of String(chunk).split(/\r?\n/)) {
+        const line = raw.trim()
+        if (!line) continue
+        INST.lines.push(line.slice(0, 200))
+        if (INST.lines.length > 40) INST.lines.shift()
+      }
+    }
+    child.stdout.on('data', push)
+    child.stderr.on('data', push)
+    child.on('error', (e) => { INST.error = String(e && e.message || e).slice(0, 200); INST.running = false; INST.done = true })
+    child.on('close', (code) => {
+      INST.running = false
+      INST.done = true
+      globalThis.__hwCache = null
+      if (code === 0) INST.needsRestart = true
+      else if (!INST.error) INST.error = 'pip завершился с кодом ' + code
+    })
+    return json(res, 202, { ok: true, started: true, backend, downloadMb: opt.downloadMb })
+  }
+
+  if (url.pathname === '/hardware/install') return json(res, 200, publicInstall())
+
+  // Железо и рекомендация по нагрузке: мастер первого запуска спрашивает один раз.
+  // nvidia-smi — подпроцесс, поэтому ответ кэшируется; железо за сессию не меняется.
+  if (url.pathname === '/hardware') {
+    if (!globalThis.__hwCache || Date.now() - globalThis.__hwCache.at > 10 * 60 * 1000) {
+      globalThis.__hwCache = { at: Date.now(), body: hardwareReport() }
+    }
+    return json(res, 200, globalThis.__hwCache.body)
+  }
 
   if (url.pathname === '/features') {
     try { return json(res, 200, JSON.parse(fs.readFileSync(FEATURES, 'utf8'))) } catch { return json(res, 200, {}) }
