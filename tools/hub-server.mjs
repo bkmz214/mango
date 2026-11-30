@@ -10,7 +10,7 @@ import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSea
 import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, buildWhy, RECENT_DAYS } from './rank.mjs'
-import { openCatalog, countWithVectors, findByKey, findByDeezerId, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
+import { openCatalog, countTracks, countWithVectors, findByKey, findByDeezerId, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru.mjs'
 import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
@@ -26,6 +26,9 @@ import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
 import { hardwareReport, optionsFor, detectHardware, gpuDir } from './hardware.mjs'
+import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed } from './first-run-seed.mjs'
+import { searchSeeds } from './catalog-seed.mjs'
+import { embedMissing } from './catalog-embed.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
 import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
 import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang } from './lang.mjs'
@@ -36,6 +39,9 @@ import { artistMatches } from './grow-sources.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
 const PORT = 4540
+
+// Эмбеддер: один адрес на весь хаб. Без него засев останавливается на треках.
+const EMBED_URL = process.env.EMBEDDER_URL || 'http://127.0.0.1:8090'
 // Настройки: data/config.json, env или автопоиск. Файл создаётся при первом запуске,
 // чтобы пользователю было что править.
 ensureConfigFile()
@@ -1204,6 +1210,61 @@ async function ndRestJson(base, auth, q) {
     return json(res, 202, { ok: true, started: true, backend, downloadMb: opt.downloadMb })
   }
 
+// --- засев каталога на первом запуске ---
+// Друг получал 150 треков за сутки (/grow: GROW_CAP=150 раз в 24 часа) и до 2000
+// доходил за 13 дней. Волне на 150 треках не из чего строить цепочки, поэтому
+// на первом запуске засеиваем жанровый каталог из seeds.txt и считаем векторы.
+if (url.pathname === '/seed' && req.method === 'POST') {
+  const db = getCatalog()
+  if (!db) return json(res, 503, { ok: false, error: 'каталог недоступен' })
+  const st = publicSeed()
+  if (st.running) return json(res, 200, { ok: true, already: true, ...st })
+  const queries = readSeedQueries()
+  if (!queries.length) return json(res, 400, { ok: false, error: 'нет seeds.txt' })
+  json(res, 202, { ok: true, started: true, queries: queries.length })
+  // В фоне: 40 запросов к iTunes и тысячи векторов идут минутами.
+  runFirstRunSeed({
+    db,
+    queries,
+    seed: (d, o) => searchSeeds(d, o),
+    // Снимаем паузу: засев — фоновая работа, и ждать, пока человек перестанет
+    // слушать, нельзя (на паузе он висел бы бесконечно).
+    embed: async (d, o) => {
+      try { await fetch(EMBED_URL + '/resume', { method: 'POST', signal: AbortSignal.timeout(4000) }) } catch { /* эмбеддер не поднят */ }
+      return embedMissing(d, { ...o, serviceUrl: EMBED_URL })
+    },
+    log: (m) => console.log('[seed]', m),
+  }).catch((e) => console.error('[seed]', e && e.message))
+  return
+}
+if (url.pathname === '/seed') return json(res, 200, publicSeed())
+
+// Автозасев: каталог почти пуст — значит человек здесь впервые. Ждём минуту,
+// чтобы старт приложения не спорил с засевом за процессор и сеть.
+setTimeout(function autoSeedTick() {
+  try {
+    const db = getCatalog()
+    if (db && needsSeed(countTracks(db)) && !publicSeed().running && !publicSeed().done) {
+      const queries = readSeedQueries()
+      if (queries.length) {
+        console.log('[seed] каталог почти пуст — засеиваю', queries.length, 'жанров')
+        runFirstRunSeed({
+          db,
+          queries,
+          seed: (d, o) => searchSeeds(d, o),
+          // Снимаем паузу: засев — фоновая работа, и ждать, пока человек перестанет
+          // слушать, нельзя (на паузе он висел бы бесконечно).
+          embed: async (d, o) => {
+            try { await fetch(EMBED_URL + '/resume', { method: 'POST', signal: AbortSignal.timeout(4000) }) } catch { /* эмбеддер не поднят */ }
+            return embedMissing(d, { ...o, serviceUrl: EMBED_URL })
+          },
+          log: (m) => console.log('[seed]', m),
+        }).catch((e) => console.error('[seed]', e && e.message))
+      }
+    }
+  } catch { /* засев не должен ронять хаб */ }
+}, 60 * 1000).unref()
+
   if (url.pathname === '/hardware/install') return json(res, 200, publicInstall())
 
   // Железо и рекомендация по нагрузке: мастер первого запуска спрашивает один раз.
@@ -1408,9 +1469,11 @@ if (url.pathname === '/ym-import' && req.method === 'POST') {
   return
 }
 
-  if (url.pathname === '/search') {
-  markPlayback()
-    const q = (url.searchParams.get('q') || '').trim()
+if (url.pathname === '/search') {
+  // markPlayback здесь стоял по ошибке: поиск — не воспроизведение. Каждый
+  // запрос продлевал окно «идёт звук» на минуту, и фоновый эмбеддинг (в том
+  // числе засев каталога на первом запуске) не работал у активного человека.
+  const q = (url.searchParams.get('q') || '').trim()
     if (!q) return json(res, 200, { results: [] })
     // Кэш ключуется и флагом noAi: иначе отфильтрованная выдача одного режима
     // отдавалась другому, и тумблер «скрывать ИИ» переставал работать после
@@ -2246,6 +2309,7 @@ const GROW = (globalThis.__grow ||= { running: false, at: 0, added: 0, failed: 0
 // Потолок одного прогона: каталог растёт раз в сутки, и без предела один
 // прогон по поискам и плейлистам заливал бы сотни случайных треков за раз.
 const GROW_CAP = Math.max(1, Number(process.env.GROW_CAP || 150))
+
 
 /**
  * Затравки пополнения: что человек выбрал сам, а не что играло фоном.

@@ -3,6 +3,7 @@ import './setup.css'
 import { hubSetupConfig, hubSetupSave, hubHardware, type SetupConfig, type HardwareReport } from '../api'
 import './hardware.css'
 import HardwareCard from './HardwareCard'
+import { hubSeedStart, hubSeedState, type SeedState } from '../api'
 
 /**
  * Мастер первого запуска. Показывается, пока /config отдаёт непустой `missing`.
@@ -65,10 +66,31 @@ export default function Setup({ onDone }: Props) {
   const [badField, setBadField] = useState('')
   const [note, setNote] = useState('')
   const [hw, setHw] = useState<HardwareReport | null>(null)
+  // Засев каталога: на пустом каталоге первый запуск без него даёт 150 треков
+  // и волну из «того же самого». Спрашиваем состояние и, если ещё не начат, стартуем.
+  const [seed, setSeed] = useState<SeedState | null>(null)
 
   // Железо спрашиваем параллельно с конфигом: отдельный эндпоинт, и на старом
   // хабе его может не быть — тогда карточки просто не будет.
   useEffect(() => { hubHardware().then(setHw).catch(() => {}) }, [])
+
+  useEffect(() => {
+    let alive = true
+    let timer = 0
+    const tick = async () => {
+      const st = await hubSeedState()
+      if (!alive) return
+      if (st) {
+        setSeed(st)
+        // Начинаем сами, только если хаб ещё ничего не делал: повторный запуск
+        // поверх готового засева заливал бы каталог заново.
+        if (!st.running && !st.done && !st.startedAt) void hubSeedStart()
+        if (st.running) timer = window.setTimeout(tick, 2000)
+      }
+    }
+    void tick()
+    return () => { alive = false; if (timer) window.clearTimeout(timer) }
+  }, [])
 
   useEffect(() => {
     hubSetupConfig().then((c) => {
@@ -136,6 +158,20 @@ export default function Setup({ onDone }: Props) {
         </div>
 
         {hw && <HardwareCard hw={hw} />}
+
+        {seed && (
+          <div className="setup-seed">
+            <div className="setup-seed-title">Наполняю каталог</div>
+            <div className="setup-seed-sub">
+              {seed.done
+                ? (seed.error ? seed.error : 'Готово: ' + seed.added + ' треков, векторов ' + seed.embedded)
+                : seed.phase === 'embed'
+                  ? 'Считаю векторы: ' + seed.embedded + ' из ' + seed.total + ' — на видеокарте это минуты'
+                  : 'Ищу треки по жанрам: +' + seed.added + (seed.total ? ' из ' + seed.total : '')}
+            </div>
+            {seed.running && <div className="setup-seed-bar"><i style={{ width: (seed.total ? Math.min(100, (seed.phase === 'embed' ? seed.embedded : seed.added) / Math.max(1, seed.total) * 100) : 8) + '%' }} /></div>}
+          </div>
+        )}
 
         {missing.length > 0 && (
           <div className="setup-todo">

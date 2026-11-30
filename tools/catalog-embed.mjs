@@ -50,9 +50,10 @@ async function defaultEmbed(previewUrl, serviceUrl, model) {
  * Досчитывает векторы трекам каталога, у которых их нет.
  * @returns {Promise<{done: number, failed: number, remaining: number}>}
  */
-export async function embedMissing(db, { batch = 50, concurrency = 2, serviceUrl = 'http://127.0.0.1:8090', model = 'unknown', embed = defaultEmbed, log = () => {} }) {
+export async function embedMissing(db, { batch = 50, concurrency = 2, serviceUrl = 'http://127.0.0.1:8090', model = 'unknown', embed = defaultEmbed, log = () => {}, onProgress = null, maxPausedWaits = 8 }) {
   let done = 0;
   let failed = 0;
+  let pausedWaits = 0;
 
   // Тесты подставляют свой embed: тогда идём поштучно, без HTTP-батча.
   const useBatch = embed === defaultEmbed;
@@ -70,6 +71,7 @@ export async function embedMissing(db, { batch = 50, concurrency = 2, serviceUrl
             const body = await embed(row.preview_url, serviceUrl, model);
             setVector(db, row.id, body.vec, model === 'unknown' ? body.model || 'unknown' : model);
             done += 1;
+            if (onProgress) onProgress(done);
           } catch (err) {
             failed += 1;
             if (/\b422\b/.test(String(err.message))) db.prepare('UPDATE tracks SET preview_url = NULL WHERE id = ?').run(row.id);
@@ -95,10 +97,19 @@ export async function embedMissing(db, { batch = 50, concurrency = 2, serviceUrl
 
     const st = await embedderState(serviceUrl);
     if (st.paused) {
-      // Идёт воспроизведение: уступаем дорогу, не жарим GPU и сеть.
+      // Идёт воспроизведение: уступаем дорогу, не жарим GPU и сеть. Но не вечно:
+      // раньше цикл ждал бесконечно, и засев на первом запуске просто висел,
+      // если человек слушал музыку. Через maxPausedWaits выходим — остаток
+      // досчитает /grow или следующий запуск.
+      pausedWaits += 1;
+      if (pausedWaits > maxPausedWaits) {
+        log('эмбеддер на паузе слишком долго — останавливаюсь, остаток досчитается позже');
+        break;
+      }
       await sleep(15000);
       continue;
     }
+    pausedWaits = 0;
 
     const urls = rows.map((r) => r.preview_url).filter(Boolean);
     let body;
@@ -119,6 +130,7 @@ export async function embedMissing(db, { batch = 50, concurrency = 2, serviceUrl
       if (item && Array.isArray(item.vec) && item.vec.length) {
         setVector(db, row.id, item.vec, model === 'unknown' ? item.model || 'unknown' : model);
         done += 1;
+        if (onProgress) onProgress(done);
       } else {
         failed += 1;
         const errText = (body.failed || []).find((f) => f.url === row.preview_url)?.error || 'нет вектора';

@@ -58,6 +58,21 @@
   color: var(--txt);
 }
 
+/* --- засев каталога на первом запуске --- */
+.setup-seed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-2);
+}
+.setup-seed-title { font-size: 13px; font-weight: 600; }
+.setup-seed-sub { font-size: 12px; color: var(--txt-3); }
+.setup-seed-bar { height: 4px; border-radius: 2px; background: var(--bg-3); overflow: hidden; margin-top: var(--s-1); }
+.setup-seed-bar i { display: block; height: 100%; background: var(--accent); transition: width .3s ease; }
+
 /* --- чего не хватает --- */
 .setup-todo {
   display: flex;

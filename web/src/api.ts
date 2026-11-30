@@ -1019,6 +1019,30 @@ export type InstallState = {
   tail: string[]
 }
 
+/** Состояние засева каталога на первом запуске (GET /seed). */
+export type SeedState = {
+  running: boolean
+  phase: string
+  added: number
+  skipped: number
+  failed: number
+  embedded: number
+  remaining: number
+  total: number
+  startedAt: number
+  done: boolean
+  error: string
+}
+
+/** Запустить засев: жанровый каталог + векторы. Идёт фоном на хабе. */
+export async function hubSeedStart(): Promise<{ ok: boolean; started?: boolean; already?: boolean; error?: string; queries?: number }> {
+  try { return JSON.parse(await hubCall('/seed', '{}')) } catch (e: any) { return { ok: false, error: String((e && e.message) || e) } }
+}
+
+export async function hubSeedState(): Promise<SeedState | null> {
+  try { return JSON.parse(await hubCall('/seed')) } catch { return null }
+}
+
 /** GET /hardware — детект железа и рекомендация по нагрузке. */
 export async function hubHardware(): Promise<HardwareReport | null> {
   try { return JSON.parse(await hubCall('/hardware')) } catch { return null }
