@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-30 18:31:13 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-30 19:01:59 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -65,3 +65,4 @@
 - 2026-11-28 13:23:45 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · UI-аудит живой сборки: 25 замечаний, закрыты все P0/P1 и почти весь P2. Подсказки why вынесены в fixed-слой (useTipLayer), меню получило kind track/album/playlist + переименование и удаление плейлиста, общий useDismiss (Esc/фокус/скролл), .field вместо .btn на input, плашка офлайн-Navidrome, hero в два ряда, скроллбар рейла. Коммит a8c037d; build ok, 202/202, автоаудит 0 замечаний на 1440/1280/980. Отчёт docs/DESIGN-AUDIT-UI-2026-11-28.md
 - 2026-11-30 16:19:44 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · docs/AUDIT-2026-11-30.md: аудит трёх слоёв (пайплайн/фронт/конкуренты) субагентами. Замеры: 507 тестов 0 fail, build 981мс, судья 57/4731. Два P0: (1) wave-catalog.mjs:368 многопрофильная ветка игнорирует внешний profile — blendProfiles(prior) из hub-server.mjs:2926 выбрасывается, онбординг не влияет; (2) wave-catalog.mjs:462 ранний return без excludeIds — лестница деградации возвращает услышанное. Фронт: App2.tsx:2585 лайк чужого трека при hideAi (lib[i] vs libItems), ошибки сети неотличимы от пустоты. Плюс: MangoMusic.exe от 21.11 внутри index-GfVQrgy7.js, а dist index-N5qP9zin.js — exe отстал на 129 коммитов.
 - 2026-11-30 18:31:13 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · wave-catalog: prior в мультипрофиле + excludeIds в ветке без профиля (P0-1/P0-2), 537 тестов, медиана 57 без изменений
+- 2026-11-30 19:01:59 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · hardware: torch ставится в embedder/.venv-gpu через --target + проверка импорта перед переключением; рабочий venv не меняется (0 изменённых записей), 541 тест
