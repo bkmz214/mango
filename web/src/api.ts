@@ -1016,6 +1016,10 @@ export type InstallState = {
   needsRestart: boolean
   /** Импорт torch прошёл проверку: папка переключена только после неё. */
   verified?: boolean
+  /** Сколько мегабайт уже лежит в папке установки — по этому считается полоса. */
+  sizeMb?: number
+  /** Сколько будет в готовом виде. */
+  expectedMb?: number
   tail: string[]
 }
 

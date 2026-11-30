@@ -13,7 +13,7 @@ import { fmtSize } from './HardwareCard'
  */
 export default function HardwareSettings() {
   const [hw, setHw] = useState<HardwareReport | null>(null)
-  const [install, setInstall] = useState<{ running: boolean; error: string; needsRestart: boolean; verified?: boolean; tail: string[] } | null>(null)
+  const [install, setInstall] = useState<{ running: boolean; error: string; needsRestart: boolean; verified?: boolean; sizeMb?: number; expectedMb?: number; tail: string[] } | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
@@ -69,7 +69,20 @@ export default function HardwareSettings() {
             {canInstall && (
               install?.running
                 ? <div className="set-hw-opt-progress">
-                    Скачиваю… {install.tail.slice(-1).map((l, i) => <span key={i} className="set-hw-log">{l}</span>)}
+                    {/* Прогресс по байтам на диске: pip процент не отдаёт, а размер
+                        папки установки растёт честно. */}
+                    {install.expectedMb ? (
+                      <>
+                        <div className="set-hw-bar">
+                          <i style={{ width: Math.max(2, Math.min(99, Math.round((install.sizeMb || 0) / install.expectedMb * 100))) + '%' }} />
+                        </div>
+                        <span className="set-hw-pct">
+                          {Math.min(99, Math.round((install.sizeMb || 0) / install.expectedMb * 100))}%
+                          {' · '}{((install.sizeMb || 0) / 1024).toFixed(1)} из {(install.expectedMb / 1024).toFixed(1)} ГБ
+                        </span>
+                      </>
+                    ) : <span>Скачиваю…</span>}
+                    {install.tail.slice(-1).map((l, i) => <span key={i} className="set-hw-log">{l}</span>)}
                   </div>
                 : install?.needsRestart
                   ? <div className="set-hw-opt-done">

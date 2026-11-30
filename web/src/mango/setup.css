@@ -58,6 +58,9 @@
   color: var(--txt);
 }
 
+/* Обязательное поле: звёздочка только когда пароля ещё нет. */
+.setup-req { color: var(--accent); margin-left: 4px; }
+
 /* --- засев каталога на первом запуске --- */
 .setup-seed {
   display: flex;

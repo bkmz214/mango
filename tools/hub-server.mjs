@@ -25,7 +25,7 @@ import { buildWaveLadder } from './wave-ladder.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
-import { hardwareReport, optionsFor, detectHardware, gpuDir } from './hardware.mjs'
+import { hardwareReport, optionsFor, detectHardware, gpuDir, OPTIONS } from './hardware.mjs'
 import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed } from './first-run-seed.mjs'
 import { searchSeeds } from './catalog-seed.mjs'
 import { embedMissing } from './catalog-embed.mjs'
@@ -97,6 +97,23 @@ let seq = 0
 let indexing = null
 
 // Статус установки в том виде, в каком его видит фронт: без внутренних полей.
+/** Сколько мегабайт уже лежит в папке установки: это и есть прогресс. */
+function dirSizeMb(dir) {
+  if (!dir) return 0
+  let total = 0
+  const walk = (p) => {
+    let entries = []
+    try { entries = fs.readdirSync(p, { withFileTypes: true }) } catch { return }
+    for (const e of entries) {
+      const full = path.join(p, e.name)
+      if (e.isDirectory()) walk(full)
+      else { try { total += fs.statSync(full).size } catch { /* файл исчез — не беда */ } }
+    }
+  }
+  walk(dir)
+  return Math.round(total / 1048576)
+}
+
 function publicInstall() {
   const i = globalThis.__hwInstall || {}
   return {
@@ -109,6 +126,9 @@ function publicInstall() {
     verified: Boolean(i.verified),
     // Последние строки pip: по ним видно, что процесс жив, а не завис.
     tail: (i.lines || []).slice(-6),
+    // Настоящий прогресс: pip не даёт процент, зато даёт байты на диске.
+    sizeMb: dirSizeMb(i.dir || ""),
+    expectedMb: i.expectedMb || 0,
   }
 }
 function readJsonBody(req, max = 32768) {
@@ -1154,6 +1174,8 @@ async function ndRestJson(base, auth, q) {
     INST.error = ''
     INST.needsRestart = false
     INST.verified = false
+    INST.dir = staging
+    INST.expectedMb = OPTIONS.torch.installedMb
     // Кэш /hardware помнит «torch не установлен» — после установки он обязан
     // пересчитаться, иначе человек 10 минут видит старое состояние.
     globalThis.__hwCache = null
@@ -1203,6 +1225,7 @@ async function ndRestJson(base, auth, q) {
       INST.lines.push('проверка: torch ' + detail)
       INST.running = false
       INST.done = true
+      INST.dir = target
       INST.verified = true
       INST.needsRestart = true
       globalThis.__hwCache = null

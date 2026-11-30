@@ -109,6 +109,9 @@ export default function Setup({ onDone }: Props) {
   }, [])
 
   const missing = useMemo(() => cfg?.missing ?? [], [cfg])
+  // Пароля нет вовсе — значит поле обязательное. Если он уже сохранён, пустое
+  // поле значит «не менять» (иначе «сохранить» без ввода стёрло бы рабочее).
+  const needsPassword = missing.includes('navidrome.password')
 
   const patch = useCallback(() => {
     const out: Record<string, Record<string, string>> = {}
@@ -124,6 +127,12 @@ export default function Setup({ onDone }: Props) {
   }, [form])
 
   const save = useCallback(async () => {
+    // Без пароля Navidrome не подключится, и «Сохранить» молча ничего не даст.
+    if (needsPassword && !String(form.password || '').trim()) {
+      setError('Впиши пароль Navidrome — без него библиотека останется пустой')
+      setBadField('navidrome.password')
+      return
+    }
     setBusy(true)
     setError('')
     setBadField('')
@@ -191,7 +200,10 @@ export default function Setup({ onDone }: Props) {
             const bad = badField === f.section + '.' + f.key
             return (
               <label key={f.key} className="setup-field" htmlFor={id}>
-                <span className="setup-label">{f.label}</span>
+                <span className="setup-label">
+                  {f.label}
+                  {f.secret && needsPassword && <span className="setup-req" aria-hidden="true">*</span>}
+                </span>
                 <input
                   id={id}
                   className={'setup-input' + (bad ? ' bad' : '')}
@@ -212,7 +224,7 @@ export default function Setup({ onDone }: Props) {
         {note && <div className="setup-msg ok">{note}</div>}
 
         <div className="setup-foot">
-          <button className="setup-btn" onClick={save} disabled={busy}>
+          <button className="setup-btn" onClick={save} disabled={busy || (needsPassword && !String(form.password || '').trim())}>
             {busy ? 'Проверяю…' : 'Сохранить и проверить'}
           </button>
           <span className="setup-foot-note">Пустое поле = поискать автоматически</span>

@@ -199,6 +199,12 @@
   color: var(--txt-2);
 }
 
+/* Настоящий прогресс установки: байты на диске против ожидаемого объёма. */
+.set-hw-opt-progress { display: flex; flex-direction: column; gap: 6px; min-width: 220px; }
+.set-hw-bar { height: 5px; border-radius: 3px; background: var(--bg-3); overflow: hidden; }
+.set-hw-bar i { display: block; height: 100%; background: var(--accent); transition: width .4s ease; }
+.set-hw-pct { font-size: 11.5px; color: var(--txt-2); font-variant-numeric: tabular-nums; }
+
 .set-hw-opt-done {
   color: var(--orange);
 }
