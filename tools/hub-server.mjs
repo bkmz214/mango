@@ -2994,9 +2994,10 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     const global = buildProfile(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
     if (global && global.vec) profile = blendProfiles(global, profile)
   }
+  let prior = null
   if (!noProfile && !seedId && !opts.seedVec) {
     // Онбординг — prior, поведение вытесняет его по мере evidence (3 трека не перебивают выбор).
-    let prior = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
+    prior = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
     if (!(prior && prior.vec)) {
       try {
         const choice = readChoice(path.join(process.cwd(), 'data', 'onboarding.json'))
@@ -3012,7 +3013,7 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   let multi = null
   if (!noProfile && !seedId && !opts.seedVec) {
     try {
-      const built = buildProfiles(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+      const built = buildProfiles(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs })
       if (built && built.profiles && built.profiles.length > 1) multi = built.profiles
     } catch { /* не смогли — работаем одним профилем */ }
   }
@@ -3075,7 +3076,7 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   }
   // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
   const rows = rankCatalog(db, {
-    profile, profiles: multi, limit,
+    profile, profiles: multi, prior, limit,
     trends, trendBoost: trends && trends.size ? 0.05 : 0,
     langMults,
     // Диапазон лет — только как мягкая добавка, без фильтра по году.

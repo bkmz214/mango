@@ -363,7 +363,7 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, affinity = null, affinityBoost = AFFINITY_BOOST }) {
+export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, affinity = null, affinityBoost = AFFINITY_BOOST }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -395,7 +395,12 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       // станция «90-е» отдавала бы весь каталог — ветка идёт мимо фильтра.
       // yearMults — по той же причине, что langs и yearFrom: без него
       // многопрофильная ветка шла мимо сигнала и теряла его молча.
-      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, affinity, affinityBoost });
+      // prior (онбординг) — не «ещё одно направление»: в многопрофильной ветке
+      // внешний profile раньше выбрасывался целиком, и первый выбор вкуса не
+      // влиял ни на что. Примешиваем его к каждому направлению, а не к общему
+      // центроиду: так направления остаются раздельными и не сходятся в «среднее».
+      const pv = prior && prior.vec ? blendProfiles(prior, p) : p;
+      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, affinity, affinityBoost });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -462,9 +467,11 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
   if (!profile) {
     // Без профиля порядка нет: отдаём детерминированную выборку, а не «популярность»,
     // которой в каталоге на самом деле нет.
+    // excludeIds обязателен и здесь: это последний рубеж лестницы деградации, и без
+    // проверки он возвращал ровно то, что человек только что услышал или забанил.
     return m.meta
       .map((row, i) => ({ row, i }))
-      .filter(({ row }) => ok(row))
+      .filter(({ row }) => ok(row) && !excludeIds.has(row.id))
       .map(({ row, i }) => ({ row, h: (row.id * 2654435761) % 4294967296, i }))
       .sort((a, b) => a.h - b.h)
       .slice(0, limit)

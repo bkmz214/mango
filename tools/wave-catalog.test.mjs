@@ -286,3 +286,40 @@ test('умный подбор: разбросанное свежее окно н
   const shares = profiles.map((x) => x.share).sort((a, b) => b - a);
   assert.ok(shares[0] - shares[1] < 0.25, `при разбросе доли должны быть близки: ${shares.join('/')}`);
 });
+
+test('без профиля excludeIds всё равно соблюдается (последний рубеж лестницы)', () => {
+  const db = freshDb('noprofile-exclude');
+  const ids = [];
+  for (let i = 0; i < 12; i += 1) ids.push(addTrack(db, 'A' + i, 't' + i, [1, 0.1 * i, 0]));
+  const banned = new Set(ids.slice(0, 6));
+  const res = rankCatalog(db, { profile: null, limit: 12, excludeIds: banned });
+  assert.ok(res.length > 0, 'без профиля выдача не пустая');
+  assert.equal(res.filter((r) => banned.has(r.id)).length, 0, 'забаненное вернулось');
+  // и без excludeIds выборка та же по составу — проверка на порядок не завязана
+  const all = rankCatalog(db, { profile: null, limit: 12 });
+  assert.equal(all.length, 12);
+});
+
+test('prior (онбординг) влияет на многопрофильную выдачу', () => {
+  const db = freshDb('profiles-prior');
+  const rap = [];
+  const jazz = [];
+  const techno = [];
+  for (let i = 0; i < 6; i += 1) {
+    rap.push(addTrack(db, 'Rap' + i, 'r' + i, [1, 0.02 * i, 0, 0]));
+    jazz.push(addTrack(db, 'Jazz' + i, 'j' + i, [0, 0.02 * i, 1, 0]));
+    techno.push(addTrack(db, 'Tec' + i, 't' + i, [0, 0.02 * i, 0, 1]));
+  }
+  // Направления задаём руками: тест про ветку с profiles, а не про кластеризацию.
+  const profiles = [
+    { vec: Float32Array.from([1, 0, 0, 0]), evidence: 2, share: 0.5, topArtists: [] },
+    { vec: Float32Array.from([0, 0, 1, 0]), evidence: 2, share: 0.5, topArtists: [] },
+  ];
+  const plain = rankCatalog(db, { profiles, limit: 12, perArtist: 2 });
+  assert.equal(plain.filter((r) => r.artist.startsWith('Tec')).length, 0, 'без prior техно быть не должно');
+  // prior тянет к техно — направление, которого в истории нет вообще
+  const prior = { vec: Float32Array.from([0, 0, 0, 1]), evidence: 10, topArtists: [] };
+  const withPrior = rankCatalog(db, { profiles, prior, limit: 12, perArtist: 2 });
+  assert.notDeepEqual(withPrior.map((r) => r.id), plain.map((r) => r.id), 'prior не повлиял на выдачу');
+  assert.ok(withPrior.filter((r) => r.artist.startsWith('Tec')).length > 0, 'prior должен подтянуть техно');
+});
