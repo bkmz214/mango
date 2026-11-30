@@ -84,7 +84,8 @@ export default function Setup({ onDone }: Props) {
         setSeed(st)
         // Начинаем сами, только если хаб ещё ничего не делал: повторный запуск
         // поверх готового засева заливал бы каталог заново.
-        if (!st.running && !st.done && !st.startedAt) void hubSeedStart()
+        // Только когда каталог почти пуст: st.needed считает хаб.
+        if (st.needed && !st.running && !st.done && !st.startedAt) void hubSeedStart()
         if (st.running) timer = window.setTimeout(tick, 2000)
       }
     }
@@ -159,7 +160,7 @@ export default function Setup({ onDone }: Props) {
 
         {hw && <HardwareCard hw={hw} />}
 
-        {seed && (
+        {seed && (seed.running || seed.startedAt > 0 || seed.error) && (
           <div className="setup-seed">
             <div className="setup-seed-title">Наполняю каталог</div>
             <div className="setup-seed-sub">

@@ -1237,7 +1237,12 @@ if (url.pathname === '/seed' && req.method === 'POST') {
   }).catch((e) => console.error('[seed]', e && e.message))
   return
 }
-if (url.pathname === '/seed') return json(res, 200, publicSeed())
+if (url.pathname === '/seed') {
+  const db = getCatalog()
+  // needed решает фронт: на полном каталоге засев не нужен, и мастер не должен
+  // дёргать /seed сам — иначе другу зальёт лишнее поверх готового каталога.
+  return json(res, 200, { ...publicSeed(), needed: Boolean(db && needsSeed(countTracks(db))) })
+}
 
 // Автозасев: каталог почти пуст — значит человек здесь впервые. Ждём минуту,
 // чтобы старт приложения не спорил с засевом за процессор и сеть.

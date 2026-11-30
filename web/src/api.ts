@@ -1032,6 +1032,8 @@ export type SeedState = {
   startedAt: number
   done: boolean
   error: string
+  /** Нужен ли засев: false на полном каталоге — засев не запускаем. */
+  needed?: boolean
 }
 
 /** Запустить засев: жанровый каталог + векторы. Идёт фоном на хабе. */
