@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-28 13:23:45 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-11-30 16:19:44 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -63,3 +63,4 @@
 - 2026-11-27 21:40:32 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Хвосты микса закрыты: покрытие векторами 49/49 (лимит эмбеддера 8->24 МБ, EMBEDDER_MAX_BYTES), обложки в карточках (MixTrack.cover + artUrl). Handoff обновлён: функционал закрыт, дальше дизайн. Коммиты 236be7f, eb46033
 - 2026-11-27 22:09:53 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Аудит перед дизайном: 8 багов починено (d16104f) — падение хаба на async-ошибке, фантомы в /mix, дизлайки в /wave, кэши на globalThis, таймауты чартов. Разведка 18 конкурентов. docs/AUDIT-2026-11-28.md (e892001). node 127/127, python 7/7
 - 2026-11-28 13:23:45 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · UI-аудит живой сборки: 25 замечаний, закрыты все P0/P1 и почти весь P2. Подсказки why вынесены в fixed-слой (useTipLayer), меню получило kind track/album/playlist + переименование и удаление плейлиста, общий useDismiss (Esc/фокус/скролл), .field вместо .btn на input, плашка офлайн-Navidrome, hero в два ряда, скроллбар рейла. Коммит a8c037d; build ok, 202/202, автоаудит 0 замечаний на 1440/1280/980. Отчёт docs/DESIGN-AUDIT-UI-2026-11-28.md
+- 2026-11-30 16:19:44 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · docs/AUDIT-2026-11-30.md: аудит трёх слоёв (пайплайн/фронт/конкуренты) субагентами. Замеры: 507 тестов 0 fail, build 981мс, судья 57/4731. Два P0: (1) wave-catalog.mjs:368 многопрофильная ветка игнорирует внешний profile — blendProfiles(prior) из hub-server.mjs:2926 выбрасывается, онбординг не влияет; (2) wave-catalog.mjs:462 ранний return без excludeIds — лестница деградации возвращает услышанное. Фронт: App2.tsx:2585 лайк чужого трека при hideAi (lib[i] vs libItems), ошибки сети неотличимы от пустоты. Плюс: MangoMusic.exe от 21.11 внутри index-GfVQrgy7.js, а dist index-N5qP9zin.js — exe отстал на 129 коммитов.
