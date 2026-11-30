@@ -524,7 +524,14 @@ function dayJitter(key, salt) {
   return (((h >>> 0) % 1000) / 1000) * 0.02
 }
 
-const DAY_MS = 24 * 3600 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Подпись десятилетия: 1990 -> '90-е'. Та же форма, что у станций эр. */
+function decadeLabel(decade) {
+  const d = Number(decade) || 0
+  if (!d) return ''
+  return d < 2000 ? String(d).slice(2) + '-е' : String(d) + '-е'
+}
 
 /**
  * «Почему этот трек» — конкретика вместо ярлыка «похоже на твой вкус».
@@ -536,7 +543,7 @@ const DAY_MS = 24 * 3600 * 1000
  * Возвращает null, если объяснять нечем: UI обязан это уважать и не
  * выдумывать текст, иначе получится враньё про «слушал 12 раз».
  */
-export function buildWhy({ sim = 0, plays = 0, lastTrack = 0, lastArtist = 0, dislikes = 0, trend = 0, lang = '', langLabel = '', affinity = 0, now = Date.now() } = {}) {
+export function buildWhy({ sim = 0, plays = 0, lastTrack = 0, lastArtist = 0, dislikes = 0, trend = 0, lang = '', langLabel = '', affinity = 0, year = 0, decade = 0, now = Date.now() } = {}) {
   const s = Number(sim)
   if (!Number.isFinite(s)) return null
   const days = (ts) => (Number.isFinite(Number(ts)) && Number(ts) > 0 ? Math.floor((now - Number(ts)) / DAY_MS) : null)
@@ -563,6 +570,11 @@ export function buildWhy({ sim = 0, plays = 0, lastTrack = 0, lastArtist = 0, di
   // незачем: подпись с двоеточием читается верно для любого языка, включая иврит.
   if (lang && langLabel) parts.push('язык твоего профиля: ' + String(langLabel).toLowerCase())
   if (affinityW > 0) parts.push('артист рядом с теми, кого ты слушаешь')
+  // Год — сигнал диапазона, а не возраста: подпись говорит, что трек попал
+  // в эпоху, которую человек слушает чаще каталога, и не обещает большего.
+  const yearN = Number(year) || 0
+  const decadeN = Number(decade) || 0
+  if (decadeN) parts.push('твои годы: ' + decadeLabel(decadeN))
   if (artistLastDays != null && (lastPlayedDays == null || artistLastDays < lastPlayedDays)) {
     parts.push('артист был ' + (artistLastDays === 0 ? 'сегодня' : artistLastDays + ' дн. назад'))
   }
@@ -577,6 +589,9 @@ export function buildWhy({ sim = 0, plays = 0, lastTrack = 0, lastArtist = 0, di
     // Новые сигналы отдаём отдельными полями, а не только текстом: UI может
     // показать их значками, не разбирая строку.
     trend: trendW,
+    // Год и десятилетие: 0 — сигнала нет (трек без года или год не выделялся).
+    year: yearN,
+    decade: decadeN,
     lang: String(lang || ''),
     affinity: Math.round(affinityW * 1000) / 1000,
     text: parts.join(' · '),

@@ -2,6 +2,7 @@ import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog
 import { matrixFor, cosineAt, cosinePair, centerVector } from './vector-cache.mjs'
 // Вес события — общий с rank.mjs: иначе played_ratio считается по-разному в двух местах.
 import { eventWeight, cancelSkips, annotateSkips, READY_EVIDENCE, buildWhy } from './rank.mjs'
+import { decadeOfYear, yearBonus } from './year-signal.mjs'
 import { trackLang, langBonus, langLabel, langPenalty, LANG_BONUS_MAX } from './lang.mjs'
 import { artistKeyOf, affinityMap, AFFINITY_BOOST } from './artist-affinity.mjs'
 
@@ -362,7 +363,7 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, affinity = null, affinityBoost = AFFINITY_BOOST }) {
+export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, affinity = null, affinityBoost = AFFINITY_BOOST }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -392,7 +393,9 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
       // многопрофильная ветка шла мимо фильтра и молча теряла его.
       // yearFrom/yearTo обязателен по той же причине, что и langs: без него
       // станция «90-е» отдавала бы весь каталог — ветка идёт мимо фильтра.
-      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, affinity, affinityBoost });
+      // yearMults — по той же причине, что langs и yearFrom: без него
+      // многопрофильная ветка шла мимо сигнала и теряла его молча.
+      const part = rankCatalog(db, { profile: p, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, affinity, affinityBoost });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -484,7 +487,7 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
     if ((genreOk || langOk || eraOk) && !ok(m.meta[i])) { base[i] = Infinity; continue }
     base[i] = cosineAt(m, i, profileVec)
-    const signals = { cos: base[i], trend: 0, lang: '', langLabel: '', affinity: 0 }
+    const signals = { cos: base[i], trend: 0, lang: '', langLabel: '', affinity: 0, year: 0, decade: 0 }
     // Язык: только подъём, никогда не штраф. Считаем добавкой, а не множителем:
     // косинус бывает отрицательным, и умножение там работало бы наоборот.
     if (langMults && langMults.size) {
@@ -502,6 +505,26 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
         // английский получает 0.003 из потолка 0.02 — писать «язык твоего
         // профиля» почти на каждом треке значило бы выдавать шум за сигнал.
         if (Math.abs(bonus) >= LANG_BONUS_MAX / 2) { signals.lang = lang || ''; signals.langLabel = langLabel(lang) }
+      }
+    }
+    // Год выпуска: десятилетие, которого человек слушает больше, чем каталог,
+    // поднимается над соседями с почти таким же косинусом. Трек без года
+    // остаётся нейтральным (добавка 0), а не проваливается: год известен
+    // у 85% каталога, и метаданные не должны решать за вкус.
+    if (yearMults && yearMults.size) {
+      const meta = m.meta[i]
+      const y = Number(meta.release_year) || 0
+      const dec = y ? decadeOfYear(y) : 0
+      if (dec) {
+        const mult = yearMults.get(dec)
+        if (mult !== undefined) {
+          const bonus = yearBonus(mult)
+          if (bonus > 0) {
+            base[i] += bonus
+            signals.year = y
+            signals.decade = dec
+          }
+        }
       }
     }
     // «Популярно сейчас»: добавка к оценке, а не отдельный источник выдачи.
@@ -622,7 +645,7 @@ export function rankCatalog(db, { profile, profiles, limit = 20, perArtist = 2, 
           return buildWhy({
             sim: sig.cos, plays: null,
             trend: sig.trend, lang: sig.lang, langLabel: sig.langLabel,
-            affinity: sig.affinity,
+            affinity: sig.affinity, year: sig.year, decade: sig.decade,
           })
         })(),
       },

@@ -28,6 +28,7 @@ import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.m
 import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
 import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang } from './lang.mjs'
 import { eraStationList, ERA_STATION_MIN } from './release-year.mjs'
+import { yearProfile, yearMultipliers, catalogYearShares } from './year-signal.mjs'
 import { affinityMap, affinitySeeds, graphReserve } from './artist-affinity.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
@@ -2748,6 +2749,51 @@ if (url.pathname === '/history') {
  * профиль уже наказал его минусом за скип. Теперь скип трек не «услышанным» не
  * делает, а вернувшийся и дослушанный трек — делает.
  */
+// Год трека по id каталога: кэш на прогон, потому что волна зовёт это на
+// каждое событие истории. Без кэша это N запросов в SQLite на каждый /wave.
+const catalogYearCache = (globalThis.__catalogYearCache ||= { at: 0, byId: null, byKey: null, stamp: '' })
+function catalogYearMaps(db) {
+  const now = Date.now()
+  let stamp = ''
+  try {
+    const info = db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS mx, COALESCE(SUM(release_year), 0) AS sy FROM tracks').get()
+    stamp = info.n + ':' + info.mx + ':' + info.sy
+  } catch { stamp = '' }
+  // Пересобираем, только если каталог изменился или кэш старше 5 минут:
+  // бэкфилл года идёт пачками, и каждый новый год должен подхватываться.
+  if (catalogYearCache.byId && catalogYearCache.stamp === stamp && now - catalogYearCache.at < 5 * 60 * 1000) return catalogYearCache
+  const byId = new Map()
+  const byKey = new Map()
+  try {
+    for (const r of db.prepare('SELECT id, key, release_year FROM tracks WHERE release_year > 0').all()) {
+      const y = Number(r.release_year) || 0
+      if (!y) continue
+      byId.set(Number(r.id), y)
+      if (r.key) byKey.set(String(r.key), y)
+    }
+  } catch { /* пустой каталог */ }
+  catalogYearCache.at = now
+  catalogYearCache.stamp = stamp
+  catalogYearCache.byId = byId
+  catalogYearCache.byKey = byKey
+  return catalogYearCache
+}
+
+function catalogYearOf(id) {
+  const db = getCatalog()
+  if (!db) return 0
+  try { return catalogYearMaps(db).byId.get(Number(id)) || 0 } catch { return 0 }
+}
+
+function catalogYearOfKey(artist, title) {
+  const db = getCatalog()
+  if (!db) return 0
+  try {
+    const k = normalizeKey(artist, title)
+    return catalogYearMaps(db).byKey.get(k) || 0
+  } catch { return 0 }
+}
+
 function heardIds(db, events, days = 14) {
   const now = Date.now()
   let byKey = null
@@ -2915,6 +2961,28 @@ function catalogWave(events, limit, seedParam, opts = {}) {
       langs = topLangs(lp, 3)
     } catch { langMults = null; langs = [] }
   }
+  // Год выпуска: диапазон, в котором человек слушает, — мягкая добавка.
+  // Не фильтр и не полка по возрасту: возраст мы не знаем, а историю видим.
+  // Пока событий с годом мало, yearMultipliers вернёт пустую карту и волна
+  // работает ровно так же, как без года.
+  let yearMults = null
+  if (!noProfile) {
+    try {
+      const yearOfEvent = (ev) => {
+        const cid = Number(ev && ev.catalogId)
+        if (Number.isFinite(cid) && cid > 0) {
+          const y = catalogYearOf(cid)
+          if (y) return y
+        }
+        // События без catalogId сверяем по ключу трека: у каталога ключ
+        // artist|title нормализован, поэтому это дешёвая сверка по карте.
+        return catalogYearOfKey(ev && ev.artist, ev && ev.title)
+      }
+      const yp = yearProfile(eventsWithDislikes(events), eventWeight, yearOfEvent)
+      yearMults = yearMultipliers(yp, catalogYearShares(matrixFor(db).meta))
+      if (!yearMults.size) yearMults = null
+    } catch { yearMults = null }
+  }
   // Похожие артисты: тот же принцип — мягкая добавка, не фильтр. Граф знает
   // соседей любимых артистов из Deezer, и трек соседа почти наверняка в жанре,
   // но поднимать его выше собственного вкуса нельзя: у 76% артистов каталога
@@ -2932,6 +3000,8 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     profile, profiles: multi, limit,
     trends, trendBoost: trends && trends.size ? 0.05 : 0,
     langMults,
+    // Диапазон лет — только как мягкая добавка, без фильтра по году.
+    yearMults,
     affinity,
     // heardDays: 14 по умолчанию, 7 и null — ступени ослабления фильтра услышанного.
     // heardIds с days=null фильтр снимает (скип трек не прячет, это уже решено там).
