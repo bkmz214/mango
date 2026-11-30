@@ -67,3 +67,7 @@ embedder/models/
 
 # временные скрипты прогонов (patch-*, cdp-*) — не версионируются
 _tmp/
+
+# Бинарники приложения (ffmpeg ~200 МБ, встроенный Python с yt-dlp ~46 МБ).
+# В git не едут: ставятся `node tools/fetch-runtime.mjs`.
+bin/

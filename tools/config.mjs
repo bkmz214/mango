@@ -52,13 +52,28 @@ export function findExecutable(name, extraDirs = []) {
   return ''
 }
 
-/** ffmpeg: PATH → C:\ffmpeg\bin → рядом с проектом. */
+/** Где приложение держит свои бинарники (navidrome, а теперь и ffmpeg). */
+export function runtimeDir() {
+  const base = process.env.LOCALAPPDATA || ''
+  return base ? path.join(base, 'MangoMusic', 'runtime') : ''
+}
+
+/**
+ * ffmpeg: сначала СВОЯ сборка, потом PATH и системная папка.
+ *
+ * Порядок именно такой: у друга в PATH может стоять старая версия или не быть
+ * ничего. Своя статическая сборка (bin/ffmpeg.exe, без DLL) даёт предсказуемое
+ * поведение, а разнобой версий ломал конвертацию на его машине.
+ */
 export function detectFfmpeg() {
-  return findExecutable('ffmpeg', [
-    'C:\\ffmpeg\\bin',
-    path.join(ROOT, 'bin'),
-    path.join(ROOT, 'ffmpeg', 'bin'),
-  ])
+  const name = WIN ? 'ffmpeg.exe' : 'ffmpeg'
+  const own = [path.join(ROOT, 'bin'), path.join(ROOT, 'ffmpeg', 'bin'), runtimeDir()].filter(Boolean)
+  for (const dir of own) {
+    const full = path.join(dir, name)
+    if (exists(full)) return full
+  }
+  // Последняя попытка: то, что человек поставил сам.
+  return findExecutable('ffmpeg', ['C:\\ffmpeg\\bin'])
 }
 
 export function detectFfprobe() {
@@ -89,8 +104,17 @@ function hasYtDlp(python) {
   return ok
 }
 
+/** Python и yt-dlp, которые едут вместе с приложением. */
+export function bundledPython() {
+  const p = path.join(ROOT, 'bin', 'python', WIN ? 'python.exe' : 'bin/python3')
+  return exists(p) ? p : ''
+}
+
 export function detectPython() {
   const candidates = [
+    // Своя сборка — первой: у друга может не быть Python вовсе, а версия yt-dlp
+    // должна быть предсказуемой. embeddable-питон не требует установки.
+    bundledPython(),
     path.join(ROOT, 'embedder', '.venv', WIN ? 'Scripts\\python.exe' : 'bin/python'),
     path.join(ROOT, '.venv', WIN ? 'Scripts\\python.exe' : 'bin/python'),
     findExecutable('python', WIN ? ['C:\\Python313', 'C:\\Python312', 'C:\\Python311'] : []),
@@ -100,11 +124,16 @@ export function detectPython() {
   // чтобы ошибка была понятной («yt_dlp не установлен»), а не «python не найден».
   // Проба стоит ~1 с (холодный Python), поэтому результат кэшируем на диск.
   const cached = readProbeCache().python
-  // Кэшу доверяем, если файл на месте: повторная проба стоит ~1 с. Если yt_dlp
-  // потом удалят, ошибка вылезет при первом же вызове yt-dlp — это понятнее, чем тишина.
-  if (cached && candidates.includes(cached) && exists(cached)) return cached
+  // Порядок важнее кэша: кэш только снимает повторную пробу с того же кандидата,
+  // но не даёт более позднему кандидату обогнать более ранний. Иначе после
+  // появления своей сборки кэш продолжал отдавать системный Python.
   for (const c of candidates) {
-    if (hasYtDlp(c)) { writeProbeCache({ python: c }); return c }
+    if (!exists(c)) continue
+    const ok = c === cached ? true : hasYtDlp(c)
+    if (ok) {
+      if (c !== cached) writeProbeCache({ python: c })
+      return c
+    }
   }
   return candidates.find((c) => exists(c)) || ''
 }
