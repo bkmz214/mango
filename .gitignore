@@ -6,6 +6,9 @@ web/node_modules/
 web/dist/
 web/src-tauri/target/
 embedder/.venv/
+# Быстрый режим: torch ставится отдельно от рабочего venv (2.7 ГБ)
+embedder/.venv-gpu/
+embedder/.venv-gpu.tmp/
 
 # runtime data (музыка, БД, кэши) — не версионируется
 data/

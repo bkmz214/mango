@@ -25,7 +25,7 @@ import { buildWaveLadder } from './wave-ladder.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
-import { hardwareReport, optionsFor, detectHardware } from './hardware.mjs'
+import { hardwareReport, optionsFor, detectHardware, gpuDir } from './hardware.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
 import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
 import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang } from './lang.mjs'
@@ -100,6 +100,7 @@ function publicInstall() {
     done: Boolean(i.done),
     error: i.error || "",
     needsRestart: Boolean(i.needsRestart),
+    verified: Boolean(i.verified),
     // Последние строки pip: по ним видно, что процесс жив, а не завис.
     tail: (i.lines || []).slice(-6),
   }
@@ -1130,10 +1131,15 @@ async function ndRestJson(base, auth, q) {
     const opt = optionsFor(detectHardware()).find((o) => o.id === backend)
     if (!opt || !opt.available) return json(res, 400, { ok: false, error: (opt && opt.reason) || 'недоступно' })
     if (opt.installed) return json(res, 200, { ok: true, already: true, installed: true })
-    // Именно venv эмбеддера, а не pyBin(): pyBin — это Python для yt-dlp,
-    // и torch, поставленный туда, эмбеддер не увидит.
+    // Python рабочего venv — только чтобы запустить pip. Ставим НЕ в него:
+    // torch идёт в отдельную папку embedder/.venv-gpu, рабочий venv не меняется
+    // вообще. Оборванная загрузка на 2.7 ГБ оставит приложение с эмбеддером.
     const py = path.join(process.cwd(), 'embedder', '.venv', 'Scripts', 'python.exe')
     if (!fs.existsSync(py)) return json(res, 503, { ok: false, error: 'не найден python эмбеддера' })
+    const target = gpuDir()
+    // Ставим во временную папку и переименовываем только после проверки:
+    // недокачанный torch не должен выглядеть как установленный.
+    const staging = target + '.tmp'
     INST.running = true
     INST.backend = backend
     INST.startedAt = Date.now()
@@ -1141,10 +1147,12 @@ async function ndRestJson(base, auth, q) {
     INST.done = false
     INST.error = ''
     INST.needsRestart = false
+    INST.verified = false
     // Кэш /hardware помнит «torch не установлен» — после установки он обязан
     // пересчитаться, иначе человек 10 минут видит старое состояние.
     globalThis.__hwCache = null
-    const args = ['-m', 'pip', 'install', '--no-input', 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu128']
+    try { fs.rmSync(staging, { recursive: true, force: true }) } catch { /* мусор от прошлой попытки */ }
+    const args = ['-m', 'pip', 'install', '--no-input', '--target', staging, 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu128']
     const child = spawn(py, args, { cwd: process.cwd(), windowsHide: true })
     const push = (chunk) => {
       for (const raw of String(chunk).split(/\r?\n/)) {
@@ -1156,13 +1164,42 @@ async function ndRestJson(base, auth, q) {
     }
     child.stdout.on('data', push)
     child.stderr.on('data', push)
-    child.on('error', (e) => { INST.error = String(e && e.message || e).slice(0, 200); INST.running = false; INST.done = true })
-    child.on('close', (code) => {
+    const fail = (msg) => {
+      INST.error = String(msg).slice(0, 300)
       INST.running = false
       INST.done = true
       globalThis.__hwCache = null
-      if (code === 0) INST.needsRestart = true
-      else if (!INST.error) INST.error = 'pip завершился с кодом ' + code
+      try { fs.rmSync(staging, { recursive: true, force: true }) } catch { /* не смогли — не страшно */ }
+    }
+    child.on('error', (e) => fail(String((e && e.message) || e)))
+    child.on('close', (code) => {
+      if (code !== 0) return fail('pip завершился с кодом ' + code)
+      // Проверяем тем же Python и тем же способом, каким его увидит эмбеддер:
+      // папка в конце sys.path. Импорт не прошёл — установки не было.
+      let ok = false
+      let detail = ''
+      try {
+        const probe = 'import sys; sys.path.append(r"' + staging + '")' +
+          '; import torch; print(torch.__version__, torch.cuda.is_available())'
+        const out = execFileSync(py, ['-c', probe], { timeout: 180000, windowsHide: true, encoding: 'utf8' })
+        detail = String(out || '').trim()
+        ok = true
+      } catch (e) {
+        detail = String((e && e.message) || e)
+      }
+      if (!ok) return fail('torch не импортируется: ' + detail)
+      try {
+        fs.rmSync(target, { recursive: true, force: true })
+        fs.renameSync(staging, target)
+      } catch (e) {
+        return fail('не удалось переключить папку: ' + String((e && e.message) || e))
+      }
+      INST.lines.push('проверка: torch ' + detail)
+      INST.running = false
+      INST.done = true
+      INST.verified = true
+      INST.needsRestart = true
+      globalThis.__hwCache = null
     })
     return json(res, 202, { ok: true, started: true, backend, downloadMb: opt.downloadMb })
   }

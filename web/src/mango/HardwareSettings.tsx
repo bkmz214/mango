@@ -13,7 +13,7 @@ import { fmtSize } from './HardwareCard'
  */
 export default function HardwareSettings() {
   const [hw, setHw] = useState<HardwareReport | null>(null)
-  const [install, setInstall] = useState<{ running: boolean; error: string; needsRestart: boolean; tail: string[] } | null>(null)
+  const [install, setInstall] = useState<{ running: boolean; error: string; needsRestart: boolean; verified?: boolean; tail: string[] } | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
@@ -72,7 +72,9 @@ export default function HardwareSettings() {
                     Скачиваю… {install.tail.slice(-1).map((l, i) => <span key={i} className="set-hw-log">{l}</span>)}
                   </div>
                 : install?.needsRestart
-                  ? <div className="set-hw-opt-done">Установлено. Перезапусти приложение.</div>
+                  ? <div className="set-hw-opt-done">
+                      {install.verified ? 'Установлено и проверено. Перезапусти приложение.' : 'Установлено. Перезапусти приложение.'}
+                    </div>
                   : <button className="btn" disabled={busy} onClick={() => start('torch')}>
                       {busy ? 'Начинаю…' : 'Установить'}
                     </button>
@@ -85,7 +87,8 @@ export default function HardwareSettings() {
       {(err || install?.error) && <div className="set-hw-err">{err || install?.error}</div>}
       <div className="set-note">
         Быстрый режим требует NVIDIA. Скачивание идёт с download.pytorch.org — VPN не нужен.
-        Уже посчитанные векторы остаются годными при переключении.
+        Ставится в отдельную папку рядом с эмбеддером: если загрузка оборвётся,
+        приложение продолжит работать как раньше. Уже посчитанные векторы остаются годными.
       </div>
     </div>
   )

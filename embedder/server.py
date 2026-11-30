@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import pathlib
+import sys
 import tempfile
 import threading
 import time
@@ -35,6 +36,26 @@ CACHE_DIR = pathlib.Path(os.environ.get("EMBEDDER_CACHE", HERE.parent / ".tmp" /
 # Веса модели (~2,5 ГБ) храним в проекте: запись в %USERPROFILE%\.cache блокируется песочницей.
 os.environ.setdefault("HF_HOME", os.environ.get("EMBEDDER_HF_HOME", str(HERE.parent / ".hf")))
 os.environ.setdefault("HF_HUB_CACHE", str(pathlib.Path(os.environ["HF_HOME"]) / "hub"))
+
+
+# Быстрый режим ставится в ОТДЕЛЬНУЮ папку, а не в рабочий venv: неудачная
+# загрузка torch на 2.7 ГБ не должна оставлять приложение без эмбеддера.
+# Папка подключается к sys.path ПОСЛЕДНЕЙ: torch из неё виден, а numpy,
+# onnxruntime и muq по-прежнему берутся из venv — их версии не перетираются.
+GPU_DIR = HERE / ".venv-gpu"
+
+
+def _use_gpu_dir() -> bool:
+    """Подключить torch из .venv-gpu, если он там уже стоит."""
+    if not (GPU_DIR / "torch").is_dir():
+        return False
+    p = str(GPU_DIR)
+    if p not in sys.path:
+        sys.path.append(p)
+    return True
+
+
+GPU_DIR_ACTIVE = _use_gpu_dir()
 
 
 class EmbedRequest(BaseModel):

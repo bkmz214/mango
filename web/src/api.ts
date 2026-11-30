@@ -1014,6 +1014,8 @@ export type InstallState = {
   done: boolean
   error: string
   needsRestart: boolean
+  /** Импорт torch прошёл проверку: папка переключена только после неё. */
+  verified?: boolean
   tail: string[]
 }
 

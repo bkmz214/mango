@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { detectGpus, recommendFor, fmtHours, detectHardware, optionsFor, detectDisk, fingerprint, upgradeBanner, readHwState, writeHwState, hardwareReport } from './hardware.mjs';
+import { detectGpus, recommendFor, fmtHours, detectHardware, optionsFor, detectDisk, fingerprint, upgradeBanner, readHwState, writeHwState, hardwareReport, hasTorch, gpuDir } from './hardware.mjs';
 
 test('detectGpus: разбирает вывод nvidia-smi', () => {
   const run = () => 'NVIDIA GeForce GTX 1650, 4096\nNVIDIA GeForce RTX 5070, 12227\n';
@@ -212,4 +212,36 @@ test('hardwareReport: persist:false не пишет в data/', () => {
   assert.equal(r.recommendation.backend, 'onnx');
   assert.equal(r.banner, null);
   assert.ok(Array.isArray(r.options));
+});
+
+
+// --- torch ставится в отдельную папку, рабочий venv не трогаем ---
+
+test('gpuDir: быстрый режим живёт отдельно от рабочего venv', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mango-hw-gpu-'));
+  const dir = gpuDir({ root });
+  assert.equal(dir, join(root, 'embedder', '.venv-gpu'));
+  assert.ok(!dir.includes(join('.venv', 'Lib')), 'это не рабочий venv');
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('hasTorch: находит torch в отдельной папке', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mango-hw-gpu2-'));
+  mkdirSync(join(gpuDir({ root }), 'torch'), { recursive: true });
+  assert.equal(hasTorch({ root }), true);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('hasTorch: старые сборки с torch в рабочем venv тоже считаются установленными', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mango-hw-gpu3-'));
+  mkdirSync(join(root, 'embedder', '.venv', 'Lib', 'site-packages', 'torch'), { recursive: true });
+  assert.equal(hasTorch({ root }), true);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('hasTorch: пустая папка установки не выдаёт себя за torch', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mango-hw-gpu4-'));
+  mkdirSync(gpuDir({ root }), { recursive: true });
+  assert.equal(hasTorch({ root }), false);
+  rmSync(root, { recursive: true, force: true });
 });

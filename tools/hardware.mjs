@@ -103,10 +103,25 @@ export function detectGpus({ run = null } = {}) {
   }
 }
 
-/** Стоит ли torch в venv эмбеддера: без него CUDA-путь недоступен. */
+/**
+ * Куда ставится быстрый режим. Отдельная папка, а не рабочий venv: установка
+ * на 2.7 ГБ не должна оставлять приложение без эмбеддера, если оборвётся.
+ * Эмбеддер подключает её к sys.path последней — см. embedder/server.py.
+ */
+export function gpuDir({ root = ROOT } = {}) {
+  return path.join(root, 'embedder', '.venv-gpu')
+}
+
+/** Стоит ли torch: сначала смотрим отдельную папку, потом рабочий venv (старые сборки). */
 export function hasTorch({ root = ROOT } = {}) {
-  const base = path.join(root, 'embedder', '.venv', WIN ? 'Lib\\site-packages' : 'lib/python3/site-packages')
-  try { return fs.statSync(path.join(base, 'torch')).isDirectory() } catch { return false }
+  const bases = [
+    gpuDir({ root }),
+    path.join(root, 'embedder', '.venv', WIN ? 'Lib\\site-packages' : 'lib/python3/site-packages'),
+  ]
+  for (const base of bases) {
+    try { if (fs.statSync(path.join(base, 'torch')).isDirectory()) return true } catch { /* нет — идём дальше */ }
+  }
+  return false
 }
 
 /** Есть ли ONNX-модель: без неё CPU-путь тоже не заработает. */
