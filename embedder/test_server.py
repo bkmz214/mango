@@ -94,3 +94,32 @@ def test_max_bytes_covers_real_library_files():
     важно, что он выше самого большого трека библиотеки и всё ещё ограничен."""
     assert server.MAX_BYTES > 9 * 1024 * 1024, "лимит снова режет обычные mp3"
     assert server.MAX_BYTES <= 64 * 1024 * 1024, "лимит вырос до «качай что угодно»"
+
+def test_cpu_path_does_not_need_torch_or_muq():
+    """Базовый набор зависимостей едет без torch: 5 ГБ всем подряд незачем.
+
+    Быстрый режим ставится в отдельную .venv-gpu, поэтому ONNX-путь обязан
+    работать при полностью недоступных torch/muq/transformers. Так и есть:
+    они импортируются лениво, внутри MuqEmbedder. Проверяем это хуком на
+    __import__, а не на глаз — иначе регрессия всплывёт только у друга.
+    """
+    import builtins
+    import importlib
+
+    blocked = ("torch", "muq", "transformers", "nnAudio", "x_clip")
+    real = builtins.__import__
+
+    def guard(name, *args, **kwargs):
+        if str(name).split(".")[0] in blocked:
+            raise ImportError("blocked: " + name)
+        return real(name, *args, **kwargs)
+
+    builtins.__import__ = guard
+    try:
+        sys.modules.pop("server", None)
+        module = importlib.import_module("server")
+        assert module.pick_backend() == "onnx", "без torch должен выбираться ONNX"
+    finally:
+        builtins.__import__ = real
+        sys.modules.pop("server", None)
+        importlib.import_module("server")

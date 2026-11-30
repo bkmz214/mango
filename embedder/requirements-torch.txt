@@ -1,0 +1,7 @@
+# Дополнение к базовому набору: путь через MuQ на torch/CUDA.
+# Ставится в ОТДЕЛЬНУЮ папку .venv-gpu (кнопкой в настройках приложения):
+#   .venv\Scripts\python.exe -m pip install --target .venv-gpu -r requirements-torch.txt \
+#     --extra-index-url https://download.pytorch.org/whl/cu128
+# muq тянет torch/torchaudio сам, отдельно их указывать не нужно.
+muq==0.1.0
+transformers>=4.49

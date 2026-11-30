@@ -265,3 +265,13 @@
   gap: var(--s-2);
   flex-shrink: 0;
 }
+
+/* «Удалить» рядом с «используется»: удаление — не главное действие, поэтому тихое. */
+.set-hw-opt-on { display: flex; align-items: center; gap: 10px; }
+.set-hw-remove {
+  padding: 2px 8px; font-size: 11px; border-radius: 6px; cursor: pointer;
+  background: transparent; color: var(--txt-3); border: 1px solid var(--line);
+}
+.set-hw-remove:hover:not(:disabled) { color: var(--txt); border-color: var(--txt-3); }
+.set-hw-remove:disabled { opacity: .5; cursor: default; }
+.set-hw-ok { font-size: 12px; color: var(--accent); margin-top: 6px; }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { hubHardware, hubInstallStart, hubInstallState, type HardwareReport } from '../api'
+import { hubHardware, hubInstallStart, hubInstallRemove, hubInstallState, type HardwareReport } from '../api'
 import { fmtSize } from './HardwareCard'
 
 /**
@@ -16,6 +16,7 @@ export default function HardwareSettings() {
   const [install, setInstall] = useState<{ running: boolean; error: string; needsRestart: boolean; verified?: boolean; sizeMb?: number; expectedMb?: number; tail: string[] } | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [ok, setOk] = useState('')
 
   const load = useCallback(() => { hubHardware().then(setHw).catch(() => {}) }, [])
   useEffect(load, [load])
@@ -92,12 +93,34 @@ export default function HardwareSettings() {
                       {busy ? 'Начинаю…' : 'Установить'}
                     </button>
             )}
-            {o.installed && <div className="set-hw-opt-on">используется</div>}
+            {o.installed && (
+              <div className="set-hw-opt-on">
+                используется
+                {/* Удаление необязательного режима: человек поставил и передумал —
+                    должен уметь вернуть. Векторы и рабочий venv не трогаются. */}
+                {!install?.running && (
+                  <button
+                    className="set-hw-remove"
+                    disabled={busy}
+                    onClick={async () => {
+                      if (!window.confirm('Удалить быстрый режим? Освободится около 5 ГБ. Векторы и настройки останутся, разбор пойдёт через процессор.')) return
+                      setBusy(true); setErr(''); setOk('')
+                      const r = await hubInstallRemove()
+                      setBusy(false)
+                      if (!r.ok) { setErr(r.error || 'не удалось удалить'); return }
+                      setOk('Удалено ' + Math.round((r.removedMb || 0) / 1024 * 10) / 10 + ' ГБ. Перезапусти приложение.')
+                      load()
+                    }}
+                  >Удалить</button>
+                )}
+              </div>
+            )}
           </div>
         )
       })}
 
       {(err || install?.error) && <div className="set-hw-err">{err || install?.error}</div>}
+      {!!ok && <div className="set-hw-ok">{ok}</div>}
       <div className="set-note">
         Быстрый режим требует NVIDIA. Скачивание идёт с download.pytorch.org — VPN не нужен.
         Ставится в отдельную папку рядом с эмбеддером: если загрузка оборвётся,

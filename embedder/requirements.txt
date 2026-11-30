@@ -1,11 +1,9 @@
-# Mango Music — embeddings service
-# torch/torchaudio ставятся отдельно с CUDA-индексом:
-#   .venv\Scripts\pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
-muq==0.1.0
-librosa>=0.10
-soundfile>=0.12
-numpy>=1.26
+# Mango Music — сервис эмбеддингов, БАЗОВЫЙ набор (быстрый режим на CPU).
+# Здесь нет torch: он тянется вместе с muq и добавляет 5 ГБ. Быстрый режим
+# ставится отдельно, в embedder/.venv-gpu — см. requirements-torch.txt.
 fastapi>=0.115
 uvicorn>=0.32
-pytest>=8.3
+numpy>=1.26
+onnxruntime>=1.18
 httpx>=0.27
+pytest>=8.3

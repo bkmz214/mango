@@ -1180,7 +1180,15 @@ async function ndRestJson(base, auth, q) {
     // пересчитаться, иначе человек 10 минут видит старое состояние.
     globalThis.__hwCache = null
     try { fs.rmSync(staging, { recursive: true, force: true }) } catch { /* мусор от прошлой попытки */ }
-    const args = ['-m', 'pip', 'install', '--no-input', '--target', staging, 'torch', 'torchaudio', '--index-url', 'https://download.pytorch.org/whl/cu128']
+    // Ставим весь набор быстрого режима, а не только torch: muq (модель MuQ)
+    // в базовый venv больше не входит — он и приносил 5 ГБ torch всем подряд.
+    // torch/torchaudio берём с CUDA-индекса, остальное — с pypi, отсюда два индекса.
+    const reqFile = path.join(process.cwd(), 'embedder', 'requirements-torch.txt')
+    const args = fs.existsSync(reqFile)
+      ? ['-m', 'pip', 'install', '--no-input', '--target', staging, '-r', reqFile,
+        '--extra-index-url', 'https://download.pytorch.org/whl/cu128']
+      : ['-m', 'pip', 'install', '--no-input', '--target', staging, 'torch', 'torchaudio',
+        '--index-url', 'https://download.pytorch.org/whl/cu128']
     const child = spawn(py, args, { cwd: process.cwd(), windowsHide: true })
     const push = (chunk) => {
       for (const raw of String(chunk).split(/\r?\n/)) {
@@ -1292,6 +1300,23 @@ setTimeout(function autoSeedTick() {
     }
   } catch { /* засев не должен ронять хаб */ }
 }, 60 * 1000).unref()
+
+  // --- удаление быстрого режима ---
+  // Человек поставил и передумал — должен уметь вернуть. Удаляем ТОЛЬКО свою
+  // папку .venv-gpu: рабочий venv и уже посчитанные векторы остаются как были.
+  if (url.pathname === '/hardware/install' && req.method === 'DELETE') {
+    const INST = (globalThis.__hwInstall ||= {})
+    if (INST.running) return json(res, 409, { ok: false, error: 'установка ещё идёт — дождись или перезапусти приложение' })
+    const dir = gpuDir()
+    if (!fs.existsSync(dir)) return json(res, 200, { ok: true, already: true, removedMb: 0 })
+    const before = dirSizeMb(dir)
+    try { fs.rmSync(dir, { recursive: true, force: true }) }
+    catch (e) { return json(res, 500, { ok: false, error: 'не смог удалить: ' + String((e && e.message) || e).slice(0, 160) }) }
+    Object.assign(INST, { done: false, verified: false, needsRestart: true, dir: '', error: '' })
+    // Кэш /hardware помнил «torch установлен» — после удаления он обязан пересчитаться.
+    globalThis.__hwCache = null
+    return json(res, 200, { ok: true, removed: true, removedMb: before, needsRestart: true })
+  }
 
   if (url.pathname === '/hardware/install') return json(res, 200, publicInstall())
 

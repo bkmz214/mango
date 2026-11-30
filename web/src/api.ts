@@ -1055,6 +1055,14 @@ export async function hubHardware(): Promise<HardwareReport | null> {
 }
 
 /** GET /hardware/install — как идёт установка быстрого режима. */
+/**
+ * Удалить быстрый режим. Сносится только своя папка .venv-gpu: рабочий
+ * venv и уже посчитанные векторы остаются, поэтому удаление безопасно.
+ */
+export async function hubInstallRemove(): Promise<{ ok: boolean; error?: string; removedMb?: number; needsRestart?: boolean }> {
+  try { return JSON.parse(await hubCall('/hardware/install', '{}', 'DELETE')) } catch (e: any) { return { ok: false, error: String((e && e.message) || e) } }
+}
+
 export async function hubInstallState(): Promise<InstallState | null> {
   try { return JSON.parse(await hubCall('/hardware/install')) } catch { return null }
 }
