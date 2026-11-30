@@ -395,9 +395,30 @@ export async function hubCall(path: string, body?: string, method?: string): Pro
           : await tauri.core.invoke('hub_get', { url: 'http://127.0.0.1:4540' + path })
       }
       const r = await fetch('http://127.0.0.1:4540' + path, body || method ? { method: method || 'POST', body } : undefined)
-      return await r.text()
-    } catch (e) {
-      lastErr = String(e)
+      // HTTP-статус — тоже ответ, и очень разный: 500 «источник упал» и 200 «нет
+      // результатов» раньше выглядели одинаково, и фронт показывал «ты ничего
+      // не ввёл» вместо «хаб сломался». Пустое тело успехом не считается.
+      if (!r.ok) {
+        let detail = ''
+        try { detail = (await r.text()).slice(0, 300) } catch { /* тело не прочитать — не важно */ }
+        const err: any = new Error(r.status >= 500
+          ? 'Хаб отвечает ошибкой (' + r.status + ')' + (detail ? ': ' + detail : '')
+          : 'Запрос отклонён (' + r.status + ')' + (detail ? ': ' + detail : ''))
+        err.status = r.status
+        err.hub = true
+        // 4xx — наша ошибка в запросе, повтор её не исправит.
+        if (r.status < 500) throw err
+        lastErr = err.message
+        await new Promise((res) => setTimeout(res, 600))
+        continue
+      }
+      const text = await r.text()
+      if (!text.trim()) throw new Error('Хаб ответил пустотой')
+      return text
+    } catch (e: any) {
+      if (e && e.status && e.status < 500) throw e
+      // Браузерное «Failed to fetch» человеку не говорит ничего — говорим, что не так.
+      lastErr = e && e.name === 'TypeError' ? 'Хаб не отвечает' : String(e && e.message ? e.message : e)
       await new Promise((res) => setTimeout(res, 600))
     }
   }
@@ -597,14 +618,14 @@ export async function hubHealth(): Promise<boolean> {
   }
 }
 
+/**
+ * Поиск в каталоге и внешних источниках. Ошибка больше не схлопывается в пустой
+ * массив: «хаб лёг» и «ничего не нашлось» — разные состояния, и человек должен
+ * видеть разницу, а не «Введи название и нажми Enter» на сломанном хабе.
+ */
 export async function hubSearch(q: string): Promise<HubMedia[]> {
-  try {
-    const raw = await hubCall(withNoAi('/search?q=' + encodeURIComponent(q)))
-    const j = JSON.parse(raw)
-    return j.results ?? []
-  } catch {
-    return []
-  }
+  const raw = await hubCall(withNoAi('/search?q=' + encodeURIComponent(q)))
+  return JSON.parse(raw).results ?? []
 }
 
 /** Быстрые подсказки для выпадашки: один вариант запроса, мало источников. */
@@ -618,12 +639,8 @@ export async function hubSuggest(q: string): Promise<HubMedia[]> {
 }
 
 export async function hubSearchYT(q: string): Promise<HubMedia[]> {
-  try {
-    const raw = await hubCall(withNoAi('/search-yt?q=' + encodeURIComponent(q)))
-    return JSON.parse(raw).results ?? []
-  } catch {
-    return []
-  }
+  const raw = await hubCall(withNoAi('/search-yt?q=' + encodeURIComponent(q)))
+  return JSON.parse(raw).results ?? []
 }
 
 export async function hubDownload(meta: HubMedia | string): Promise<string> {
@@ -774,8 +791,10 @@ export async function hubWaveDetail(limit = 20, seed?: string | number, scope: '
       error: j && typeof j.error === 'string' && j.error ? j.error : undefined,
       ready: Boolean(j && j.ready),
     }
-  } catch {
-    return { results: [], degraded: null }
+  } catch (e: any) {
+    // Не пустой ответ, а сбой: пустой список значит «треков больше нет», и
+    // вызывающий имеет право не считать его концом волны.
+    return { results: [], degraded: null, error: String((e && e.message) || 'хаб не отвечает') }
   }
 }
 

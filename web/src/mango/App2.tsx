@@ -14,7 +14,7 @@ import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from 
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
-  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWave, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
+  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
   type SourceProbe, type YmState,
 } from './../api'
@@ -521,6 +521,9 @@ export default function App2() {
   // Честная пометка деградации волны: какой ступенью пришлось расширить выдачу.
   // null — обычная волна, и тогда в полосе настроек ничего не добавляется.
   const [waveDegraded, setWaveDegraded] = useState<{ step: number; label: string } | null>(null)
+  // Сбой хаба — отдельное состояние, не пустая волна: иначе «хаб лёг» выглядит
+  // как «треков больше нет» и волна умирает до перезапуска.
+  const [waveError, setWaveError] = useState('')
 
   const [query, setQuery] = useState('')
   // Скрывать треки, помеченные как сгенерированные ИИ (по тегам файла).
@@ -536,6 +539,11 @@ export default function App2() {
   const [sHist, setSHist] = useState<string[]>([])
   const [searchFocus, setSearchFocus] = useState(false)
   const [results, setResults] = useState<HubMedia[]>([])
+  // Поиск знает, идёт ли он, был ли он вообще и чем кончился. Без этого сбой
+  // хаба и «ничего не нашлось» выглядели на экране одинаково.
+  const [searchBusy, setSearchBusy] = useState(false)
+  const [searchErr, setSearchErr] = useState('')
+  const [searched, setSearched] = useState(false)
 
   const [lib, setLib] = useState<Song[]>([])
   const [albums, setAlbums] = useState<Album[]>([])
@@ -1131,6 +1139,8 @@ export default function App2() {
       // Шаг деградации показываем только когда он был: обычная волна молчит.
       setWaveDegraded(rep.degraded)
       if (!rep.results.length) {
+        // Сбой и пустота — разные вещи: при сбое волна не «закончилась», её надо повторить.
+        setWaveError(rep.error || '')
         // Хаб сам скажет, что делать, если пусто по-настоящему (каталог и библиотека пусты).
         setNote(rep.error || (scopeArg === 'new' || waveScope === 'new' ? 'Новых треков не осталось — всё уже слушал' : 'Волна пуста — нет треков с векторами'))
         return
@@ -1139,6 +1149,7 @@ export default function App2() {
       const fresh = items.filter((x) => !recentRef.current.includes(x.key))
       setQueue(fresh.length >= 8 ? fresh : items)
       waveDeadRef.current = false
+      setWaveError('')
       setWaveQueue(true)
       setIdx(0); setPlaying(true); setTab('wave')
     } finally { setWaveLoading(false) }
@@ -1204,24 +1215,34 @@ export default function App2() {
     const before = queueRef.current
     const exclude = before.slice(-200).map((x) => (x.artist || '') + '|' + (x.title || ''))
     try {
-      const r = waveSeed?.kind === 'station' && waveSeed.stationId
-        ? await hubStation(waveSeed.stationId, 24, exclude)
-        : waveSeed?.kind === 'playlist' && waveSeed.playlistId
-        ? await hubWavePlaylist(waveSeed.playlistId, 24, exclude)
-        : waveSeed?.kind === 'track'
-          ? await hubWaveSeed(waveSeed.artist, waveSeed.title, 24, waveScope, novelty, waveSeed.scUrl, exclude, waveSaltRef.current)
-          : await hubWave(24, undefined, waveScope, novelty, exclude, waveSaltRef.current)
+      // Общая волна идёт через detail: у неё есть error, и сбой больше не
+      // выглядит как «треков больше нет». Станция и плейлист дают только список,
+      // поэтому для них пустоту проверяем живостью хаба ниже.
+      let r: HubMedia[] = []
+      let fail = ''
+      if (waveSeed?.kind === 'station' && waveSeed.stationId) r = await hubStation(waveSeed.stationId, 24, exclude)
+      else if (waveSeed?.kind === 'playlist' && waveSeed.playlistId) r = await hubWavePlaylist(waveSeed.playlistId, 24, exclude)
+      else if (waveSeed?.kind === 'track') r = await hubWaveSeed(waveSeed.artist, waveSeed.title, 24, waveScope, novelty, waveSeed.scUrl, exclude, waveSaltRef.current)
+      else {
+        const rep = await hubWaveDetail(24, undefined, waveScope, novelty, exclude, waveSaltRef.current)
+        r = rep.results
+        fail = rep.error || ''
+      }
       const seen = new Set(before.map((x) => x.key))
       const lastKey = before[before.length - 1]?.key
       // Повтор через день — норма, один и тот же трек подряд — уже нет.
       const add = r.map(hubToItem).filter((x) => !seen.has(x.key) && x.key !== lastKey)
       if (!add.length) {
+        // Сбой не убивает волну: флаг ставим только когда хаб жив и правда пуст.
+        if (!fail) fail = (await hubHealth()) ? '' : 'Хаб не отвечает'
+        if (fail) { setWaveError(fail); setNote(fail + ' — волна продолжится, когда он вернётся'); return }
         // Условие выхода обязательно: пустой ответ не должен дёргать хаб снова.
         waveDeadRef.current = true
         if (pendingNextRef.current) { pendingNextRef.current = false; setPlaying(false) }
         setNote('Волна закончилась — новых треков больше нет')
         return
       }
+      setWaveError('')
       setQueue((q) => [...q, ...add])
       if (pendingNextRef.current) {
         pendingNextRef.current = false
@@ -1508,6 +1529,9 @@ export default function App2() {
     if (!q) return
     const rid = ++searchReqRef.current
     setSuggOpen(false); setSugg([]); setTab('search'); setNote('ищу…')
+    // Три состояния вместо одного: ищем / пусто / сбой. Раньше сбой
+    // выглядел как «ничего не найдено» — и человек считал, что не так назвал трек.
+    setSearchBusy(true); setSearchErr(''); setSearched(true)
     try {
       const fast = await hubSearch(q)
       if (rid !== searchReqRef.current) return
@@ -1518,7 +1542,12 @@ export default function App2() {
       setResults([...fast, ...slow.filter((x) => !fast.some((y) => y.id === x.id))])
       setNote('каталог ' + fast.length + ' · youtube ' + slow.length)
       hubSearchAdd(q).then(() => hubSearches().then(setSHist).catch(() => {})).catch(() => {})
-    } catch (e) { if (rid === searchReqRef.current) setNote(String(e)) }
+    } catch (e: any) {
+      if (rid !== searchReqRef.current) return
+      const msg = String((e && e.message) || e)
+      setSearchErr(msg)
+      setNote(msg)
+    } finally { if (rid === searchReqRef.current) setSearchBusy(false) }
   }
 
   async function download(h: HubMedia) {
@@ -1527,9 +1556,13 @@ export default function App2() {
     setDlOpen(true)
     try {
       const jobId = await hubDownload(h)
+      // Пропуски считаем: хаб выкидывает задачи через 10 минут (JOB_TTL), и без
+      // счётчика опрос крутился до конца сессии каждые 1.2 с.
+      let miss = 0
       const timer = setInterval(async () => {
         const j = (await hubJobs()).find((x) => x.id === jobId)
-        if (!j) return
+        if (!j) { miss += 1; if (miss >= 5) clearInterval(timer); return }
+        miss = 0
         setDl((d) => d.map((x) => (x.id === id ? { ...x, pct: j.progress ?? (j.status === 'done' ? 100 : x.pct), status: j.status } : x)))
         if (j.status === 'done' || j.status === 'error') {
           clearInterval(timer)
@@ -1826,7 +1859,17 @@ export default function App2() {
   async function toggleStar(s: Song) {
     const v = !stars[s.id]
     setStars((m) => ({ ...m, [s.id]: v }))
-    try { await setStar(s.id, v) } catch { setStars((m) => ({ ...m, [s.id]: !v })) }
+    // «Мне нравится» держит свой список: без синхронной правки лайкнутый трек
+    // появлялся там только после перезагрузки библиотеки, а снятый — не исчезал.
+    setLikedList((list) => (v
+      ? (list.some((x) => x.id === s.id) ? list : [s, ...list])
+      : list.filter((x) => x.id !== s.id)))
+    try { await setStar(s.id, v) } catch {
+      setStars((m) => ({ ...m, [s.id]: !v }))
+      setLikedList((list) => (v
+        ? list.filter((x) => x.id !== s.id)
+        : (list.some((x) => x.id === s.id) ? list : [s, ...list])))
+    }
   }
 
   // --- import ---
@@ -1835,9 +1878,12 @@ export default function App2() {
     const r = await ymImport(link, 0)
     if (r.error) { setNote(r.error); return }
     setNote('Импорт: ' + (r.title || '') + ', треков ' + (r.count ?? 0))
+    let miss = 0
     const t = setInterval(async () => {
       const j: any = (await hubJobs()).find((x) => x.id === r.jobId)
-      if (!j) return
+      // Задача пропала из /jobs — это не повод опрашивать вечно.
+      if (!j) { miss += 1; if (miss >= 5) clearInterval(t); return }
+      miss = 0
       if (j.status === 'done' || j.status === 'error') { clearInterval(t); getAllSongs().then(setLib).catch(() => {}); setNote(j.log || 'готово') }
       else setNote('импорт ' + (j.progress ?? 0) + '%')
     }, 2500)
@@ -1903,6 +1949,15 @@ export default function App2() {
     setNote('')
   }
 
+  /** Строка трека — не кнопка, но с клавиатуры должна работать как кнопка. */
+  const rowKeys = (fn: () => void) => ({
+    role: 'button' as const,
+    tabIndex: 0,
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); fn() }
+    },
+  })
+
   // --- shortcuts ---
   // Space — пауза; ←/→ — перемотка 5 с, Shift+←/→ — 30 с; N/P — следующий/
   // предыдущий; ↑/↓ — громкость; M — выключить/включить звук.
@@ -1911,10 +1966,16 @@ export default function App2() {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return
-      if (el && el.closest && el.closest('button')) return
+      // Кнопки исключать нельзя: Chromium фокусирует их на mousedown, и после
+      // любого клика Space/←/→/N/P/M переставали работать, а Space заново
+      // нажимал последнюю кнопку вместо паузы.
+      if (el && el.closest && el.closest('input,textarea,[contenteditable],[role="menu"],[role="textbox"]')) return
       const step = e.shiftKey ? 30 : 5
       switch (e.code) {
-        case 'Space': e.preventDefault(); setPlaying((v) => !v); return
+        case 'Space':
+          // Нативный клик по сфокусированной кнопке важнее: иначе Space делал два дела сразу.
+          if (el && el.closest && el.closest('button,[role="button"]')) return
+          e.preventDefault(); setPlaying((v) => !v); return
         case 'Escape': setBig(false); setEqOpen(false); setDlOpen(false); return
         case 'ArrowRight': e.preventDefault(); playerActionsRef.current.seekBy(step); return
         case 'ArrowLeft': e.preventDefault(); playerActionsRef.current.seekBy(-step); return
@@ -2182,7 +2243,7 @@ export default function App2() {
               {verBusy && !versions.length && <div className="empty">Ищу версии…</div>}
               {!verBusy && !songVersions.length && <div className="empty">Версий не нашлось — ни в библиотеке, ни в источниках</div>}
               {songVersions.map((it, i) => (
-                <div key={it.key} className="track" onClick={() => playItem(songVersions, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview })}>
+                <div key={it.key} className="track" {...rowKeys(() => playItem(songVersions, i))} onClick={() => playItem(songVersions, i)} onContextMenu={(e) => openCtx(e, { key: it.key, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, preview: it.preview })}>
                   <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
                   <div className="cover" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} />
                   <div className="track-main">
@@ -2309,6 +2370,14 @@ export default function App2() {
                 </button>
               </div>
 
+              {/* Сбой хаба — не конец волны: говорим прямо и даём кнопку повтора. */}
+              {!!waveError && (
+                <div className="net-err" role="alert">
+                  <span>{waveError}</span>
+                  <button className="btn" onClick={() => startWave()}>Повторить</button>
+                </div>
+              )}
+
               {(mix === null || mixItems.length > 0) && (
                 <Rail
                   title={mix && !mix.ready ? 'Микс дня (разогрев)' : 'Микс дня'}
@@ -2431,7 +2500,7 @@ export default function App2() {
 
               <div className="rail-head"><div className="rail-title">Дальше в волне</div><div className="rail-more">{Math.max(0, queue.length - idx - 1)} треков</div></div>
               {queue.slice(idx + 1, idx + 9).map((it, i) => (
-                <div key={it.key} className="track" onClick={() => playItem(queue, idx + 1 + i)}>
+                <div key={it.key} className="track" {...rowKeys(() => playItem(queue, idx + 1 + i))} onClick={() => playItem(queue, idx + 1 + i)}>
                   <div className="track-num">{i + 1}</div>
                   <button className="cover cover-btn" aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }} />
                   <div className="track-main">
@@ -2517,7 +2586,16 @@ export default function App2() {
                   </button>
                 </div>
               ))}
-              {!results.length && <div className="empty">Введи название и нажми Enter</div>}
+              {searchBusy && !results.length && <div className="empty">Ищу…</div>}
+              {!!searchErr && (
+                <div className="net-err" role="alert">
+                  <span>{searchErr}</span>
+                  <button className="btn" onClick={() => runSearch()}>Повторить</button>
+                </div>
+              )}
+              {!searchBusy && !searchErr && !results.length && (
+                <div className="empty">{searched ? 'Ничего не нашлось — попробуй короче или латиницей' : 'Введи название и нажми Enter'}</div>
+              )}
             </>
           )}
 
@@ -2559,7 +2637,7 @@ export default function App2() {
                     const si = libItems.findIndex((it) => normWords(it.title) === normWords(s.title) && artistTags(it.artist).some((x) => tags.includes(x)))
                     const ri = si >= 0 ? si : libItems.findIndex((it) => normWords(it.title) === normWords(s.title))
                     return (
-                      <div key={'sim:' + s.artist + '|' + s.title} className="track" onClick={() => { if (ri >= 0) playItem(libItems, ri) }} style={{ cursor: ri >= 0 ? 'pointer' : 'default', opacity: ri >= 0 ? 1 : 0.6 }}>
+                      <div key={'sim:' + s.artist + '|' + s.title} className="track" {...rowKeys(() => { if (ri >= 0) playItem(libItems, ri) })} onClick={() => { if (ri >= 0) playItem(libItems, ri) }} style={{ cursor: ri >= 0 ? 'pointer' : 'default', opacity: ri >= 0 ? 1 : 0.6 }}>
                         <div className="track-num">{Math.round(s.score * 100)}%</div>
                         <div className="cover" style={ri >= 0 && libItems[ri].cover ? { backgroundImage: 'url(' + libItems[ri].cover + ')' } : undefined} />
                         <div className="track-main">
@@ -2572,7 +2650,7 @@ export default function App2() {
                 </>
               )}
               {libItems.map((it, i) => (
-                <div key={it.key} className="track" onClick={() => playItem(libItems, i)} onContextMenu={(e) => openCtx(e, { title: it.title, artist: it.artist, songId: it.songId })}>
+                <div key={it.key} className="track" {...rowKeys(() => playItem(libItems, i))} onClick={() => playItem(libItems, i)} onContextMenu={(e) => openCtx(e, { title: it.title, artist: it.artist, songId: it.songId })}>
                   <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
                   <button className="cover cover-btn" data-ai={isAiItem(it) ? '1' : undefined} aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" style={it.cover ? { backgroundImage: 'url(' + it.cover + ')' } : undefined} onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }} />
                   <div className="track-main">
@@ -2585,7 +2663,7 @@ export default function App2() {
                     data-tip={stars[it.songId || ''] ? 'Убрать из избранного' : 'В избранное'}
                     aria-label={stars[it.songId || ''] ? 'Убрать из избранного' : 'В избранное'}
                     aria-pressed={!!stars[it.songId || '']}
-                    onClick={(e) => { e.stopPropagation(); const s = lib[i]; if (s) toggleStar(s) }}
+                    onClick={(e) => { e.stopPropagation(); const s = lib.find((x) => x.id === it.songId); if (s) void toggleStar(s) }}
                   >
                     <Heart size={16} strokeWidth={STROKE} />
                   </button>
@@ -2611,7 +2689,7 @@ export default function App2() {
                     <button className="btn" onClick={() => setLikedOpen(false)}>← Все плейлисты</button>
                   </div>
                   {likedList.map((s, i) => (
-                    <div key={s.id} className="track" onClick={() => playItem(likedList.map(songToItem), i)}>
+                    <div key={s.id} className="track" {...rowKeys(() => playItem(likedList.map(songToItem), i))} onClick={() => playItem(likedList.map(songToItem), i)}>
                       <div className="track-num">{i + 1}</div>
                       <button className="cover cover-btn" aria-label={'Все версии: ' + s.title} data-tip="Все версии трека" style={s.coverArt ? { backgroundImage: 'url(' + coverUrl(s.coverArt) + ')' } : undefined} onClick={(e) => { e.stopPropagation(); void openSong(s.artist || '', s.title || '', s.coverArt ? coverUrl(s.coverArt) : undefined, s.id) }} />
                       <div className="track-main">
@@ -3198,7 +3276,11 @@ export default function App2() {
             <div style={{ display: 'flex', gap: 10 }}>
               {!!current?.ymId && !videoId && (
                 <button className="big-btn hi" onClick={async () => {
-                  const r = await hubSearchYT(current.artist + ' ' + current.title)
+                  // Поиск клипа больше не глотает сбой: без try ошибка хаба
+                  // всплывала необработанным отказом и кнопка молчала.
+                  let r: HubMedia[] = []
+                  try { r = await hubSearchYT(current.artist + ' ' + current.title) }
+                  catch (e: any) { setNote(String((e && e.message) || e)); return }
                   const v = r.find((x) => String(x.id).startsWith('yt:'))
                   if (!v) { setNote('Клип не найден'); return }
                   const vid = String(v.id).slice(3)

@@ -494,6 +494,18 @@ button:focus:not(:focus-visible) { outline: none; }
 
 .empty { padding: 60px 10px; text-align: center; color: var(--txt-3); }
 
+/* Сбой сети — не пустота. Полоса живёт там же, где пустой список, но выглядит
+   как проблема с кнопкой, а не как «здесь ничего нет». */
+.net-err {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin: 14px 0 0; padding: 12px 14px;
+  border: 1px solid rgba(255, 106, 106, .35); border-radius: 12px;
+  background: rgba(255, 106, 106, .08); color: var(--txt);
+  font-size: 13px; line-height: 1.4;
+}
+.net-err span { flex: 1 1 220px; min-width: 0; }
+.net-err .btn { flex: 0 0 auto; }
+
 .player {
   grid-column: 2; z-index: 2;
   display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 20px;
