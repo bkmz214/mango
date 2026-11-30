@@ -23,6 +23,15 @@ export const SKIP_FU = -0.8
 export const SKIP_WINDOW_DAYS = 45
 // Столько скипов разных треков артиста — и его треки сдвигаются на шаг вниз.
 export const ARTIST_SKIP_ESCALATE = 4
+// Трек, брошенный раньше этого, не считается услышанным.
+//
+// На живой истории владельца 44 из 62 скипов — раньше 2 секунд: он листал волну
+// кнопкой «дальше», а не слушал. Само событие скипа при этом остаётся мягким
+// минусом (SKIP_SOFT) — это осознанное решение, «не сегодня». Но start за такой
+// трек весит +0.15 и перекрывает минус: выходило +0.10 за трек, которого человек
+// не слышал, то есть профиль учился любить то, что пролистали.
+// PLOS ONE 2020: 25% треков бросают в первые 5 секунд — это не суждение о треке.
+export const SKIP_IGNORE_SEC = 5
 
 // веса событий
 export const WEIGHTS = { finish: 1, like: 2, start: 0.15, skip: SKIP_SOFT, dislike: -2 }
@@ -176,10 +185,19 @@ export function annotateSkips(events = [], now = Date.now(), { windowDays = SKIP
   const order = list.map((_, i) => i).sort((a, b) => (Number(list[a] && list[a].ts) || 0) - (Number(list[b] && list[b].ts) || 0))
   const perTrack = new Map()
   const perArtist = new Map()
+  // Последний start по треку: нужен, чтобы обнулить «начал слушать» у трека,
+  // который сразу пролистали. Иначе профиль получает +0.15 за неслышанное.
+  const lastStart = new Map()
   const out = list.slice()
   for (const i of order) {
     const ev = list[i]
-    if (!ev || String(ev.type || '') !== 'skip') continue
+    if (!ev) continue
+    if (String(ev.type || '') === 'start') {
+      const k = trackKey(ev.artist, ev.title)
+      if (k !== '|') lastStart.set(k, i)
+      continue
+    }
+    if (String(ev.type || '') !== 'skip') continue
     // Скип старше окна не усиливает свежий: это уже другое знакомство.
     if ((Number(ev.ts) || 0) < cut) continue
     const k = trackKey(ev.artist, ev.title)
@@ -188,13 +206,27 @@ export function annotateSkips(events = [], now = Date.now(), { windowDays = SKIP
     perTrack.set(k, rep)
     const artistSkips = a ? (perArtist.get(a) || 0) + 1 : 0
     if (a) perArtist.set(a, artistSkips)
-    out[i] = { ...ev, skipRepeat: rep, artistSkips }
+    // Сколько реально сыграло до скипа. pos есть всегда у фронта; ratio — у старых
+    // журналов и тестов. Нет ни того, ни другого — считаем, что слушали.
+    const posSec = Number.isFinite(Number(ev.pos))
+      ? Number(ev.pos)
+      : (Number.isFinite(Number(ev.ratio)) && Number(ev.dur) > 0 ? Number(ev.ratio) * Number(ev.dur) : null)
+    const quick = posSec != null && posSec < SKIP_IGNORE_SEC
+    out[i] = { ...ev, skipRepeat: rep, artistSkips, ...(quick ? { quickSkip: true } : {}) }
+    if (quick) {
+      const si = lastStart.get(k)
+      if (si != null) out[si] = { ...out[si], quickSkip: true }
+      lastStart.delete(k)
+    }
   }
   return out
 }
 
 export function eventWeight(ev) {
   const type = String((ev && ev.type) || '')
+  // «Начал слушать» за трек, брошенный в первые секунды, — не сигнал вкуса:
+  // иначе быстрый перелистыв волны учит профиль любить пролистанное.
+  if (ev && ev.quickSkip && type === 'start') return 0
   const w = WEIGHTS[type]
   if (w == null) return 0
   const ratio = playedRatio(ev)

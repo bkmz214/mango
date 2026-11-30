@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { rmSync } from 'node:fs';
 import {
   eventWeight, playedRatio, dislikedTracks, dislikedArtistCounts, annotateSkips,
-  SKIP_STEPS, skipWeight, rankMix, trackKey, ARTIST_DISLIKE_BAN, localDateKey,
+  SKIP_STEPS, skipWeight, rankMix, trackKey, ARTIST_DISLIKE_BAN, localDateKey, SKIP_IGNORE_SEC,
 } from './rank.mjs';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
 import { rankCatalog } from './wave-catalog.mjs';
@@ -218,4 +218,78 @@ test('localDateKey: до полуночи и после — разные дни 
 
 test('localDateKey: мусор не роняет', () => {
   assert.equal(localDateKey(new Date('не дата')), '');
+});
+
+// --- быстрый скип: пролистанное не учит профиль -----------------------------
+
+/**
+ * Живой случай из истории владельца: 14 треков подряд, каждый стартовал и был
+ * брошен через 0.2–0.4 секунды. До правки такой трек получал +0.15 за start
+ * и −0.05 за скип, то есть +0.10 за то, чего человек не слышал.
+ */
+test('быстрый скип: start не весит, скип остаётся мягким минусом', () => {
+  const events = [
+    { ts: 1000, type: 'start', artist: 'Jazz Guy', title: 'Smooth', pos: 0 },
+    { ts: 1200, type: 'skip', artist: 'Jazz Guy', title: 'Smooth', pos: 0, dur: 200 },
+  ];
+  const out = annotateSkips(events, 5000);
+  const start = out.find((e) => e.type === 'start');
+  const skip = out.find((e) => e.type === 'skip');
+  assert.equal(start.quickSkip, true, 'start должен быть помечен');
+  assert.equal(eventWeight(start), 0, 'start за пролистанное не весит');
+  assert.equal(skip.quickSkip, true);
+  assert.equal(eventWeight(skip), SKIP_STEPS[0], 'скип остаётся мягким минусом');
+  // Раньше выходило +0.10 в плюс — профиль учился любить пролистанное.
+  assert.ok(eventWeight(start) + eventWeight(skip) < 0);
+});
+
+test('долгое прослушивание: start весит как раньше', () => {
+  const events = [
+    { ts: 1000, type: 'start', artist: 'Hardstyle', title: 'Banger', pos: 0 },
+    { ts: 31000, type: 'skip', artist: 'Hardstyle', title: 'Banger', pos: 30, dur: 200 },
+  ];
+  const out = annotateSkips(events, 60000);
+  const start = out.find((e) => e.type === 'start');
+  assert.equal(start.quickSkip, undefined);
+  assert.equal(eventWeight(start), 0.15);
+});
+
+test('порог быстрого скипа: 4.9 с — пролистал, 5.1 с — слушал', () => {
+  const make = (pos) => annotateSkips([
+    { ts: 1000, type: 'start', artist: 'A', title: 'T', pos: 0 },
+    { ts: 1000 + pos * 1000, type: 'skip', artist: 'A', title: 'T', pos, dur: 200 },
+  ], 99999).find((e) => e.type === 'start');
+  assert.equal(make(SKIP_IGNORE_SEC - 0.1).quickSkip, true);
+  assert.equal(make(SKIP_IGNORE_SEC + 0.1).quickSkip, undefined);
+});
+
+test('скип без pos не считается быстрым: данных нет — не выдумываем', () => {
+  const out = annotateSkips([
+    { ts: 1000, type: 'start', artist: 'A', title: 'T' },
+    { ts: 2000, type: 'skip', artist: 'A', title: 'T' },
+  ], 99999);
+  assert.equal(out.find((e) => e.type === 'start').quickSkip, undefined);
+});
+
+test('start другого трека не обнуляется чужим быстрым скипом', () => {
+  const out = annotateSkips([
+    { ts: 1000, type: 'start', artist: 'Good', title: 'Keep', pos: 0 },
+    { ts: 2000, type: 'start', artist: 'Bad', title: 'Drop', pos: 0 },
+    { ts: 2100, type: 'skip', artist: 'Bad', title: 'Drop', pos: 0, dur: 100 },
+  ], 99999);
+  const good = out.find((e) => e.artist === 'Good');
+  const bad = out.find((e) => e.artist === 'Bad' && e.type === 'start');
+  assert.equal(good.quickSkip, undefined);
+  assert.equal(bad.quickSkip, true);
+});
+
+test('поздний start не отменяет ранний: берётся ближайший к скипу', () => {
+  const out = annotateSkips([
+    { ts: 1000, type: 'start', artist: 'A', title: 'T', pos: 0 },
+    { ts: 50000, type: 'start', artist: 'A', title: 'T', pos: 0 },
+    { ts: 50200, type: 'skip', artist: 'A', title: 'T', pos: 0, dur: 100 },
+  ], 99999);
+  const starts = out.filter((e) => e.type === 'start');
+  assert.equal(starts[0].quickSkip, undefined, 'старый start не трогаем');
+  assert.equal(starts[1].quickSkip, true, 'обнуляется тот, что перед скипом');
 });
