@@ -676,6 +676,10 @@ export default function App2() {
   const [idx, setIdx] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [pos, setPos] = useState(0)
+  // Позиция меняется 4 раза в секунду, а pos живёт в корне: каждое setPos
+  // перерисовывало всё дерево, включая список до 4700 строк. На экране видна
+  // только секунда — по ней и обновляемся.
+  const posSecRef = useRef(-1)
   const [dur, setDur] = useState(0)
   const [volume, setVolume] = useState(0.85)
   const [big, setBig] = useState(false)
@@ -998,6 +1002,7 @@ export default function App2() {
   useEffect(() => {
     if (!current) return
     let cancel = false
+    posSecRef.current = -1
     setPos(0)
     setDur(0)
     srcKeyRef.current = ''
@@ -1265,6 +1270,14 @@ export default function App2() {
     hubListen({ type, key: it.key, songId: it.songId, ymId: it.ymId, artist: it.artist, title: it.title, pos: at, dur: total })
   }
   /** start — один раз на включение: первый timeupdate>0 или onPlaying. */
+  /** Показать позицию, но не чаще раза в секунду: см. posSecRef. */
+  function showPos(t: number, force = false) {
+    const sec = Math.floor(Number(t) || 0)
+    if (!force && sec === posSecRef.current) return
+    posSecRef.current = sec
+    setPos(Number(t) || 0)
+  }
+
   function markStart(at: number) {
     if (!current || srcKeyRef.current !== current.key) return
     const now = Date.now()
@@ -1412,7 +1425,7 @@ export default function App2() {
     else return
     e.preventDefault()
     el.currentTime = Math.max(0, Math.min(total, t))
-    setPos(el.currentTime)
+    showPos(el.currentTime, true)
   }
   /** Поток умер или завис: сбрасываем play, объясняем причину и идём дальше. */
   /** Пустая очередь + play = запустить волну: иначе кнопка только щёлкает флагом и молчит. */
@@ -1580,6 +1593,9 @@ export default function App2() {
   // --- playlists ---
   async function openPlaylist(p: Playlist) {
     setPlOpen(p); setTab('playlists'); setPlQuery(''); setSongOpen(null)
+    // Старый список чистим до запроса: иначе при открытии нового плейлиста
+    // секунду висят треки предыдущего.
+    setPlSongs([])
     try { setPlSongs(await playlistSongs(p.id)) } catch (e) { setNote(String(e)) }
   }
   function newPlaylist() {
@@ -1668,15 +1684,19 @@ export default function App2() {
       if (t !== want && !covers) return
       seen.set(it.key, it)
     }
-    // 1) своя библиотека — то, что уже на диске
-    for (const s of lib) put(songToItem(s))
-    // 2) каталог и внешние источники
     try {
-      const [cat, yt] = await Promise.all([hubSearch((base + ' ' + (artist || '')).trim()), hubSearchYT(base)])
-      for (const h of [...cat, ...yt]) put(hubToItem(h))
-    } catch { /* источники не ответили — покажем хотя бы библиотеку */ }
-    setVersions([...seen.values()])
-    setVerBusy(false)
+      // 1) своя библиотека — то, что уже на диске
+      for (const s of lib) put(songToItem(s))
+      // 2) каталог и внешние источники
+      try {
+        const [cat, yt] = await Promise.all([hubSearch((base + ' ' + (artist || '')).trim()), hubSearchYT(base)])
+        for (const h of [...cat, ...yt]) put(hubToItem(h))
+      } catch { /* источники не ответили — покажем хотя бы библиотеку */ }
+      setVersions([...seen.values()])
+    } finally {
+      // В finally: исключение выше раньше оставляло «ищу версии…» навсегда.
+      setVerBusy(false)
+    }
   }
 
   /** Весь плейлист сразу после текущего трека или в конец очереди.
@@ -2930,7 +2950,7 @@ export default function App2() {
           ref={audio}
           crossOrigin="anonymous"
           preload="auto"
-          onTimeUpdate={(e) => { const t = e.currentTarget.currentTime; setPos(t); if (t > 0) markStart(t) }}
+          onTimeUpdate={(e) => { const t = e.currentTarget.currentTime; showPos(t); if (t > 0) markStart(t) }}
           onLoadedMetadata={(e) => setDur(e.currentTarget.duration)}
           onPlaying={() => { failCountRef.current = 0; markStart(audio.current?.currentTime || 0) }}
           onEnded={(e) => { listen(current, 'finish', e.currentTarget.currentTime, e.currentTarget.duration); next() }}

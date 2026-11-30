@@ -1347,6 +1347,13 @@ if (url.pathname === '/ym-status') {
   return json(res, 200, { authed: !!ymToken(), state: auth.state, reason: auth.reason, code: ymCode, url: ymUrl })
 }
 
+if (url.pathname === '/ym-stop' && req.method === 'POST') {
+  // Отмена импорта. Клиент (api.ts:ymStop) звал этот адрес, а роута не было:
+  // кнопка «Стоп» молча ничего не делала. Флаг ymCancel цикл импорта читает сам.
+  ymCancel = true
+  return json(res, 200, { ok: true })
+}
+
 if (url.pathname === '/ym-import' && req.method === 'POST') {
   let raw = ''
   let over = false
