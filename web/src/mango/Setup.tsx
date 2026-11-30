@@ -21,6 +21,8 @@ type Field = {
   placeholder?: string
   secret?: boolean
   dir?: boolean
+  /** Показывать только если хабу этого не хватает: обычно такие пути уже есть. */
+  onlyIfMissing?: boolean
 }
 
 const FIELDS: Field[] = [
@@ -35,16 +37,19 @@ const FIELDS: Field[] = [
     label: 'Пароль Navidrome',
     hint: 'Логин и адрес обычно уже подставлены. Пароль хранится только в data/config.json.',
   },
+  // ffmpeg и Python едут в bin/ вместе с приложением (tools/fetch-runtime.mjs).
+  // Спрашивать их у человека незачем: поле появляется только если хабу их
+  // действительно не хватает, и тогда это аварийный случай, а не обычный путь.
   {
-    key: 'ffmpeg', section: 'paths',
+    key: 'ffmpeg', section: 'paths', onlyIfMissing: true,
     label: 'ffmpeg',
-    hint: 'Нужен для превью и конвертации. Оставь пустым — поищем сами в PATH.',
+    hint: 'Не нашёлся в комплекте. Укажи путь к ffmpeg.exe — или запусти node tools/fetch-runtime.mjs.',
     placeholder: 'C:\\ffmpeg\\bin\\ffmpeg.exe',
   },
   {
-    key: 'python', section: 'paths',
+    key: 'python', section: 'paths', onlyIfMissing: true,
     label: 'Python',
-    hint: 'Тот интерпретатор, где установлен yt-dlp: им играют треки не из библиотеки.',
+    hint: 'Не нашёлся в комплекте. Укажи python.exe, где установлен yt-dlp.',
     placeholder: 'C:\\Python313\\python.exe',
   },
 ]
@@ -109,6 +114,12 @@ export default function Setup({ onDone }: Props) {
   }, [])
 
   const missing = useMemo(() => cfg?.missing ?? [], [cfg])
+  // Обычно видно два поля: папка и пароль. Пути к ffmpeg/Python появляются
+  // только если хабу их не хватает — иначе это шум, который ничего не решает.
+  const fields = useMemo(
+    () => FIELDS.filter((f) => !f.onlyIfMissing || missing.includes(f.section + '.' + f.key)),
+    [missing],
+  )
   // Пароля нет вовсе — значит поле обязательное. Если он уже сохранён, пустое
   // поле значит «не менять» (иначе «сохранить» без ввода стёрло бы рабочее).
   const needsPassword = missing.includes('navidrome.password')
@@ -162,7 +173,7 @@ export default function Setup({ onDone }: Props) {
           <div className="setup-kicker">Первый запуск</div>
           <div className="setup-title">Настроим Mango</div>
           <div className="setup-sub">
-            Четыре поля — и приложение заработает. Всё пишется в <code>data/config.json</code>,
+            Пара полей — и приложение заработает. Всё пишется в <code>data/config.json</code>,
             ничего не уходит наружу.
           </div>
         </div>
@@ -195,7 +206,7 @@ export default function Setup({ onDone }: Props) {
         )}
 
         <div className="setup-fields">
-          {FIELDS.map((f) => {
+          {fields.map((f) => {
             const id = 'setup-' + f.key
             const bad = badField === f.section + '.' + f.key
             return (
