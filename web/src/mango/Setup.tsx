@@ -3,7 +3,7 @@ import './setup.css'
 import { hubSetupConfig, hubSetupSave, hubHardware, type SetupConfig, type HardwareReport } from '../api'
 import './hardware.css'
 import HardwareCard from './HardwareCard'
-import { hubSeedStart, hubSeedState, type SeedState } from '../api'
+import { hubSeedStart, hubSeedState, hubRuntime, hubRuntimeFetch, type SeedState, type RuntimeState } from '../api'
 
 /**
  * Мастер первого запуска. Показывается, пока /config отдаёт непустой `missing`.
@@ -74,10 +74,27 @@ export default function Setup({ onDone }: Props) {
   // Засев каталога: на пустом каталоге первый запуск без него даёт 150 треков
   // и волну из «того же самого». Спрашиваем состояние и, если ещё не начат, стартуем.
   const [seed, setSeed] = useState<SeedState | null>(null)
+  // Комплект ffmpeg/Python: обычно всё уже стоит, и карточки не видно.
+  const [rt, setRt] = useState<RuntimeState | null>(null)
 
   // Железо спрашиваем параллельно с конфигом: отдельный эндпоинт, и на старом
   // хабе его может не быть — тогда карточки просто не будет.
   useEffect(() => { hubHardware().then(setHw).catch(() => {}) }, [])
+
+  // Что с комплектом. Если хабу чего-то не хватает и качать есть что —
+  // показываем это прямо в мастере, а не заставляем искать в настройках.
+  useEffect(() => {
+    let alive = true
+    let timer = 0
+    const tick = async () => {
+      const st = await hubRuntime()
+      if (!alive) return
+      setRt(st)
+      if (st?.running) timer = window.setTimeout(tick, 1500)
+    }
+    void tick()
+    return () => { alive = false; if (timer) window.clearTimeout(timer) }
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -179,6 +196,26 @@ export default function Setup({ onDone }: Props) {
         </div>
 
         {hw && <HardwareCard hw={hw} />}
+
+        {rt && (rt.running || rt.plan.length > 0 || !!rt.error) && (
+          <div className="setup-seed">
+            <div className="setup-seed-title">Встроенные программы</div>
+            <div className="setup-seed-sub">
+              {rt.running
+                ? (rt.log[rt.log.length - 1] || 'Скачиваю…')
+                : rt.error
+                  ? rt.error
+                  : rt.done
+                    ? 'Готово: ffmpeg и Python на месте'
+                    : 'В комплекте нет ' + rt.plan.join(', ') + ' — могу скачать сам'}
+            </div>
+            {!rt.running && !rt.done && rt.plan.length > 0 && (
+              <button className="btn" onClick={async () => { await hubRuntimeFetch(); setRt(await hubRuntime()) }}>
+                Скачать ({rt.plan.join(', ')})
+              </button>
+            )}
+          </div>
+        )}
 
         {seed && (seed.running || seed.startedAt > 0 || seed.error) && (
           <div className="setup-seed">

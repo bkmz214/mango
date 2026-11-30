@@ -26,6 +26,7 @@ import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
 import { hardwareReport, optionsFor, detectHardware, gpuDir, OPTIONS } from './hardware.mjs'
+import { runtimeStatus, downloadPlan, ensureRuntime } from './fetch-runtime.mjs'
 import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed } from './first-run-seed.mjs'
 import { searchSeeds } from './catalog-seed.mjs'
 import { embedMissing } from './catalog-embed.mjs'
@@ -113,6 +114,31 @@ function dirSizeMb(dir) {
   walk(dir)
   return Math.round(total / 1048576)
 }
+
+// Состояние докачки комплекта (ffmpeg/Python/yt-dlp). Одно на процесс: гонки
+// двух одновременных загрузок в одну папку не нужны.
+function runtimeState() {
+  return (globalThis.__runtimeInstall ||= { running: false, log: [], done: false, error: '', startedAt: 0 })
+}
+function publicRuntime() {
+  const s = runtimeState()
+  const st = runtimeStatus()
+  const plan = downloadPlan()
+  return {
+    // Что стоит и какой версии — по манифесту в папке.
+    ffmpeg: st.ffmpeg,
+    python: st.python,
+    ytdlp: st.ytdlp,
+    dir: st.dir,
+    // Что имеет смысл докачать: пусто — человеку ничего делать не нужно.
+    plan: plan.plan,
+    running: Boolean(s.running),
+    done: Boolean(s.done),
+    error: s.error || '',
+    startedAt: s.startedAt || 0,
+    log: (s.log || []).slice(-5),
+  }
+}
 
 function publicInstall() {
   const i = globalThis.__hwInstall || {}
@@ -1275,6 +1301,26 @@ if (url.pathname === '/seed') {
   return json(res, 200, { ...publicSeed(), needed: Boolean(db && needsSeed(countTracks(db))) })
 }
 
+// Автодокачка комплекта: если ни в системе, ни у нас нет ffmpeg/Python —
+// качаем сами. В фоне и позже старта, чтобы не спорить с первым запросом.
+// Если в системе всё есть (downloadPlan пуст) — не качаем ничего.
+setTimeout(function autoRuntimeTick() {
+  try {
+    const S = runtimeState()
+    const plan = downloadPlan().plan
+    if (!plan.length || S.running) return
+    console.log('[runtime] нечего взять в системе — качаю', plan.join(', '))
+    Object.assign(S, { running: true, done: false, error: '', startedAt: Date.now(), log: ['качаю: ' + plan.join(', ')] })
+    ensureRuntime({ log: (m) => { S.log.push(String(m).slice(0, 200)); if (S.log.length > 20) S.log.shift() } })
+      .then(() => {
+        S.done = true
+        try { Object.assign(C, cfg({ reload: true })) } catch { /* конфиг не критичен */ }
+      })
+      .catch((e) => { S.error = String((e && e.message) || e).slice(0, 300) })
+      .finally(() => { S.running = false })
+  } catch { /* докачка не должна ронять хаб */ }
+}, 20 * 1000).unref()
+
 // Автозасев: каталог почти пуст — значит человек здесь впервые. Ждём минуту,
 // чтобы старт приложения не спорил с засевом за процессор и сеть.
 setTimeout(function autoSeedTick() {
@@ -1318,7 +1364,35 @@ setTimeout(function autoSeedTick() {
     return json(res, 200, { ok: true, removed: true, removedMb: before, needsRestart: true })
   }
 
-  if (url.pathname === '/hardware/install') return json(res, 200, publicInstall())
+  // --- комплект: ffmpeg, Python, yt-dlp ---
+// Ничего не качается, пока в системе есть пригодное: своя копия нужна только
+// когда брать нечего. Ставим в LOCALAPPDATA, чтобы обновление приложения
+// не перезаписывало папку (и не падало на заблокированном python.exe).
+if (url.pathname === '/runtime' && req.method === 'POST') {
+  const S = runtimeState()
+  if (S.running) return json(res, 200, { ok: true, already: true, ...publicRuntime() })
+  const plan = downloadPlan().plan
+  if (!plan.length) return json(res, 200, { ok: true, nothing: true, ...publicRuntime() })
+  Object.assign(S, { running: true, done: false, error: '', startedAt: Date.now(), log: ['качаю: ' + plan.join(', ')] })
+  json(res, 202, { ok: true, started: true, plan })
+  ;(async () => {
+    try {
+      await ensureRuntime({ log: (m) => { S.log.push(String(m).slice(0, 200)); if (S.log.length > 20) S.log.shift() } })
+      S.done = true
+      // Пути могли появиться — кэш конфига и /hardware обязан их увидеть.
+      globalThis.__cfgCache = null
+      invalidateConfig?.()
+    } catch (e) {
+      S.error = String((e && e.message) || e).slice(0, 300)
+    } finally {
+      S.running = false
+    }
+  })()
+  return
+}
+if (url.pathname === '/runtime') return json(res, 200, publicRuntime())
+
+if (url.pathname === '/hardware/install') return json(res, 200, publicInstall())
 
   // Железо и рекомендация по нагрузке: мастер первого запуска спрашивает один раз.
   // nvidia-smi — подпроцесс, поэтому ответ кэшируется; железо за сессию не меняется.

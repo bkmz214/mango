@@ -67,7 +67,9 @@ export function runtimeDir() {
  */
 export function detectFfmpeg() {
   const name = WIN ? 'ffmpeg.exe' : 'ffmpeg'
-  const own = [path.join(ROOT, 'bin'), path.join(ROOT, 'ffmpeg', 'bin'), runtimeDir()].filter(Boolean)
+  // runtime — первым: это наша копия в LOCALAPPDATA, установщик обновления
+  // её не перезаписывает. bin/ остаётся для разработки в дереве проекта.
+  const own = [runtimeDir(), path.join(ROOT, 'bin'), path.join(ROOT, 'ffmpeg', 'bin')].filter(Boolean)
   for (const dir of own) {
     const full = path.join(dir, name)
     if (exists(full)) return full
@@ -104,10 +106,15 @@ function hasYtDlp(python) {
   return ok
 }
 
-/** Python и yt-dlp, которые едут вместе с приложением. */
+/** Python и yt-dlp, которые едут вместе с приложением (runtime → bin). */
 export function bundledPython() {
-  const p = path.join(ROOT, 'bin', 'python', WIN ? 'python.exe' : 'bin/python3')
-  return exists(p) ? p : ''
+  const rel = path.join('python', WIN ? 'python.exe' : 'bin/python3')
+  for (const base of [runtimeDir(), path.join(ROOT, 'bin')]) {
+    if (!base) continue
+    const p = path.join(base, rel)
+    if (exists(p)) return p
+  }
+  return ''
 }
 
 export function detectPython() {

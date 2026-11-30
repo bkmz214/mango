@@ -1063,6 +1063,29 @@ export async function hubInstallRemove(): Promise<{ ok: boolean; error?: string;
   try { return JSON.parse(await hubCall('/hardware/install', '{}', 'DELETE')) } catch (e: any) { return { ok: false, error: String((e && e.message) || e) } }
 }
 
+/** Комплект: что из ffmpeg/Python/yt-dlp стоит и чего не хватает. */
+export type RuntimeState = {
+  dir: string
+  ffmpeg: { installed: boolean; version: string }
+  python: { installed: boolean; version: string }
+  ytdlp: { installed: boolean; version: string }
+  /** Что имеет смысл докачать: пусто — брать можно из системы. */
+  plan: string[]
+  running: boolean
+  done: boolean
+  error: string
+  log: string[]
+}
+
+export async function hubRuntime(): Promise<RuntimeState | null> {
+  try { return JSON.parse(await hubCall('/runtime')) } catch { return null }
+}
+
+/** Начать докачку комплекта. Идёт фоном: 250 МБ не мгновенны. */
+export async function hubRuntimeFetch(): Promise<{ ok: boolean; started?: boolean; nothing?: boolean; error?: string; plan?: string[] }> {
+  try { return JSON.parse(await hubCall('/runtime', '{}')) } catch (e: any) { return { ok: false, error: String((e && e.message) || e) } }
+}
+
 export async function hubInstallState(): Promise<InstallState | null> {
   try { return JSON.parse(await hubCall('/hardware/install')) } catch { return null }
 }
