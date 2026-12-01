@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-12-01 05:33:16 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-12-01 05:56:36 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -70,3 +70,4 @@
 - 2026-12-01 04:37:18 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · tools/build-hub-exe.mjs: хаб в один exe (Node SEA + rolldown), 96 МБ, проверка на отдельном порту; config.mjs ROOT для SEA; lib.rs ищет mango-hub.exe раньше системного node; 570 тестов, wave-eval без изменений
 - 2026-12-01 05:14:18 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · embedder/main.py + tools/build-embedder-exe.mjs: сервис в exe (PyInstaller onedir, ONNX, без torch) 104 МБ против 5.1 ГБ venv; FROZEN-пути в server.py; lib.rs ищет mango-embedder.exe; tools/fetch-wheels.mjs (pip виснет); сверка ONNX vs torch-CUDA cosine 1.00000000; 577 JS + 8 Python тестов
 - 2026-12-01 05:33:16 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · server.py: pick_backend учитывает кэш весов (torch_model_cached), без весов выбирается onnx; внятная ошибка вместо TypeError missing config; +5 python тестов (13 всего)
+- 2026-12-01 05:56:36 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · wip: установщик — DATA_DIR в config.mjs, hub-server на DATA_DIR, lib.rs project_dir/data_dir/ensure_navidrome_toml (пароль генерируется), resources в tauri.conf.json; cargo check ок, 577+13 тестов; осталось tauri build и прогон
