@@ -33,7 +33,27 @@ function seaRoot() {
   return process.cwd()
 }
 export const ROOT = IN_SEA ? seaRoot() : path.resolve(HERE, '..')
-export const CONFIG_FILE = path.join(ROOT, 'data', 'config.json')
+
+/**
+ * Где лежат данные пользователя: каталог, история, настройки, плейлисты.
+ *
+ * В дереве разработчика это ROOT/data. В установленном приложении писать рядом
+ * с exe нельзя — оно в Program Files, — поэтому данные уходят в
+ * %LOCALAPPDATA%\MangoMusic\data. Переопределяется через MANGO_DATA_DIR.
+ */
+function resolveDataDir() {
+  const env = process.env.MANGO_DATA_DIR
+  if (env) return path.resolve(env)
+  const local = path.join(ROOT, 'data')
+  try {
+    if (fs.statSync(local).isDirectory()) return local
+  } catch { /* каталога нет — значит, это установленное приложение */ }
+  const base = process.env.LOCALAPPDATA || process.env.APPDATA || os.tmpdir()
+  return path.join(base, 'MangoMusic', 'data')
+}
+
+export const DATA_DIR = resolveDataDir()
+export const CONFIG_FILE = path.join(DATA_DIR, 'config.json')
 
 const WIN = process.platform === 'win32'
 
@@ -256,11 +276,11 @@ export function loadConfig({ configFile = CONFIG_FILE, detect = true } = {}) {
   const paths = {
     library,
     staging,
-    audioCache: envStr('MANGO_AUDIO_CACHE') || fp.audioCache || path.join(ROOT, '.tmp', 'audio'),
+    audioCache: envStr('MANGO_AUDIO_CACHE') || fp.audioCache || path.join(DATA_DIR, 'tmp', 'audio'),
     ffmpeg: envStr('FFMPEG') || fp.ffmpeg || (detect ? detectFfmpeg() : ''),
     ffprobe: envStr('FFPROBE') || fp.ffprobe || (detect ? detectFfprobe() : ''),
     python: envStr('MANGO_PYTHON') || fp.python || (detect ? detectPython() : ''),
-    ymToken: envStr('MANGO_YM_TOKEN') || fp.ymToken || path.join(ROOT, 'tools', '.ym-token.json'),
+    ymToken: envStr('MANGO_YM_TOKEN') || fp.ymToken || defaultYmToken(),
   }
 
   const catalog = {
@@ -276,6 +296,15 @@ export function loadConfig({ configFile = CONFIG_FILE, detect = true } = {}) {
     /** Чего не хватает для полноценной работы — для мастера первого запуска. */
     missing: missingBits(navidrome, paths),
   }
+}
+
+/** Токен Яндекс.Музыки: старое место в дереве не теряем, иначе логин слетает. */
+function defaultYmToken() {
+  const legacy = path.join(ROOT, 'tools', '.ym-token.json')
+  try {
+    if (fs.statSync(legacy).isFile()) return legacy
+  } catch { /* нет файла — берём новое место */ }
+  return path.join(DATA_DIR, 'ym-token.json')
 }
 
 function missingBits(navidrome, paths) {

@@ -24,7 +24,7 @@ import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory
 import { buildWaveLadder } from './wave-ladder.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
-import { cfg, ensureConfigFile, applyConfigPatch } from './config.mjs'
+import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT } from './config.mjs'
 import { hardwareReport, optionsFor, detectHardware, gpuDir, OPTIONS } from './hardware.mjs'
 import { runtimeStatus, downloadPlan, ensureRuntime } from './fetch-runtime.mjs'
 import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed } from './first-run-seed.mjs'
@@ -313,7 +313,7 @@ async function catalogSearch(q, opts = {}) {
     .map((x) => ({ ...x.item, match: Math.round(Math.min(1, x.titleScore / 1.15) * 100) }))
 }
 
-const CATALOG_FILE = path.join(process.cwd(), 'data', 'catalog.db')
+const CATALOG_FILE = path.join(DATA_DIR, 'catalog.db')
 const CATALOG_MIN = Math.max(1, Number(process.env.WAVE_CATALOG_MIN || 100))
 let catalogDb = null
 let catalogChecked = 0
@@ -339,7 +339,7 @@ async function handle(req, res) {
     const t0 = Date.now()
     res.on('finish', () => {
       try {
-        fs.appendFileSync(path.join(process.cwd(), '.tmp', 'hub-req.log'),
+        fs.appendFileSync(path.join(DATA_DIR, 'tmp', 'hub-req.log'),
           `${new Date().toISOString()} ${req.method} ${req.url} origin=${req.headers.origin || '-'} -> ${res.statusCode} ${Date.now() - t0}ms` + String.fromCharCode(10))
       } catch { /* лог не критичен */ }
     })
@@ -407,7 +407,7 @@ async function handle(req, res) {
       }
     } catch (e) { console.error('artists catalog:', String(e && e.message || e)) }
     try {
-      const hist = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'data', 'history.json'), 'utf8'))
+      const hist = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'history.json'), 'utf8'))
       if (Array.isArray(hist)) for (const h of hist) bump(h && h.artist, 1, 'history')
     } catch (e) { console.error('artists history:', String(e && e.message || e)) }
     try {
@@ -426,7 +426,7 @@ async function handle(req, res) {
     return list
   }
   // --- векторы библиотеки для профиля вкуса: эмбеддер 8090 + кэш ---
-  const LIB_VECTORS_FILE = path.join(process.cwd(), 'data', 'library-vectors.json')
+  const LIB_VECTORS_FILE = path.join(DATA_DIR, 'library-vectors.json')
   // Тоже на globalThis: файл 1.5 МБ, а перечитывался он на каждый запрос
   // (/mix, /wave, /taste, /onboarding) — 5 мс чтения + 3 мс parse впустую.
   const libVectorsBox = (globalThis.__libVectors ||= { data: null })
@@ -852,7 +852,7 @@ async function handle(req, res) {
           if (missing.length) styleExtras = await styleVectors(missing)
         } catch (e) { console.error('onboarding style extras:', String((e && e.message) || e)) }
         const p = buildOnboardingProfile(db, choice, { artistExtras: extras, styleExtras })
-        if (p && p.vec) saveProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'), p)
+        if (p && p.vec) saveProfile(path.join(DATA_DIR, 'taste-onboarding.json'), p)
         job.artists = p.artists || 0
         job.evidence = p.evidence || 0
         job.saved = Boolean(p && p.vec)
@@ -1186,7 +1186,7 @@ async function ndRestJson(base, auth, q) {
     // Python рабочего venv — только чтобы запустить pip. Ставим НЕ в него:
     // torch идёт в отдельную папку embedder/.venv-gpu, рабочий venv не меняется
     // вообще. Оборванная загрузка на 2.7 ГБ оставит приложение с эмбеддером.
-    const py = path.join(process.cwd(), 'embedder', '.venv', 'Scripts', 'python.exe')
+    const py = path.join(ROOT, 'embedder', '.venv', 'Scripts', 'python.exe')
     if (!fs.existsSync(py)) return json(res, 503, { ok: false, error: 'не найден python эмбеддера' })
     const target = gpuDir()
     // Ставим во временную папку и переименовываем только после проверки:
@@ -1209,13 +1209,13 @@ async function ndRestJson(base, auth, q) {
     // Ставим весь набор быстрого режима, а не только torch: muq (модель MuQ)
     // в базовый venv больше не входит — он и приносил 5 ГБ torch всем подряд.
     // torch/torchaudio берём с CUDA-индекса, остальное — с pypi, отсюда два индекса.
-    const reqFile = path.join(process.cwd(), 'embedder', 'requirements-torch.txt')
+    const reqFile = path.join(ROOT, 'embedder', 'requirements-torch.txt')
     const args = fs.existsSync(reqFile)
       ? ['-m', 'pip', 'install', '--no-input', '--target', staging, '-r', reqFile,
         '--extra-index-url', 'https://download.pytorch.org/whl/cu128']
       : ['-m', 'pip', 'install', '--no-input', '--target', staging, 'torch', 'torchaudio',
         '--index-url', 'https://download.pytorch.org/whl/cu128']
-    const child = spawn(py, args, { cwd: process.cwd(), windowsHide: true })
+    const child = spawn(py, args, { cwd: ROOT, windowsHide: true })
     const push = (chunk) => {
       for (const raw of String(chunk).split(/\r?\n/)) {
         const line = raw.trim()
@@ -1623,7 +1623,7 @@ if (url.pathname === '/search') {
 const ytUrlCache = (globalThis.__ytUrlCache ||= new Map())
 
 // Векторы треков, которых нет в каталоге (онлайн-результаты поиска): считаем один раз и помним.
-const SEED_VEC_FILE = path.join(process.cwd(), 'data', 'seed-vectors.json')
+const SEED_VEC_FILE = path.join(DATA_DIR, 'seed-vectors.json')
 const seedVecs = (globalThis.__seedVectors ||= (() => {
   try { return JSON.parse(fs.readFileSync(SEED_VEC_FILE, 'utf8')) } catch { return {} }
 })())
@@ -2468,7 +2468,7 @@ function tasteSeeds(db, events, limit = 12, topArtists = null) {
   } catch { /* пустой каталог */ }
   let onboarding = []
   try {
-    const choice = readChoice(path.join(process.cwd(), 'data', 'onboarding.json'))
+    const choice = readChoice(path.join(DATA_DIR, 'onboarding.json'))
     onboarding = ((choice && choice.artists) || []).map((name) => ({ name, w: 3, source: 'onboarding' }))
   } catch { /* нет онбординга */ }
   let playlists = []
@@ -2927,7 +2927,7 @@ async function localStations() {
 
 // Онбординг: кластеры каталога и выбор пользователя (холодный старт).
 if (url.pathname === '/onboarding/status') {
-  const prof = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
+  const prof = readProfile(path.join(DATA_DIR, 'taste-onboarding.json'))
   return json(res, 200, { done: Boolean(prof), evidence: prof ? prof.evidence : 0, ts: prof ? prof.ts : 0 })
 }
 
@@ -3012,7 +3012,7 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
           if (snaps.length) choiceInput = { ...input, clusterVecs: snaps }
         } catch (e) { console.error('onboarding cluster snapshot:', String((e && e.message) || e)) }
       }
-      const choice = saveChoice(path.join(process.cwd(), 'data', 'onboarding.json'), choiceInput)
+      const choice = saveChoice(path.join(DATA_DIR, 'onboarding.json'), choiceInput)
       // Вкус из нескольких источников: артист может быть только в библиотеке/онлайне.
       // Эмбеддинги не держим в запросе — считаем фоном, интерфейс показывает прогресс.
       startOnboardingProfile(db, choice)
@@ -3199,7 +3199,7 @@ function eventsForGenres(db, events, genres) {
  */
 const GRAPH_CACHE = (globalThis.__artistGraph ||= { at: 0, graph: null })
 function artistGraph() {
-  const file = path.join(process.cwd(), 'data', 'artist-graph.json')
+  const file = path.join(DATA_DIR, 'artist-graph.json')
   try {
     const st = fs.statSync(file)
     if (GRAPH_CACHE.graph && GRAPH_CACHE.at === st.mtimeMs) return GRAPH_CACHE.graph
@@ -3232,10 +3232,10 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   let prior = null
   if (!noProfile && !seedId && !opts.seedVec) {
     // Онбординг — prior, поведение вытесняет его по мере evidence (3 трека не перебивают выбор).
-    prior = readProfile(path.join(process.cwd(), 'data', 'taste-onboarding.json'))
+    prior = readProfile(path.join(DATA_DIR, 'taste-onboarding.json'))
     if (!(prior && prior.vec)) {
       try {
-        const choice = readChoice(path.join(process.cwd(), 'data', 'onboarding.json'))
+        const choice = readChoice(path.join(DATA_DIR, 'onboarding.json'))
         if (choice && ((choice.clusterIds && choice.clusterIds.length) || (choice.artists && choice.artists.length))) {
           const onb = buildOnboardingProfile(db, choice)
           if (onb && onb.vec) prior = onb
@@ -3456,7 +3456,7 @@ if (url.pathname === '/perf') {
   const db = getCatalog()
   const tracks = db ? Number(db.prepare('SELECT COUNT(*) AS n FROM tracks').get().n) : 0
   const vectors = db ? Number(db.prepare('SELECT COUNT(*) AS n FROM vectors').get().n) : 0
-  const resolveEntries = Object.keys((() => { try { return JSON.parse(fs.readFileSync(path.join(process.cwd(), 'data', 'yt-resolve.json'), 'utf8')) } catch { return {} } })()).length
+  const resolveEntries = Object.keys((() => { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'yt-resolve.json'), 'utf8')) } catch { return {} } })()).length
   const cacheStat = audioCacheStats()
   const mem = process.memoryUsage()
   return json(res, 200, {

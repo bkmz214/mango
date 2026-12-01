@@ -39,8 +39,24 @@ fn pick_data_dir(app: &tauri::App) -> Option<PathBuf> {
     None
 }
 
+/// Корень приложения: где лежат ресурсы (bin/, embedder/, navidrome.exe, модель).
+///
+/// Установленное приложение кладёт их рядом с exe, поэтому сначала смотрим туда.
+/// Дерево разработчика узнаём по navidrome.toml вверх по каталогам — так exe из
+/// target/release/ находит проект.
 fn project_dir() -> Option<PathBuf> {
-    let mut d = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+
+    // 1. Установленное приложение: ресурсы рядом с exe.
+    if exe_dir.join("navidrome.exe").is_file() && exe_dir.join("bin").is_dir() {
+        return Some(exe_dir);
+    }
+    // 2. Тот же exe мог быть скопирован в корень проекта.
+    if exe_dir.join("navidrome.toml").is_file() {
+        return Some(exe_dir);
+    }
+    // 3. Дерево разработчика: exe внутри target/, корень выше по дереву.
+    let mut d = exe_dir;
     for _ in 0..8 {
         if d.join("navidrome.toml").is_file() {
             return Some(d);
@@ -53,6 +69,24 @@ fn project_dir() -> Option<PathBuf> {
     None
 }
 
+/// Папка данных пользователя: каталог, история, настройки.
+///
+/// В Program Files писать нельзя, поэтому у установленного приложения данные
+/// живут в %LOCALAPPDATA%/MangoMusic/data. В дереве разработчика — <корень>/data,
+/// чтобы существующая история не переехала.
+fn data_dir() -> Option<PathBuf> {
+    if let Some(r) = project_dir() {
+        let d = r.join("data");
+        if d.is_dir() {
+            return Some(d);
+        }
+    }
+    let base = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("APPDATA"))
+        .ok()?;
+    Some(PathBuf::from(base).join("MangoMusic").join("data"))
+}
+
 fn port_up(port: u16) -> bool {
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok()
@@ -60,7 +94,8 @@ fn port_up(port: u16) -> bool {
 
 /// Файл для stdout/stderr сервиса: иначе причина падения не видна.
 fn service_log(name: &str) -> Option<std::fs::File> {
-    let dir = project_dir()?.join(".tmp");
+    // Логи — в папку данных: рядом с exe в Program Files писать нельзя.
+    let dir = data_dir()?.join("tmp");
     let _ = std::fs::create_dir_all(&dir);
     std::fs::OpenOptions::new()
         .create(true)
@@ -132,7 +167,11 @@ fn ensure_server() {
         log("server: project dir not found");
         return;
     };
-    let _ = std::fs::create_dir_all(dir.join("data").join("tmp"));
+    let Some(data) = data_dir() else {
+        log("server: data dir not found");
+        return;
+    };
+    let _ = std::fs::create_dir_all(data.join("tmp"));
     // Запуск из нейтральной папки: из папки проекта Navidrome не открывает базу.
     let runtime = std::env::var("LOCALAPPDATA")
         .map(|p| PathBuf::from(p).join("MangoMusic").join("runtime"))
@@ -144,7 +183,10 @@ fn ensure_server() {
         log("server: navidrome.exe missing");
         return;
     }
-    let cfg = dir.join("navidrome.toml");
+    let Some(cfg) = ensure_navidrome_toml(&dir, &data) else {
+        log("server: navidrome.toml не записался");
+        return;
+    };
     std::thread::spawn(move || {
         spawn_logged(4533, "navidrome", || {
             let mut cmd = std::process::Command::new(&exe);
@@ -152,6 +194,87 @@ fn ensure_server() {
             cmd
         });
     });
+}
+
+/// Конфиг Navidrome. У друга путей разработчика нет, поэтому файл создаётся сам.
+///
+/// Если пользователь уже настроил библиотеку в мастере — берём её из
+/// data/config.json. Иначе MusicFolder = %USERPROFILE%\\Music, а пароль
+/// генерируется и записывается в config.json, чтобы приложение знало его.
+fn ensure_navidrome_toml(root: &std::path::Path, data: &std::path::Path) -> Option<PathBuf> {
+    let toml = root.join("navidrome.toml");
+    if toml.is_file() {
+        return Some(toml);
+    }
+    let cfg_file = data.join("config.json");
+    let cfg: serde_json::Value = std::fs::read_to_string(&cfg_file)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(serde_json::json!({}));
+    let pick = |ptr: &str| -> Option<String> {
+        cfg.pointer(ptr)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let music = pick("/paths/library").unwrap_or_else(|| {
+        std::env::var("USERPROFILE")
+            .map(|p| format!("{p}\\Music"))
+            .unwrap_or_else(|_| ".".into())
+    });
+    let (password, generated) = match pick("/navidrome/password") {
+        Some(p) => (p, false),
+        None => (random_password(), true),
+    };
+
+    let text = format!(
+        "MusicFolder = {:?}\nDataFolder = {:?}\nCacheFolder = {:?}\nAddress = \"127.0.0.1\"\nPort = 4533\nAutoImportPlaylists = true\n\n[Dev]\nAutoCreateAdminPassword = {:?}\n\n[Scanner]\nSchedule = \"0 * * * *\"\n",
+        music,
+        data.display().to_string(),
+        data.join("cache").display().to_string(),
+        password
+    );
+    if let Err(e) = std::fs::write(&toml, text) {
+        log(&format!("server: navidrome.toml не записался: {e}"));
+        return None;
+    }
+    log(&format!("server: navidrome.toml создан (library {music})"));
+
+    if generated {
+        // Пароль нужен и приложению: без него /rest отвечает 401.
+        let mut next = cfg.clone();
+        if !next.is_object() {
+            next = serde_json::json!({});
+        }
+        next["navidrome"]["password"] = serde_json::Value::String(password);
+        let _ = std::fs::create_dir_all(data);
+        if let Ok(s) = serde_json::to_string_pretty(&next) {
+            let _ = std::fs::write(&cfg_file, s);
+        }
+    }
+    Some(toml)
+}
+
+/// Случайный пароль администратора: 24 символа из [a-z0-9].
+fn random_password() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let mut seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E3779B97F4A7C15)
+        ^ (std::process::id() as u64).wrapping_mul(0x2545F4914F6CDD1D);
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    (0..24)
+        .map(|_| {
+            // xorshift64*: без внешних зависимостей, для пароля достаточно.
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            ALPHABET[(seed % ALPHABET.len() as u64) as usize] as char
+        })
+        .collect()
 }
 
 /// Hub (поиск/скачивание): порт 4540.
@@ -187,6 +310,10 @@ fn ensure_hub() {
             };
             // Рабочая папка — корень проекта: от неё хаб считает data/, bin/ и embedder/.
             cmd.current_dir(&dir);
+            // Данные — отдельно: у установленного приложения это %LOCALAPPDATA%.
+            if let Some(d) = data_dir() {
+                cmd.env("MANGO_DATA_DIR", d);
+            }
             cmd
         });
     });
@@ -259,6 +386,9 @@ fn ensure_embedder() {
             cmd.current_dir(&dir)
                 // Веса кладём внутрь проекта: запись в %USERPROFILE%\.cache блокируется песочницей.
                 .env("HF_HOME", dir.join(".hf"));
+            if let Some(d) = data_dir() {
+                cmd.env("EMBEDDER_CACHE", d.join("tmp").join("embed-cache"));
+            }
             cmd
         });
     });
