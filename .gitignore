@@ -8,6 +8,9 @@ web/src-tauri/target/
 embedder/.venv/
 # Быстрый режим: torch ставится отдельно от рабочего venv (2.7 ГБ)
 embedder/.venv-gpu/
+# Сборочное окружение эмбеддера (PyInstaller, ~170 МБ) — ставится по требованию
+embedder/.venv-build/
+embedder/_wheels/
 embedder/.venv-gpu.tmp/
 
 # runtime data (музыка, БД, кэши) — не версионируется

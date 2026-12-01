@@ -31,10 +31,42 @@ MAX_BYTES = int(os.environ.get("EMBEDDER_MAX_BYTES", str(24 * 1024 * 1024)))
 UA = "MangoMusic/1.0 (+local personal music app)"
 
 HERE = pathlib.Path(__file__).resolve().parent
-CACHE_DIR = pathlib.Path(os.environ.get("EMBEDDER_CACHE", HERE.parent / ".tmp" / "embed-cache"))
+# Собранный PyInstaller exe распаковывается во временную папку, поэтому пути
+# рядом с __file__ там не работают. Корень приложения — папка самого exe.
+FROZEN = bool(getattr(sys, "frozen", False))
+APP_DIR = pathlib.Path(sys.executable).resolve().parent if FROZEN else HERE.parent
+
+
+def _default_models_dir() -> pathlib.Path:
+    """Где искать audio.onnx: в собранном exe — рядом с ним, в дереве — embedder/models."""
+    if FROZEN:
+        for cand in (APP_DIR / "models", APP_DIR / "_internal" / "models", HERE / "models"):
+            if cand.is_dir():
+                return cand
+        return APP_DIR / "models"
+    return HERE / "models"
+
+
+MODELS_DIR = pathlib.Path(os.environ.get("EMBEDDER_MODELS", _default_models_dir()))
+
+
+def model_path() -> pathlib.Path:
+    """Путь к ONNX-модели. EMBEDDER_ONNX главнее всего: так модель можно унести."""
+    override = os.environ.get("EMBEDDER_ONNX")
+    return pathlib.Path(override) if override else MODELS_DIR / "audio.onnx"
+
+
+def _default_cache_dir() -> pathlib.Path:
+    """Кэш векторов: в дереве — .tmp/embed-cache, у собранного exe — его data/tmp."""
+    if FROZEN:
+        return APP_DIR / "data" / "tmp" / "embed-cache"
+    return HERE.parent / ".tmp" / "embed-cache"
+
+
+CACHE_DIR = pathlib.Path(os.environ.get("EMBEDDER_CACHE", _default_cache_dir()))
 
 # Веса модели (~2,5 ГБ) храним в проекте: запись в %USERPROFILE%\.cache блокируется песочницей.
-os.environ.setdefault("HF_HOME", os.environ.get("EMBEDDER_HF_HOME", str(HERE.parent / ".hf")))
+os.environ.setdefault("HF_HOME", os.environ.get("EMBEDDER_HF_HOME", str(APP_DIR / ".hf")))
 os.environ.setdefault("HF_HUB_CACHE", str(pathlib.Path(os.environ["HF_HOME"]) / "hub"))
 
 
@@ -97,8 +129,20 @@ def decode_audio(audio: bytes, sample_rate: int = SAMPLE_RATE):
 
     import numpy as np
 
-    # ffmpeg: env -> PATH -> типовые места. Хардкод пути ломал перенос на другую машину.
-    ffmpeg = os.environ.get("FFMPEG") or shutil.which("ffmpeg")
+    # ffmpeg: env -> рядом с приложением -> PATH -> типовые места.
+    # Рядом с приложением ищем первым: в поставке ffmpeg лежит в bin/, и на
+    # машине друга в PATH его может не быть вовсе.
+    ffmpeg = os.environ.get("FFMPEG")
+    if not ffmpeg:
+        for cand in (
+            APP_DIR / "bin" / "ffmpeg.exe",
+            APP_DIR / "ffmpeg.exe",
+        ):
+            if cand.is_file():
+                ffmpeg = str(cand)
+                break
+    if not ffmpeg:
+        ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         for cand in ("C:/ffmpeg/bin/ffmpeg.exe", "C:/Program Files/ffmpeg/bin/ffmpeg.exe"):
             if os.path.isfile(cand):
@@ -187,7 +231,7 @@ class OnnxEmbedder:
     device = "cpu-onnx"
 
     def __init__(self, path: str | None = None):
-        self.path = pathlib.Path(path or os.environ.get("EMBEDDER_ONNX", HERE / "models" / "audio.onnx"))
+        self.path = pathlib.Path(path or str(model_path()))
         self.model = None
 
     def load(self) -> None:
@@ -301,7 +345,11 @@ def pick_backend() -> str:
     want = os.environ.get("EMBEDDER_BACKEND", "auto").strip().lower()
     if want in ("onnx", "torch"):
         return want
-    onnx_ok = pathlib.Path(os.environ.get("EMBEDDER_ONNX", HERE / "models" / "audio.onnx")).exists()
+    onnx_ok = model_path().exists()
+    if FROZEN:
+        # В бандле torch не поставляется: быстрый режим ставится отдельным venv
+        # в дереве проекта, а у собранного приложения его нет вовсе.
+        return "onnx" if onnx_ok else "torch"
     try:
         import torch  # noqa: PLC0415 — импорт тяжёлый, только для проверки
 
@@ -319,7 +367,7 @@ def pick_backend() -> str:
 def get_model():
     if app.state.model is None:
         backend = pick_backend()
-        onnx_path = pathlib.Path(os.environ.get("EMBEDDER_ONNX", HERE / "models" / "audio.onnx"))
+        onnx_path = model_path()
         if backend == "onnx":
             app.state.model = OnnxEmbedder(str(onnx_path))
         else:

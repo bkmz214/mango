@@ -206,7 +206,10 @@ fn hub_bin(dir: &std::path::Path) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// Эмбеддер: uvicorn на 8090 из embedder/.venv. Без него онбординг и векторы не считаются.
+/// Эмбеддер: порт 8090. Без него онбординг и векторы не считаются.
+///
+/// Сначала собранный `mango-embedder.exe` (в нём ONNX и Python, torch не нужен),
+/// иначе — uvicorn из embedder/.venv, как в дереве разработчика.
 fn ensure_embedder() {
     if port_up(8090) {
         log("embedder: already running");
@@ -216,32 +219,64 @@ fn ensure_embedder() {
         log("embedder: project dir not found");
         return;
     };
+    let bundled = embedder_bin(&dir);
     let py = dir.join("embedder").join(".venv").join("Scripts").join("python.exe");
-    if !py.is_file() {
-        log("embedder: python.exe missing");
+    if bundled.is_none() && !py.is_file() {
+        log("embedder: ни бандла, ни python.exe");
         return;
     }
     std::thread::spawn(move || {
         spawn_logged(8090, "embedder", || {
-            let mut cmd = std::process::Command::new(&py);
-            cmd.args([
-                "-u",
-                "-m",
-                "uvicorn",
-                "server:app",
-                "--app-dir",
-                "embedder",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "8090",
-            ])
-            .current_dir(&dir)
-            // Веса кладём внутрь проекта: запись в %USERPROFILE%\.cache блокируется песочницей.
-            .env("HF_HOME", dir.join(".hf"));
+            let mut cmd = match &bundled {
+                Some(exe) => {
+                    log(&format!("embedder: бандл {}", exe.display()));
+                    let mut c = std::process::Command::new(exe);
+                    // Модель и кэш — рядом с приложением, а не внутри распакованного бандла.
+                    c.env("EMBEDDER_MODELS", dir.join("embedder").join("models"));
+                    c.env("EMBEDDER_CACHE", dir.join("data").join("tmp").join("embed-cache"));
+                    c.env("EMBEDDER_BACKEND", "onnx");
+                    c.env("EMBEDDER_PORT", "8090");
+                    c
+                }
+                None => {
+                    log("embedder: бандла нет, запускаю uvicorn из .venv");
+                    let mut c = std::process::Command::new(&py);
+                    c.args([
+                        "-u",
+                        "-m",
+                        "uvicorn",
+                        "server:app",
+                        "--app-dir",
+                        "embedder",
+                        "--host",
+                        "127.0.0.1",
+                        "--port",
+                        "8090",
+                    ]);
+                    c
+                }
+            };
+            cmd.current_dir(&dir)
+                // Веса кладём внутрь проекта: запись в %USERPROFILE%\.cache блокируется песочницей.
+                .env("HF_HOME", dir.join(".hf"));
             cmd
         });
     });
+}
+
+/// Где лежит собранный эмбеддер: рядом с приложением или в build/embedder/.
+fn embedder_bin(dir: &std::path::Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "mango-embedder.exe" } else { "mango-embedder" };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join(name));
+            candidates.push(parent.join("embedder").join(name));
+        }
+    }
+    candidates.push(dir.join("build").join("embedder").join("mango-embedder").join(name));
+    candidates.push(dir.join("embedder").join(name));
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 fn http_get(url: String) -> Result<String, String> {
