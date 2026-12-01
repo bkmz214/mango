@@ -68,6 +68,9 @@ embedder/models/
 # временные скрипты прогонов (patch-*, cdp-*) — не версионируются
 _tmp/
 
+# Собранные бинарники (mango-hub.exe ~96 МБ) — не версионируются
+build/
+
 # Бинарники приложения (ffmpeg ~200 МБ, встроенный Python с yt-dlp ~46 МБ).
 # В git не едут: ставятся `node tools/fetch-runtime.mjs`.
 bin/

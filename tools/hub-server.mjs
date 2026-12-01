@@ -39,7 +39,7 @@ import { affinityMap, affinitySeeds, graphReserve } from './artist-affinity.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
-const PORT = 4540
+const PORT = Number(process.env.MANGO_HUB_PORT) || 4540
 
 // Эмбеддер: один адрес на весь хаб. Без него засев останавливается на треках.
 const EMBED_URL = process.env.EMBEDDER_URL || 'http://127.0.0.1:8090'

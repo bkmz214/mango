@@ -16,7 +16,23 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-export const ROOT = path.resolve(HERE, '..')
+// В сборке SEA (один exe) import.meta.url указывает на сам exe, а не на tools/:
+// import.meta.url совпадает с process.execPath. Корень тогда — рабочая папка,
+// её выставляет запускающий процесс (MangoMusic.exe → current_dir).
+const IN_SEA = path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.execPath)
+
+/** Корень проекта в собранном exe: рабочая папка, папка рядом с exe, её родитель. */
+function seaRoot() {
+  const hasData = (dir) => {
+    try { return fs.statSync(path.join(dir, 'data')).isDirectory() } catch { return false }
+  }
+  const near = path.dirname(process.execPath)
+  for (const dir of [process.cwd(), near, path.dirname(near)]) {
+    if (hasData(dir)) return dir
+  }
+  return process.cwd()
+}
+export const ROOT = IN_SEA ? seaRoot() : path.resolve(HERE, '..')
 export const CONFIG_FILE = path.join(ROOT, 'data', 'config.json')
 
 const WIN = process.platform === 'win32'

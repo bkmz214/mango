@@ -154,25 +154,56 @@ fn ensure_server() {
     });
 }
 
-/// Hub (поиск/скачивание): node tools/hub-server.mjs, порт 4540.
+/// Hub (поиск/скачивание): порт 4540.
+///
+/// Сначала пробуем собранный `mango-hub.exe` — в нём самом лежит Node, и на
+/// машине друга системный Node не нужен. Если бандла нет (дерево разработчика
+/// без сборки), падаем обратно на `node tools/hub-server.mjs`.
 fn ensure_hub() {
     if port_up(4540) {
         log("hub: already running");
         return;
     }
     let Some(dir) = project_dir() else { return };
+    let bundled = hub_bin(&dir);
     let script = dir.join("tools").join("hub-server.mjs");
-    if !script.is_file() {
-        log("hub: script missing");
+    if bundled.is_none() && !script.is_file() {
+        log("hub: ни бандла, ни скрипта");
         return;
     }
     std::thread::spawn(move || {
         spawn_logged(4540, "hub", || {
-            let mut cmd = std::process::Command::new("node");
-            cmd.arg(&script).current_dir(&dir);
+            let mut cmd = match &bundled {
+                Some(exe) => {
+                    log(&format!("hub: бандл {}", exe.display()));
+                    std::process::Command::new(exe)
+                }
+                None => {
+                    log("hub: бандла нет, запускаю node tools/hub-server.mjs");
+                    let mut c = std::process::Command::new("node");
+                    c.arg(&script);
+                    c
+                }
+            };
+            // Рабочая папка — корень проекта: от неё хаб считает data/, bin/ и embedder/.
+            cmd.current_dir(&dir);
             cmd
         });
     });
+}
+
+/// Где лежит собранный хаб: рядом с приложением, в build/ или в корне проекта.
+fn hub_bin(dir: &std::path::Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "mango-hub.exe" } else { "mango-hub" };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join(name));
+        }
+    }
+    candidates.push(dir.join(name));
+    candidates.push(dir.join("build").join(name));
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 /// Эмбеддер: uvicorn на 8090 из embedder/.venv. Без него онбординг и векторы не считаются.
