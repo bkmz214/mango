@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import { openCatalog, listMissingVectors, setVector, countWithVectors, countTracks } from './catalog.mjs';
 import { pathToFileURL } from 'node:url';
 
@@ -21,16 +22,42 @@ async function embedderState(serviceUrl) {
 }
 
 /** Пачка URL одним запросом: инференс под замком, скачивание в потоках. */
-async function embedBatch(urls, serviceUrl) {
-  const r = await fetch(serviceUrl + '/embed-batch', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ urls, workers: 4 }),
-    signal: AbortSignal.timeout(600000),
+/**
+ * POST JSON с общим дедлайном вместо таймаута простоя сокета.
+ *
+ * Зачем не fetch: у undici есть headersTimeout по умолчанию 300 с, и батч из
+ * 50 треков на CPU считается дольше. Запрос обрывался с
+ * UND_ERR_HEADERS_TIMEOUT, хотя сервер честно работал, — векторы не доезжали.
+ */
+function postJson(url, payload, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const body = JSON.stringify(payload);
+    const req = http.request({
+      hostname: u.hostname,
+      port: u.port || 80,
+      path: u.pathname + u.search,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', reject);
+    });
+    // Дедлайн общий, а не по простою: пока сервер считает, данных в сокете нет.
+    const timer = setTimeout(() => req.destroy(new Error('embed-batch: таймаут ' + timeoutMs + ' мс')), timeoutMs);
+    req.on('close', () => clearTimeout(timer));
+    req.on('error', reject);
+    req.end(body);
   });
+}
+
+async function embedBatch(urls, serviceUrl) {
+  const r = await postJson(serviceUrl + '/embed-batch', { urls, workers: 4 }, 900000);
   if (r.status === 503) return { paused: true, ok: [], failed: [] };
-  if (!r.ok) throw new Error('embed-batch ' + r.status);
-  return r.json();
+  if (r.status < 200 || r.status >= 300) throw new Error('embed-batch ' + r.status);
+  return JSON.parse(r.text);
 }
 
 async function defaultEmbed(previewUrl, serviceUrl, model) {
@@ -117,7 +144,10 @@ export async function embedMissing(db, { batch = 50, concurrency = 2, serviceUrl
       body = await embedBatch(urls, serviceUrl);
     } catch (err) {
       failed += rows.length;
-      log('батч не прошёл: ' + String(err.message).slice(0, 80));
+      // fetch failed — это обёртка undici; настоящая причина (ECONNREFUSED,
+      // UND_ERR_SOCKET, таймаут) лежит в err.cause и без неё не видна.
+      const cause = err && err.cause ? ` (${err.cause.code || err.cause.name || ''}: ${String(err.cause.message || '').slice(0, 120)})` : ''
+      log('батч не прошёл: ' + String(err.message).slice(0, 80) + cause + `, urls=${urls.length}`)
       await sleep(5000);
       continue;
     }
