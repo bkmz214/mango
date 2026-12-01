@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-11-30 19:51:47 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-12-01 04:37:18 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -67,3 +67,4 @@
 - 2026-11-30 18:31:13 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · wave-catalog: prior в мультипрофиле + excludeIds в ветке без профиля (P0-1/P0-2), 537 тестов, медиана 57 без изменений
 - 2026-11-30 19:01:59 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · hardware: torch ставится в embedder/.venv-gpu через --target + проверка импорта перед переключением; рабочий venv не меняется (0 изменённых записей), 541 тест
 - 2026-11-30 19:51:47 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · first-run-seed: жанровый засев + векторы на первом запуске (POST/GET /seed, автозасев, карточка в мастере); починен markPlayback в /search и вечное ожидание паузы эмбеддера; живьём 0→872 трека/872 вектора на временной базе, 551 тест
+- 2026-12-01 04:37:18 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · tools/build-hub-exe.mjs: хаб в один exe (Node SEA + rolldown), 96 МБ, проверка на отдельном порту; config.mjs ROOT для SEA; lib.rs ищет mango-hub.exe раньше системного node; 570 тестов, wave-eval без изменений
