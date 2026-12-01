@@ -59,6 +59,7 @@ tools/.ym-token.json
 
 # misc cache
 __pycache__/
+pytest-of-*/
 *.pyc
 pip-*
 .cache/

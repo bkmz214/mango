@@ -123,3 +123,74 @@ def test_cpu_path_does_not_need_torch_or_muq():
         builtins.__import__ = real
         sys.modules.pop("server", None)
         importlib.import_module("server")
+
+
+def test_torch_model_cached_false_for_missing_repo(monkeypatch, tmp_path):
+    """Без весов в кэше torch не выбирается, даже если CUDA есть."""
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    assert server.torch_model_cached("OpenMuQ/MuQ-MuLan-large") is False
+
+
+def test_torch_model_cached_true_when_snapshot_has_config(monkeypatch, tmp_path):
+    snap = tmp_path / "hub" / "models--OpenMuQ--MuQ-MuLan-large" / "snapshots" / "abc123"
+    snap.mkdir(parents=True)
+    (snap / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    assert server.torch_model_cached("OpenMuQ/MuQ-MuLan-large") is True
+    # чужой id в том же кэше — по-прежнему нет
+    assert server.torch_model_cached("OpenMuQ/Other") is False
+
+
+def test_pick_backend_prefers_onnx_when_torch_weights_missing(monkeypatch, tmp_path):
+    """CUDA есть, весов нет, ONNX на месте -> onnx.
+
+    Ровно этот случай ломал сборку: бэкенд выбирался по CUDA, а весов не было,
+    и каждый /embed падал при живом ONNX рядом.
+    """
+    onnx = tmp_path / "audio.onnx"
+    onnx.write_bytes(b"x")
+    monkeypatch.setenv("EMBEDDER_ONNX", str(onnx))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "empty-hf"))
+    monkeypatch.delenv("EMBEDDER_BACKEND", raising=False)
+    monkeypatch.setattr(server, "torch_model_cached", lambda *a, **k: False)
+    assert server.pick_backend() == "onnx"
+
+
+def test_pick_backend_keeps_torch_when_weights_present(monkeypatch, tmp_path):
+    """CUDA есть и веса на месте -> torch: он в 20 раз быстрее."""
+    onnx = tmp_path / "audio.onnx"
+    onnx.write_bytes(b"x")
+    monkeypatch.setenv("EMBEDDER_ONNX", str(onnx))
+    monkeypatch.delenv("EMBEDDER_BACKEND", raising=False)
+    monkeypatch.setattr(server, "torch_model_cached", lambda *a, **k: True)
+
+    class FakeCuda:
+        @staticmethod
+        def is_available():
+            return True
+
+    import types
+
+    fake = types.SimpleNamespace(cuda=FakeCuda())
+    monkeypatch.setitem(__import__("sys").modules, "torch", fake)
+    assert server.pick_backend() == "torch"
+
+
+def test_muq_embedder_explains_missing_cache(monkeypatch):
+    """Вместо «missing 1 required positional argument: 'config'» — внятный текст."""
+    import types
+
+    def boom(*a, **k):
+        raise TypeError("MuQMuLan.__init__() missing 1 required positional argument: 'config'")
+
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "muq",
+        types.SimpleNamespace(MuQMuLan=types.SimpleNamespace(from_pretrained=boom)),
+    )
+    monkeypatch.setattr(server, "GPU_DIR", pathlib.Path("/nonexistent"), raising=False)
+    m = server.MuqEmbedder("OpenMuQ/MuQ-MuLan-large", "cpu")
+    with __import__("pytest").raises(RuntimeError) as ei:
+        m.load()
+    assert "нет в кэше HF" in str(ei.value)
+    assert "EMBEDDER_BACKEND=onnx" in str(ei.value)

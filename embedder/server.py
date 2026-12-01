@@ -181,7 +181,19 @@ class MuqEmbedder:
         import torch
         from muq import MuQMuLan
 
-        model = MuQMuLan.from_pretrained(self.model_id)
+        try:
+            model = MuQMuLan.from_pretrained(self.model_id)
+        except TypeError as err:
+            # huggingface_hub при отсутствии config.json в кэше зовёт cls(**kwargs)
+            # без config — наружу летит «MuQMuLan.__init__() missing 1 required
+            # positional argument: 'config'», по которому причину не угадать.
+            if "config" not in str(err):
+                raise
+            raise RuntimeError(
+                f"torch-модели {self.model_id} нет в кэше HF ({os.environ['HF_HOME']}). "
+                "Скачать её неоткуда: HF CDN закрыт. Возьмите ONNX-набор "
+                "(embedder/models/audio.onnx) или задайте EMBEDDER_BACKEND=onnx."
+            ) from err
         # Аудио-башня не зависит от текстовой: если текст не нужен, освобождаем память.
         if os.environ.get("EMBEDDER_TEXT_TOWER", "0") != "1":
             try:
@@ -334,6 +346,22 @@ def lower_priority() -> None:
 lower_priority()
 
 
+def torch_model_cached(model_id: str | None = None) -> bool:
+    """Лежит ли torch-модель в кэше HF. Без сети скачать её неоткуда: CDN закрыт.
+
+    Нужна, чтобы не выбирать torch только по наличию CUDA. Иначе на машине с
+    видеокартой, но без весов, каждый /embed падает, хотя рядом лежит рабочий
+    ONNX-набор — ровно этот случай и случился при сборке.
+    """
+    mid = model_id or os.environ.get("EMBEDDER_MODEL", MODEL_DEFAULT)
+    repo = "models--" + mid.replace("/", "--")
+    snapshots = pathlib.Path(os.environ["HF_HOME"]) / "hub" / repo / "snapshots"
+    try:
+        return any((d / "config.json").is_file() for d in snapshots.iterdir())
+    except OSError:
+        return False
+
+
 def pick_backend() -> str:
     """Какой бэкенд брать. Машины у людей разные, поэтому решаем по факту.
 
@@ -360,6 +388,9 @@ def pick_backend() -> str:
             return "onnx"
         return "torch"
     if has_cuda:
+        # CUDA есть, но весов может не быть: тогда ONNX — единственный рабочий путь.
+        if onnx_ok and not torch_model_cached():
+            return "onnx"
         return "torch"
     return "onnx" if onnx_ok else "torch"
 
