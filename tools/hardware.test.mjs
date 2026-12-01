@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { detectGpus, recommendFor, fmtHours, detectHardware, optionsFor, detectDisk, fingerprint, upgradeBanner, readHwState, writeHwState, hardwareReport, hasTorch, gpuDir } from './hardware.mjs';
+import { join, dirname } from 'node:path';
+import { detectGpus, recommendFor, fmtHours, detectHardware, optionsFor, detectDisk, fingerprint, upgradeBanner, readHwState, writeHwState, hardwareReport, hasTorch, gpuDir, hwStateFile,
+} from './hardware.mjs';
+import { DATA_DIR } from './config.mjs';
 
 test('detectGpus: разбирает вывод nvidia-smi', () => {
   const run = () => 'NVIDIA GeForce GTX 1650, 4096\nNVIDIA GeForce RTX 5070, 12227\n';
@@ -237,6 +239,11 @@ test('hasTorch: старые сборки с torch в рабочем venv тож
   mkdirSync(join(root, 'embedder', '.venv', 'Lib', 'site-packages', 'torch'), { recursive: true });
   assert.equal(hasTorch({ root }), true);
   rmSync(root, { recursive: true, force: true });
+});
+
+test('состояние железа: пишется в папку данных, а не рядом с exe', () => {
+  // Рядом с exe писать нельзя (Program Files), поэтому файл обязан лежать в DATA_DIR.
+  assert.equal(dirname(hwStateFile()), DATA_DIR);
 });
 
 test('hasTorch: пустая папка установки не выдаёт себя за torch', () => {

@@ -12,7 +12,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { ROOT, detectFfmpeg } from './config.mjs'
+import { ROOT, DATA_DIR, detectFfmpeg } from './config.mjs'
 
 const WIN = process.platform === 'win32'
 
@@ -306,7 +306,12 @@ export function fingerprint(hw) {
     .join('|') || 'no-gpu'
 }
 
-const STATE_FILE = path.join(ROOT, 'data', 'hardware.json')
+const STATE_FILE = path.join(DATA_DIR, 'hardware.json')
+
+/** Где лежит состояние железа: папка данных, не папка установки. */
+export function hwStateFile() {
+  return STATE_FILE
+}
 
 /** Прошлое состояние железа: когда видели, какой был отпечаток, что предложили. */
 export function readHwState({ file = STATE_FILE } = {}) {

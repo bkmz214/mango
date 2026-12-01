@@ -13,6 +13,16 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+/** Корень поставки: рядом с ним лежит seeds.txt.
+ *
+ * В собранном exe (Node SEA) import.meta.url указывает на сам exe, а рабочую
+ * папку выставляет запускающий процесс (MangoMusic.exe → папка установки).
+ * Поэтому в SEA корень — cwd, а в дереве разработчика — папка над tools/.
+ */
+const HERE = path.resolve(fileURLToPath(import.meta.url))
+const ROOT = HERE === path.resolve(process.execPath) ? process.cwd() : path.resolve(path.dirname(HERE), '..')
 
 /** Ниже этого числа треков волна собирается из «того же самого» — засеиваем. */
 export const SEED_BELOW = 1200
@@ -31,7 +41,7 @@ export function needsSeed(count) {
 
 /** Список запросов из seeds.txt: без комментариев и пустых строк. */
 export function readSeedQueries({ file, limit = SEED_QUERIES } = {}) {
-  const p = file || path.join(process.cwd(), 'seeds.txt')
+  const p = file || path.join(ROOT, 'seeds.txt')
   let raw = ''
   try { raw = fs.readFileSync(p, 'utf8') } catch { return [] }
   const all = raw

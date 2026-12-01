@@ -318,6 +318,23 @@ const CATALOG_MIN = Math.max(1, Number(process.env.WAVE_CATALOG_MIN || 100))
 let catalogDb = null
 let catalogChecked = 0
 
+// Каталог открывается лениво: файла может не быть на первом запуске, а хаб
+// обязан стартовать. Объявление — на верхнем уровне, потому что getCatalog
+// нужен и фоновым таймерам (автозасев), а не только роутам внутри handle().
+
+function getCatalog() {
+  if (catalogDb) return catalogDb
+  if (Date.now() - catalogChecked < 60000) return null
+  catalogChecked = Date.now()
+  try {
+    catalogDb = openCatalog(CATALOG_FILE)
+    return catalogDb
+  } catch {
+    catalogDb = null
+    return null
+  }
+}
+
 const server = http.createServer((req, res) => {
   // Обработчик async, и любая ошибка внутри убивала процесс целиком:
   // http.createServer не ловит reject промиса. Ловили это на /artists —
@@ -1300,52 +1317,6 @@ if (url.pathname === '/seed') {
   // дёргать /seed сам — иначе другу зальёт лишнее поверх готового каталога.
   return json(res, 200, { ...publicSeed(), needed: Boolean(db && needsSeed(countTracks(db))) })
 }
-
-// Автодокачка комплекта: если ни в системе, ни у нас нет ffmpeg/Python —
-// качаем сами. В фоне и позже старта, чтобы не спорить с первым запросом.
-// Если в системе всё есть (downloadPlan пуст) — не качаем ничего.
-setTimeout(function autoRuntimeTick() {
-  try {
-    const S = runtimeState()
-    const plan = downloadPlan().plan
-    if (!plan.length || S.running) return
-    console.log('[runtime] нечего взять в системе — качаю', plan.join(', '))
-    Object.assign(S, { running: true, done: false, error: '', startedAt: Date.now(), log: ['качаю: ' + plan.join(', ')] })
-    ensureRuntime({ log: (m) => { S.log.push(String(m).slice(0, 200)); if (S.log.length > 20) S.log.shift() } })
-      .then(() => {
-        S.done = true
-        try { Object.assign(C, cfg({ reload: true })) } catch { /* конфиг не критичен */ }
-      })
-      .catch((e) => { S.error = String((e && e.message) || e).slice(0, 300) })
-      .finally(() => { S.running = false })
-  } catch { /* докачка не должна ронять хаб */ }
-}, 20 * 1000).unref()
-
-// Автозасев: каталог почти пуст — значит человек здесь впервые. Ждём минуту,
-// чтобы старт приложения не спорил с засевом за процессор и сеть.
-setTimeout(function autoSeedTick() {
-  try {
-    const db = getCatalog()
-    if (db && needsSeed(countTracks(db)) && !publicSeed().running && !publicSeed().done) {
-      const queries = readSeedQueries()
-      if (queries.length) {
-        console.log('[seed] каталог почти пуст — засеиваю', queries.length, 'жанров')
-        runFirstRunSeed({
-          db,
-          queries,
-          seed: (d, o) => searchSeeds(d, o),
-          // Снимаем паузу: засев — фоновая работа, и ждать, пока человек перестанет
-          // слушать, нельзя (на паузе он висел бы бесконечно).
-          embed: async (d, o) => {
-            try { await fetch(EMBED_URL + '/resume', { method: 'POST', signal: AbortSignal.timeout(4000) }) } catch { /* эмбеддер не поднят */ }
-            return embedMissing(d, { ...o, serviceUrl: EMBED_URL })
-          },
-          log: (m) => console.log('[seed]', m),
-        }).catch((e) => console.error('[seed]', e && e.message))
-      }
-    }
-  } catch { /* засев не должен ронять хаб */ }
-}, 60 * 1000).unref()
 
   // --- удаление быстрого режима ---
   // Человек поставил и передумал — должен уметь вернуть. Удаляем ТОЛЬКО свою
@@ -3024,20 +2995,6 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
   return
 }
 
-// Каталог открывается ниже; объявления вынесены вверх, чтобы /onboarding/* не ловил TDZ.
-
-function getCatalog() {
-  if (catalogDb) return catalogDb
-  if (Date.now() - catalogChecked < 60000) return null
-  catalogChecked = Date.now()
-  try {
-    catalogDb = openCatalog(CATALOG_FILE)
-    return catalogDb
-  } catch {
-    catalogDb = null
-    return null
-  }
-}
 
 if (url.pathname === '/history') {
   const limit = Number(url.searchParams.get('limit') || 12)
@@ -4470,6 +4427,56 @@ server.listen(PORT, '127.0.0.1', () => console.log('hub on ' + PORT))
 setTimeout(() => { pruneJobs(); pruneAudioCache() }, 5000).unref()
 setInterval(pruneJobs, 5 * 60 * 1000).unref()
 setInterval(pruneAudioCache, 60 * 60 * 1000).unref()
+
+// --- фоновые таймеры первого запуска ---
+// ВАЖНО: они на верхнем уровне модуля, а не внутри handle(). Внутри роутов
+// таймер регистрировался только на запросах, дошедших до конца цепочки (то есть
+// на 404), и на чистой установке автозасев не срабатывал никогда.
+// Автодокачка комплекта: если ни в системе, ни у нас нет ffmpeg/Python —
+// качаем сами. В фоне и позже старта, чтобы не спорить с первым запросом.
+// Если в системе всё есть (downloadPlan пуст) — не качаем ничего.
+setTimeout(function autoRuntimeTick() {
+  try {
+    const S = runtimeState()
+    const plan = downloadPlan().plan
+    if (!plan.length || S.running) return
+    console.log('[runtime] нечего взять в системе — качаю', plan.join(', '))
+    Object.assign(S, { running: true, done: false, error: '', startedAt: Date.now(), log: ['качаю: ' + plan.join(', ')] })
+    ensureRuntime({ log: (m) => { S.log.push(String(m).slice(0, 200)); if (S.log.length > 20) S.log.shift() } })
+      .then(() => {
+        S.done = true
+        try { Object.assign(C, cfg({ reload: true })) } catch { /* конфиг не критичен */ }
+      })
+      .catch((e) => { S.error = String((e && e.message) || e).slice(0, 300) })
+      .finally(() => { S.running = false })
+  } catch { /* докачка не должна ронять хаб */ }
+}, 20 * 1000).unref()
+
+// Автозасев: каталог почти пуст — значит человек здесь впервые. Ждём минуту,
+// чтобы старт приложения не спорил с засевом за процессор и сеть.
+setTimeout(function autoSeedTick() {
+  try {
+    const db = getCatalog()
+    if (db && needsSeed(countTracks(db)) && !publicSeed().running && !publicSeed().done) {
+      const queries = readSeedQueries()
+      if (queries.length) {
+        console.log('[seed] каталог почти пуст — засеиваю', queries.length, 'жанров')
+        runFirstRunSeed({
+          db,
+          queries,
+          seed: (d, o) => searchSeeds(d, o),
+          // Снимаем паузу: засев — фоновая работа, и ждать, пока человек перестанет
+          // слушать, нельзя (на паузе он висел бы бесконечно).
+          embed: async (d, o) => {
+            try { await fetch(EMBED_URL + '/resume', { method: 'POST', signal: AbortSignal.timeout(4000) }) } catch { /* эмбеддер не поднят */ }
+            return embedMissing(d, { ...o, serviceUrl: EMBED_URL })
+          },
+          log: (m) => console.log('[seed]', m),
+        }).catch((e) => console.error('[seed]', e && e.message))
+      }
+    }
+  } catch { /* засев не должен ронять хаб */ }
+}, 60 * 1000).unref()
 
 // Автопополнение каталога: раз в сутки, когда ничего не играет и каталог не занят.
 // Иначе новинки любимых артистов не появляются никогда: /grow дёргался только руками.

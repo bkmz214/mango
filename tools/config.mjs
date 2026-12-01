@@ -182,7 +182,7 @@ export function detectPython() {
 }
 
 // --- кэш проб: холодный старт Python стоит ~1 с, платить это каждый раз незачем ---
-const PROBE_CACHE = path.join(ROOT, '.tmp', 'config-probe.json')
+const PROBE_CACHE = path.join(DATA_DIR, 'tmp', 'config-probe.json')
 
 function readProbeCache() {
   try {

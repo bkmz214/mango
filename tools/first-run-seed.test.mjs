@@ -19,6 +19,14 @@ test('readSeedQueries: комментарии и пустые строки не 
   assert.ok(q.includes('hardstyle'), 'жанровый список, а не случайные слова');
 });
 
+test('readSeedQueries: без file берёт seeds.txt из корня, а не из cwd', () => {
+  // Установленное приложение запускает хаб из папки установки, а в дереве
+  // разработчика cwd бывает любой. Опираться на cwd нельзя.
+  const q = readSeedQueries({ limit: 100 });
+  assert.ok(q.length > 0, 'seeds.txt нашёлся без указания пути');
+  assert.ok(!q.some((x) => x.startsWith('#')), 'комментарии отфильтрованы');
+});
+
 test('readSeedQueries: нет файла — пустой список, а не исключение', () => {
   assert.deepEqual(readSeedQueries({ file: 'нет-такого-файла.txt' }), []);
 });
