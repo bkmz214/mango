@@ -74,11 +74,22 @@ fn project_dir() -> Option<PathBuf> {
 /// В Program Files писать нельзя, поэтому у установленного приложения данные
 /// живут в %LOCALAPPDATA%/MangoMusic/data. В дереве разработчика — <корень>/data,
 /// чтобы существующая история не переехала.
+/// Дерево разработчика узнаём по скрипту хаба: в установленном приложении
+/// tools/ нет вовсе, там лежат готовые exe.
+fn is_dev_tree(dir: &std::path::Path) -> bool {
+    dir.join("tools").join("hub-server.mjs").is_file()
+}
+
+/// Папка данных пользователя: каталог, история, настройки.
+///
+/// В дереве разработчика это <корень>/data — чтобы существующая история не
+/// переехала. У установленного приложения рядом с exe писать нельзя (Program
+/// Files) и опасно (удаление снесёт музыку и историю), поэтому данные живут
+/// в %LOCALAPPDATA%/MangoMusic/data.
 fn data_dir() -> Option<PathBuf> {
     if let Some(r) = project_dir() {
-        let d = r.join("data");
-        if d.is_dir() {
-            return Some(d);
+        if is_dev_tree(&r) {
+            return Some(r.join("data"));
         }
     }
     let base = std::env::var("LOCALAPPDATA")
@@ -183,14 +194,18 @@ fn ensure_server() {
         log("server: navidrome.exe missing");
         return;
     }
-    let Some(cfg) = ensure_navidrome_toml(&dir, &data) else {
+    let Some((cfg, password)) = ensure_navidrome_toml(&dir, &data) else {
         log("server: navidrome.toml не записался");
         return;
     };
+    // Готовая пустая база: Navidrome на чистой базе падает на миграции.
+    ensure_navidrome_db(&dir, &data);
     std::thread::spawn(move || {
         spawn_logged(4533, "navidrome", || {
             let mut cmd = std::process::Command::new(&exe);
             cmd.arg("--configfile").arg(&cfg).current_dir(&runtime);
+            // Пароль админа Navidrome читает только отсюда: [Dev] в toml игнорируется.
+            cmd.env("ND_DEVAUTOCREATEADMINPASSWORD", &password);
             cmd
         });
     });
@@ -201,11 +216,23 @@ fn ensure_server() {
 /// Если пользователь уже настроил библиотеку в мастере — берём её из
 /// data/config.json. Иначе MusicFolder = %USERPROFILE%\\Music, а пароль
 /// генерируется и записывается в config.json, чтобы приложение знало его.
-fn ensure_navidrome_toml(root: &std::path::Path, data: &std::path::Path) -> Option<PathBuf> {
-    let toml = root.join("navidrome.toml");
-    if toml.is_file() {
-        return Some(toml);
+fn ensure_navidrome_toml(root: &std::path::Path, data: &std::path::Path) -> Option<(PathBuf, String)> {
+    // Готовый конфиг берём где он уже лежит: в дереве разработчика — в корне
+    // проекта, у установленного приложения — в папке данных. Рядом с exe в
+    // Program Files писать нельзя, поэтому новый файл создаётся в data.
+    let existing = [root.join("navidrome.toml"), data.join("navidrome.toml")]
+        .into_iter()
+        .find(|p| p.is_file());
+    if let Some(toml) = existing {
+        // Конфиг уже есть: пароль должен лежать в config.json.
+        let known = std::fs::read_to_string(data.join("config.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.pointer("/navidrome/password").and_then(|x| x.as_str()).map(str::to_string))
+            .unwrap_or_default();
+        return Some((toml, known));
     }
+    let toml = data.join("navidrome.toml");
     let cfg_file = data.join("config.json");
     let cfg: serde_json::Value = std::fs::read_to_string(&cfg_file)
         .ok()
@@ -229,12 +256,14 @@ fn ensure_navidrome_toml(root: &std::path::Path, data: &std::path::Path) -> Opti
         None => (random_password(), true),
     };
 
+    // [Dev] AutoCreateAdminPassword в toml НЕ читается (проверено: админ не
+    // создаётся). Navidrome берёт его только из ND_DEVAUTOCREATEADMINPASSWORD,
+    // поэтому пароль передаётся переменной окружения при спавне.
     let text = format!(
-        "MusicFolder = {:?}\nDataFolder = {:?}\nCacheFolder = {:?}\nAddress = \"127.0.0.1\"\nPort = 4533\nAutoImportPlaylists = true\n\n[Dev]\nAutoCreateAdminPassword = {:?}\n\n[Scanner]\nSchedule = \"0 * * * *\"\n",
+        "MusicFolder = {:?}\nDataFolder = {:?}\nCacheFolder = {:?}\nAddress = \"127.0.0.1\"\nPort = 4533\nAutoImportPlaylists = true\n\n[Scanner]\nSchedule = \"0 * * * *\"\n",
         music,
         data.display().to_string(),
         data.join("cache").display().to_string(),
-        password
     );
     if let Err(e) = std::fs::write(&toml, text) {
         log(&format!("server: navidrome.toml не записался: {e}"));
@@ -248,13 +277,41 @@ fn ensure_navidrome_toml(root: &std::path::Path, data: &std::path::Path) -> Opti
         if !next.is_object() {
             next = serde_json::json!({});
         }
-        next["navidrome"]["password"] = serde_json::Value::String(password);
+        next["navidrome"]["password"] = serde_json::Value::String(password.clone());
         let _ = std::fs::create_dir_all(data);
         if let Ok(s) = serde_json::to_string_pretty(&next) {
             let _ = std::fs::write(&cfg_file, s);
         }
     }
-    Some(toml)
+    Some((toml, password))
+}
+
+/// Кладёт готовую пустую базу Navidrome, если своей ещё нет.
+///
+/// На чистой базе Navidrome падает на миграции 20241024125533 (drop table album
+/// → unable to open database file). Проверено на 0.63 и 0.65. Поэтому в поставке
+/// едет база с уже применённой схемой: миграции не запускаются вовсе.
+fn ensure_navidrome_db(root: &std::path::Path, data: &std::path::Path) {
+    let db = data.join("navidrome.db");
+    if db.is_file() {
+        return;
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("navidrome-seed.db"));
+        }
+    }
+    candidates.push(root.join("navidrome-seed.db"));
+    let Some(seed) = candidates.into_iter().find(|p| p.is_file()) else {
+        log("server: navidrome-seed.db не найден, будет чистая база");
+        return;
+    };
+    let _ = std::fs::create_dir_all(data);
+    match std::fs::copy(&seed, &db) {
+        Ok(_) => log("server: база Navidrome создана из шаблона"),
+        Err(e) => log(&format!("server: шаблон базы не скопировался: {e}")),
+    }
 }
 
 /// Случайный пароль администратора: 24 символа из [a-z0-9].
@@ -455,6 +512,22 @@ async fn hub_post(url: String, body: String) -> Result<String, String> {
 }
 
 
+/// Системный диалог выбора папки. Возвращает путь или None, если отменили.
+///
+/// Своя команда вместо tauri-plugin-dialog: не тянет npm-пакет и лишнюю
+/// capability, а нужен ровно один вызов — «где лежит музыка».
+#[tauri::command]
+async fn pick_folder(title: Option<String>) -> Result<Option<String>, String> {
+    let title = title.unwrap_or_else(|| "Выбери папку с музыкой".into());
+    // Диалог блокирующий и создаёт своё окно — с основного потока его звать нельзя.
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = rfd::FileDialog::new().set_title(&title).pick_folder();
+        picked.map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Сохраняет загруженный с ПК файл в библиотеку.
 #[tauri::command]
 fn save_audio(name: String, data: String) -> Result<String, String> {
@@ -501,14 +574,24 @@ pub fn run() {
     };
 
     let res = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![nd_get, hub_get, hub_post, save_audio])
+        .invoke_handler(tauri::generate_handler![nd_get, hub_get, hub_post, save_audio, pick_folder])
         .setup(|app| {
             ensure_server();
             ensure_hub();
             ensure_embedder();
             let mut tried: Vec<std::path::PathBuf> = Vec::new();
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(dir) = exe.parent() { tried.push(dir.join("data")) }
+            // Рядом с exe — только в дереве разработчика. В установленном
+            // приложении это Program Files: писать туда нельзя, а созданный
+            // там data/ ещё и перетянул бы на себя все данные пользователя.
+            let dev = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.to_path_buf()))
+                .map(|d| is_dev_tree(&d))
+                .unwrap_or(false);
+            if dev {
+                if let Ok(exe) = std::env::current_exe() {
+                    if let Some(dir) = exe.parent() { tried.push(dir.join("data")) }
+                }
             }
             if let Some(d) = pick_data_dir(app) { tried.push(d) }
             tried.push(std::env::temp_dir().join(format!("MangoMusic-{}", std::process::id())));

@@ -29,13 +29,16 @@ const FIELDS: Field[] = [
   {
     key: 'library', section: 'paths', dir: true,
     label: 'Папка с музыкой',
-    hint: 'Каталог, который сканирует Navidrome. Без него библиотека будет пустой.',
-    placeholder: 'D:\\Music\\library',
+    hint: 'Сюда складывается скачанное, отсюда читает Navidrome. Можно оставить как есть.',
+    placeholder: 'C:\\Users\\Имя\\Music\\MangoLibrary',
   },
+  // Пароль Navidrome генерируется при первом старте (lib.rs, ensure_navidrome_toml)
+  // и передаётся серверу через ND_DEVAUTOCREATEADMINPASSWORD. Спрашивать его
+  // у человека незачем: он ничего не выигрывает, введя свой.
   {
-    key: 'password', section: 'navidrome', secret: true,
+    key: 'password', section: 'navidrome', secret: true, onlyIfMissing: true,
     label: 'Пароль Navidrome',
-    hint: 'Логин и адрес обычно уже подставлены. Пароль хранится только в data/config.json.',
+    hint: 'Нужен только если пароль задан вручную в data/config.json.',
   },
   // ffmpeg и Python едут в bin/ вместе с приложением (tools/fetch-runtime.mjs).
   // Спрашивать их у человека незачем: поле появляется только если хабу их
@@ -154,6 +157,18 @@ export default function Setup({ onDone }: Props) {
     return out
   }, [form])
 
+  /** Системный диалог выбора папки. В браузере его нет — там просто ничего не делаем. */
+  const browseFolder = useCallback(async (field: Field) => {
+    const invoke = (window as any).__TAURI__?.core?.invoke
+    if (!invoke) return
+    try {
+      const picked = await invoke('pick_folder', { title: 'Где хранить музыку' })
+      if (picked) setForm((s) => ({ ...s, [field.key]: picked }))
+    } catch {
+      // отмена в диалоге и недоступный диалог не должны ломать мастер
+    }
+  }, [])
+
   const save = useCallback(async () => {
     // Без пароля Navidrome не подключится, и «Сохранить» молча ничего не даст.
     if (needsPassword && !String(form.password || '').trim()) {
@@ -252,16 +267,28 @@ export default function Setup({ onDone }: Props) {
                   {f.label}
                   {f.secret && needsPassword && <span className="setup-req" aria-hidden="true">*</span>}
                 </span>
-                <input
-                  id={id}
-                  className={'setup-input' + (bad ? ' bad' : '')}
-                  type={f.secret ? 'password' : 'text'}
-                  spellCheck={false}
-                  autoComplete="off"
-                  value={form[f.key] ?? ''}
-                  placeholder={f.placeholder}
-                  onChange={(e) => setForm((s) => ({ ...s, [f.key]: e.target.value }))}
-                />
+                <div className="setup-row">
+                  <input
+                    id={id}
+                    className={'setup-input' + (bad ? ' bad' : '')}
+                    type={f.secret ? 'password' : 'text'}
+                    spellCheck={false}
+                    autoComplete="off"
+                    value={form[f.key] ?? ''}
+                    placeholder={f.placeholder}
+                    onChange={(e) => setForm((s) => ({ ...s, [f.key]: e.target.value }))}
+                  />
+                  {f.dir && (
+                    <button
+                      type="button"
+                      className="setup-browse"
+                      onClick={() => browseFolder(f)}
+                      title="Выбрать папку"
+                    >
+                      Обзор…
+                    </button>
+                  )}
+                </div>
                 <span className="setup-hint">{f.hint}</span>
               </label>
             )

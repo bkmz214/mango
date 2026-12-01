@@ -4456,6 +4456,15 @@ server.on('error', (e) => {
   process.exit(1)
 })
 
+// Папка с музыкой должна существовать до мастера первого запуска: иначе
+// /config честно отвечает «не хватает папки», и человеку предлагают что-то
+// выбирать, хотя по умолчанию всё уже устроено.
+try {
+  fs.mkdirSync(cfg().paths.library, { recursive: true })
+} catch (e) {
+  console.error('hub: папку с музыкой создать не удалось: ' + ((e && e.message) || e))
+}
+
 server.listen(PORT, '127.0.0.1', () => console.log('hub on ' + PORT))
 
 setTimeout(() => { pruneJobs(); pruneAudioCache() }, 5000).unref()

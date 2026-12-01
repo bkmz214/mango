@@ -40,6 +40,8 @@ staging/
 tmpdir/
 library/
 navidrome/
+# Шаблон пустой базы Navidrome — собирается tools/make-navidrome-seed.mjs
+navidrome-seed.db
 
 # binaries (9.6 МБ exe — храним копию вне git)
 *.exe

@@ -198,9 +198,26 @@ function writeProbeCache(patch) {
   } catch { /* кэш не критичен */ }
 }
 
-/** Каталог с музыкой по умолчанию: ~/Music/MangoLibrary. */
+/**
+ * Каталог с музыкой по умолчанию: ~/Music/MangoLibrary.
+ *
+ * Если его не создать — папка «Музыка» бывает защищена политикой или просто
+ * недоступна на запись, — откатываемся в %LOCALAPPDATA%/MangoMusic/library.
+ * Это не идеальное место для музыки, но лучше, чем первый экран, который
+ * просит что-то выбрать: приложение должно работать сразу.
+ */
 function defaultLibrary() {
-  return path.join(os.homedir(), 'Music', 'MangoLibrary')
+  const candidates = [
+    path.join(os.homedir(), 'Music', 'MangoLibrary'),
+    path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'MangoMusic', 'library'),
+  ]
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      return dir
+    } catch { /* пробуем следующее место */ }
+  }
+  return candidates[0]
 }
 
 const DEFAULTS = {

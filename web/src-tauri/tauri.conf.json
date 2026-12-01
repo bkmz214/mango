@@ -30,7 +30,8 @@
       "../../build/embedder/mango-embedder/": "embedder/",
       "../../embedder/models/": "embedder/models/",
       "../../bin/": "bin/",
-      "../../navidrome.exe": "navidrome.exe"
+      "../../navidrome.exe": "navidrome.exe",
+      "../../navidrome-seed.db": "navidrome-seed.db"
     },
     "windows": {
       "nsis": {
