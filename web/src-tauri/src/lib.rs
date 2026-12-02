@@ -179,7 +179,17 @@ fn watch_second_launch(app: tauri::AppHandle, listener: std::net::TcpListener) {
     });
 }
 
+/// Лог — в профиле, а не рядом с exe.
+///
+/// В Program Files писать нельзя, а в папке установки оставленный файл
+/// мешает деинсталлятору снести каталог: он не пустой, RMDir не срабатывает.
+/// В профиле лог удаляется вместе с данными по галке.
 fn log_path() -> Option<PathBuf> {
+    if let Some(dir) = data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        return Some(dir.join("mango-crash.log"));
+    }
+    // Профиля нет (не Windows или нет LOCALAPPDATA) — падаем на прежнее место.
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("mango-crash.log")))
