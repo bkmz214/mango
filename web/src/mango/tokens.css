@@ -488,6 +488,8 @@ button:focus:not(:focus-visible) { outline: none; }
   border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
 }
 .badge-pill { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: rgba(255,255,255,.07); color: var(--txt-2); }
+/* Профиль данных новее приложения: строка, которая не исчезнет сама. */
+.schema-block { font-size: 12px; line-height: 1.5; padding: 10px 14px; margin-bottom: 14px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--bg-2); color: var(--txt); }
 
 .ghost-btn { width: 36px; height: 36px; flex: none; aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; color: var(--txt-2); transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease); }
 .ghost-btn:hover { background: rgba(255,255,255,.1); color: #fff; }

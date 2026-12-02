@@ -612,9 +612,26 @@ export async function hubSources(): Promise<{ at: number; order: string[]; probe
 export async function hubHealth(): Promise<boolean> {
   try {
     const t = await hubCall('/health')
-    return t.includes('"ok"')
+    // Разбираем ответ, а не ищем подстроку: "ok":false тоже содержит "ok",
+    // и заблокированный профиль выглядел бы здоровым.
+    const j = JSON.parse(t)
+    return j && j.ok === true
   } catch {
     return false
+  }
+}
+
+/** Версия формата данных и причина отказа (пустая строка — всё в порядке). */
+export async function hubSchema(): Promise<{ version: number; supported: number; error: string }> {
+  try {
+    const j = JSON.parse(await hubCall('/health'))
+    return {
+      version: Number(j.schemaVersion) || 0,
+      supported: Number(j.schemaSupported) || 0,
+      error: String(j.error || ''),
+    }
+  } catch {
+    return { version: 0, supported: 0, error: '' }
   }
 }
 

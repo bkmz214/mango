@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite'
+import { ensureTrackColumns } from './schema.mjs';
 
 const NOISE = /\b(feat|ft|prod|remaster|remastered|remastere|version|edit|official|audio|lyrics|lyric|live|mono|stereo)\b/g;
 
@@ -48,16 +49,9 @@ export function openCatalog(path) {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA synchronous = NORMAL');
   db.exec(SCHEMA);
-  try { db.exec('ALTER TABLE tracks ADD COLUMN cover_url TEXT') } catch { /* колонка уже есть */ }
-  try { db.exec('ALTER TABLE tracks ADD COLUMN genre TEXT') } catch { /* колонка уже есть */ }
-  try { db.exec('ALTER TABLE tracks ADD COLUMN tag TEXT') } catch { /* колонка уже есть */ }
-  // Тренд: место в чарте и когда этот чарт снят. Через неделю тренд перестаёт быть
-  // «сейчас», и старый вес не должен тянуть выдачу к тому, что все забыли.
-  try { db.exec('ALTER TABLE tracks ADD COLUMN trend_rank INTEGER DEFAULT 0') } catch { /* колонка уже есть */ }
-  try { db.exec('ALTER TABLE tracks ADD COLUMN trend_at INTEGER DEFAULT 0') } catch { /* колонка уже есть */ }
-  // Год выпуска. Ноль — «неизвестен», а не «1970»: станции эр фильтруют по диапазону,
-  // и беззнаковый ноль не должен попадать в «до 1970-х».
-  try { db.exec('ALTER TABLE tracks ADD COLUMN release_year INTEGER DEFAULT 0') } catch { /* колонка уже есть */ }
+  // Колонки, добавленные после первого релиза. Тот же список применяет миграция
+  // версии 1 в tools/schema.mjs — здесь он нужен для базы, созданной с нуля.
+  ensureTrackColumns(db);
   return db;
 }
 

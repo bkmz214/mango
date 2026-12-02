@@ -27,6 +27,7 @@ import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTa
 import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT } from './config.mjs'
 import { hardwareReport, optionsFor, detectHardware, gpuDir, OPTIONS } from './hardware.mjs'
 import { pipHost, ensurePip, ensureWeights, hasWeights } from './py-bootstrap.mjs'
+import { migrate, readSchemaVersion, SchemaTooNewError, SCHEMA_VERSION } from './schema.mjs'
 import { runtimeStatus, downloadPlan, ensureRuntime } from './fetch-runtime.mjs'
 import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed, SEED_FIRST, SEED_USABLE } from './first-run-seed.mjs'
 import { searchSeeds } from './catalog-seed.mjs'
@@ -348,6 +349,9 @@ async function catalogSearch(q, opts = {}) {
 }
 
 const CATALOG_FILE = path.join(DATA_DIR, 'catalog.db')
+// Профиль новее приложения: писать в него нельзя. Пустая строка — всё в порядке.
+let schemaBlock = ''
+let schemaVersionNow = 0
 const CATALOG_MIN = Math.max(1, Number(process.env.WAVE_CATALOG_MIN || 100))
 let catalogDb = null
 let catalogChecked = 0
@@ -357,6 +361,9 @@ let catalogChecked = 0
 // нужен и фоновым таймерам (автозасев), а не только роутам внутри handle().
 
 function getCatalog() {
+  // Профиль новее приложения — не открываем вовсе: любая запись испортит
+  // данные, которых эта сборка не понимает.
+  if (schemaBlock) return null
   if (catalogDb) return catalogDb
   if (Date.now() - catalogChecked < 60000) return null
   catalogChecked = Date.now()
@@ -1218,7 +1225,14 @@ async function ndRestJson(base, auth, q) {
     return pl ? json(res, 200, { playlist: pl }) : json(res, 404, { error: 'нет такого плейлиста' })
   }
 
-  if (url.pathname === '/health') return json(res, 200, { ok: true })
+  if (url.pathname === '/health') {
+    return json(res, 200, {
+      ok: !schemaBlock,
+      schemaVersion: schemaVersionNow,
+      schemaSupported: SCHEMA_VERSION,
+      error: schemaBlock,
+    })
+  }
 
   // --- установка быстрого режима (torch) ---
   // Скачивание 2.7 ГБ идёт минутами, поэтому запуск фоновый: POST отвечает сразу,
@@ -4476,6 +4490,29 @@ try {
   console.error('hub: папку с музыкой создать не удалось: ' + ((e && e.message) || e))
 }
 
+// --- версия формата данных ---
+// До старта сервера: миграция может занять секунды на большом каталоге, и
+// отвечать запросами в это время нельзя. Профиль новее приложения —
+// единственный случай, когда хаб обязан отказаться работать, а не «попробовать».
+try {
+  const mig = migrate({
+    dataDir: DATA_DIR,
+    openDb: () => (catalogDb = openCatalog(CATALOG_FILE)),
+    log: (m) => console.log('[schema]', m),
+  })
+  schemaVersionNow = mig.to
+  if (mig.applied.length) console.log('[schema] профиль', mig.from, '→', mig.to, 'миграций', mig.applied.length)
+} catch (e) {
+  if (e instanceof SchemaTooNewError) {
+    schemaBlock = e.message
+    catalogDb = null
+  } else {
+    // Не смогли довести профиль — тем более не открываем его на запись.
+    schemaBlock = 'миграция данных не удалась: ' + String((e && e.message) || e).slice(0, 200)
+  }
+  schemaVersionNow = readSchemaVersion({ dataDir: DATA_DIR })
+  console.error('[schema]', schemaBlock)
+}
 server.listen(PORT, '127.0.0.1', () => console.log('hub on ' + PORT))
 
 setTimeout(() => { pruneJobs(); pruneAudioCache() }, 5000).unref()

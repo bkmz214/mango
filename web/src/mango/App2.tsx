@@ -13,7 +13,7 @@ import type { LucideIcon } from 'lucide-react'
 import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from './../api'
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
-  hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
+  hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubSchema, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
   type SourceProbe, type YmState,
@@ -517,6 +517,9 @@ export default function App2() {
   const [tab, setTab] = useState<Tab>('wave')
   const [online, setOnline] = useState<boolean | null>(null)
   const [hubOk, setHubOk] = useState<boolean | null>(null)
+  // Профиль новее приложения: хаб отвечает, но данные не трогает. Это не «хаб
+  // упал», и человеку нужен другой текст — «поставь новую версию».
+  const [schemaError, setSchemaError] = useState('')
   const [note, setNote] = useState('')
   // Честная пометка деградации волны: какой ступенью пришлось расширить выдачу.
   // null — обычная волна, и тогда в полосе настроек ничего не добавляется.
@@ -903,7 +906,13 @@ export default function App2() {
 
   useEffect(() => {
     let alive = true
-    const tick = async () => { const ok = await hubHealth(); if (alive) setHubOk(ok) }
+    const tick = async () => {
+      const ok = await hubHealth()
+      if (!alive) return
+      setHubOk(ok)
+      const sc = await hubSchema()
+      if (alive) setSchemaError(sc.error)
+    }
     tick(); const id = setInterval(tick, 12000)
     return () => { alive = false; clearInterval(id) }
   }, [])
@@ -2233,6 +2242,9 @@ export default function App2() {
         </div>
 
         <div className="content tab-in" ref={contentRef} key={tab}>
+          {/* Профиль из будущей версии: не «хаб упал», а «данные новее сборки».
+              Показываем постоянной строкой — само это не пройдёт. */}
+          {schemaError && <div className="schema-block">{schemaError}</div>}
           {note && <div className="badge-pill" style={{ display: 'inline-block', marginBottom: 14 }}>{note}</div>}
 
           {songOpen ? (
