@@ -21,6 +21,10 @@ ureq = { version = "2", features = ["json", "tls"] }
 # Системный диалог выбора папки: без плагина и без npm-пакета.
 rfd = "0.18"
 
+# Job Object: дети умирают вместе с приложением, даже если его убил установщик.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [profile.release]
 codegen-units = 1
 lto = true

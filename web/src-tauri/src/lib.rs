@@ -8,6 +8,59 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
+/// Job Object: ядро само гасит детей, когда умирает родитель.
+///
+/// Одного taskkill в пункте «Выход» мало: установщик обновления убивает
+/// mango-music.exe через RestartManager, наш обработчик выхода при этом не
+/// вызывается, а хаб и эмбеддер лежат внутри папки установки и держат файлы.
+/// Тогда апдейт не затирает старые бинарники, и приложение продолжает
+/// работать старым кодом. С Job Object дети умирают при любой смерти родителя.
+#[cfg(target_os = "windows")]
+fn attach_to_job(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use std::sync::OnceLock;
+
+    static JOB: OnceLock<usize> = OnceLock::new();
+    let job = *JOB.get_or_init(|| {
+        unsafe {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if h.is_null() {
+                log("job: CreateJobObjectW не удался");
+                return 0;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                h,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 {
+                log("job: SetInformationJobObject не удался");
+            }
+            h as usize
+        }
+    });
+    if job == 0 {
+        return;
+    }
+    unsafe {
+        let ok = AssignProcessToJobObject(job as _, child.as_raw_handle() as _);
+        if ok == 0 {
+            log("job: AssignProcessToJobObject не удался");
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_to_job(_child: &std::process::Child) {}
+
 /// PID сервисов, которые подняли мы сами: только их гасим при выходе.
 static CHILD_PIDS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 
@@ -111,14 +164,6 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Второй экземпляр не стартует, но просит первый показать окно.
-fn poke_existing_instance() {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 46731));
-    if let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(800)) {
-        let _ = s.write_all(b"show\n");
-    }
-}
-
 /// Слушает повторный запуск ярлыка: свернутое в трей приложение снова показывается.
 fn watch_second_launch(app: tauri::AppHandle, listener: std::net::TcpListener) {
     std::thread::spawn(move || {
@@ -127,6 +172,7 @@ fn watch_second_launch(app: tauri::AppHandle, listener: std::net::TcpListener) {
             let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
             let mut buf = [0u8; 8];
             let _ = s.read(&mut buf);
+            let _ = s.write_all(b"mango\n");
             log("instance: повторный запуск — показываю окно");
             show_main(&app);
         }
@@ -272,6 +318,7 @@ where
         match cmd.spawn() {
             Ok(mut child) => {
                 let pid = child.id();
+                attach_to_job(&child);
                 remember_pid(pid);
                 log(&format!("{name}: spawned pid {pid} (try {attempt})"));
                 if wait_port(port, 15) {
@@ -695,12 +742,48 @@ fn save_audio(name: String, data: String) -> Result<String, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 
-/// Не даём запустить второй экземпляр: WebView2 не может открыть ту же папку данных.
-fn single_instance_guard() -> Option<std::net::TcpListener> {
-    match std::net::TcpListener::bind(("127.0.0.1", 46731)) {
-        Ok(l) => Some(l),
-        Err(_) => None,
+/// Чем кончилась попытка взять порт-замок.
+enum InstanceLock {
+    /// Замок наш: слушаем повторные запуски ярлыка.
+    Acquired(std::net::TcpListener),
+    /// Порт держит наше же приложение — будим его и выходим.
+    OtherInstance,
+    /// Порт занят чужой программой. Работаем без замка: иначе двойной клик
+    /// по ярлыку молча ничего не делает.
+    ForeignPort,
+}
+
+/// Спрашивает владельца порта, наш он или чужой.
+/// Some(()) — ответил наш протокол, None — чужой или никто.
+fn probe_existing() -> Option<()> {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 46731));
+    let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(600)).ok()?;
+    let _ = s.set_read_timeout(Some(Duration::from_millis(600)));
+    let _ = s.write_all(b"show\n");
+    let mut buf = [0u8; 16];
+    let n = s.read(&mut buf).ok()?;
+    if n >= 5 && &buf[..5] == b"mango" {
+        Some(())
+    } else {
+        None
     }
+}
+
+/// Не даём запустить второй экземпляр: WebView2 не может открыть ту же папку данных.
+fn single_instance_guard() -> InstanceLock {
+    for attempt in 1..=3u32 {
+        if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", 46731)) {
+            return InstanceLock::Acquired(l);
+        }
+        if probe_existing().is_some() {
+            return InstanceLock::OtherInstance;
+        }
+        if attempt < 3 {
+            // Порт мог освободиться: у прошлого экземпляра TIME_WAIT.
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+    InstanceLock::ForeignPort
 }
 
 pub fn run() {
@@ -715,10 +798,16 @@ pub fn run() {
 
     log("--- start ---");
 
-    let Some(instance) = single_instance_guard() else {
-        log("another instance is running — прошу показать окно");
-        poke_existing_instance();
-        return;
+    let instance = match single_instance_guard() {
+        InstanceLock::Acquired(l) => Some(l),
+        InstanceLock::OtherInstance => {
+            log("another instance is running — окно первого показано");
+            return;
+        }
+        InstanceLock::ForeignPort => {
+            log("порт 46731 занят чужой программой — стартую без замка");
+            None
+        }
     };
 
     let res = tauri::Builder::default()
@@ -730,7 +819,9 @@ pub fn run() {
             if let Err(e) = build_tray(app.handle()) {
                 log(&format!("tray: ERR {e}"));
             }
-            watch_second_launch(app.handle().clone(), instance);
+            if let Some(l) = instance {
+                watch_second_launch(app.handle().clone(), l);
+            }
             let mut tried: Vec<std::path::PathBuf> = Vec::new();
             // Рядом с exe — только в дереве разработчика. В установленном
             // приложении это Program Files: писать туда нельзя, а созданный
