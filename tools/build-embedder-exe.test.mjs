@@ -53,6 +53,8 @@ test('server.py в собранном виде не ищет пути рядом
   const src = fs.readFileSync(path.join(EMBEDDER, 'server.py'), 'utf8')
   assert.match(src, /getattr\(sys, "frozen", False\)/, 'нет определения FROZEN')
   assert.match(src, /def model_path\(\)/, 'нет model_path()')
-  // torch проверяется только в дереве разработчика
-  assert.match(src, /if FROZEN:\s*\n\s*# В бандле torch не поставляется/)
+  // torch в бандле может появиться кнопкой в настройках: FROZEN его не игнорирует,
+  // но и .venv-gpu ищет рядом с exe, а не рядом с __file__ внутри _internal.
+  assert.match(src, /if FROZEN:[\s\S]{0,400}GPU_DIR_ACTIVE/)
+  assert.match(src, /def gpu_dir\(/)
 })

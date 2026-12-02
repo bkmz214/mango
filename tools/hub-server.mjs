@@ -26,6 +26,7 @@ import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT } from './config.mjs'
 import { hardwareReport, optionsFor, detectHardware, gpuDir, OPTIONS } from './hardware.mjs'
+import { pipHost, ensurePip, ensureWeights, hasWeights } from './py-bootstrap.mjs'
 import { runtimeStatus, downloadPlan, ensureRuntime } from './fetch-runtime.mjs'
 import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed } from './first-run-seed.mjs'
 import { searchSeeds } from './catalog-seed.mjs'
@@ -140,6 +141,36 @@ function publicRuntime() {
   }
 }
 
+/**
+ * Скачать веса MuQ. Вынесено из обработчика установки: тот же путь нужен,
+ * когда torch уже стоит, а весов нет — тогда pip заново не гоняем.
+ */
+function beginWeights(INST) {
+  INST.phase = 'weights'
+  ensureWeights({
+    root: ROOT,
+    log: (m) => {
+      INST.lines.push(String(m).slice(0, 200))
+      if (INST.lines.length > 40) INST.lines.shift()
+    },
+    onProgress: (name, got) => { INST.downloadedMb = Math.round(got / 1048576) },
+  }).then(() => {
+    INST.running = false
+    INST.done = true
+    INST.phase = ''
+    INST.needsRestart = true
+    globalThis.__hwCache = null
+  }).catch((e) => {
+    // torch оставляем: 2.7 ГБ уже на диске, сеть — не повод их сносить.
+    INST.running = false
+    INST.done = true
+    INST.phase = ''
+    INST.needsRestart = true
+    INST.error = 'torch поставлен, но веса не скачались: ' + String((e && e.message) || e).slice(0, 160)
+    globalThis.__hwCache = null
+  })
+}
+
 function publicInstall() {
   const i = globalThis.__hwInstall || {}
   return {
@@ -149,6 +180,9 @@ function publicInstall() {
     done: Boolean(i.done),
     error: i.error || "",
     needsRestart: Boolean(i.needsRestart),
+    // Фаза: пусто, пока идёт pip, и 'weights' на скачивании весов MuQ.
+    phase: i.phase || '',
+    downloadedMb: i.downloadedMb || 0,
     verified: Boolean(i.verified),
     // Последние строки pip: по ним видно, что процесс жив, а не завис.
     tail: (i.lines || []).slice(-6),
@@ -1200,11 +1234,29 @@ async function ndRestJson(base, auth, q) {
     const opt = optionsFor(detectHardware()).find((o) => o.id === backend)
     if (!opt || !opt.available) return json(res, 400, { ok: false, error: (opt && opt.reason) || 'недоступно' })
     if (opt.installed) return json(res, 200, { ok: true, already: true, installed: true })
+    // torch уже стоит, а весов MuQ нет: качать 2.7 ГБ заново незачем.
+    if (opt.torchInstalled && !opt.weights) {
+      const INST0 = (globalThis.__hwInstall ||= { lines: [] })
+      Object.assign(INST0, {
+        running: true, backend, startedAt: Date.now(), lines: [], done: false,
+        error: '', needsRestart: false, verified: true, dir: gpuDir(),
+      })
+      beginWeights(INST0)
+      return json(res, 202, { ok: true, started: true, backend, weightsOnly: true })
+    }
     // Python рабочего venv — только чтобы запустить pip. Ставим НЕ в него:
     // torch идёт в отдельную папку embedder/.venv-gpu, рабочий venv не меняется
     // вообще. Оборванная загрузка на 2.7 ГБ оставит приложение с эмбеддером.
-    const py = path.join(ROOT, 'embedder', '.venv', 'Scripts', 'python.exe')
-    if (!fs.existsSync(py)) return json(res, 503, { ok: false, error: 'не найден python эмбеддера' })
+    const py = pipHost({ root: ROOT })
+    if (!py) return json(res, 503, { ok: false, error: 'не найден python для установки' })
+    // У установленного приложения pip нет вовсе: embeddable-питон из поставки
+    // (bin/python) отвечает «No module named pip». Кладём wheel pip в его
+    // Lib/site-packages — один раз, дальше hasPip() выходит сразу.
+    try {
+      await ensurePip({ python: py, log: (m) => INST.lines.push(String(m).slice(0, 200)) })
+    } catch (e) {
+      return json(res, 503, { ok: false, error: 'pip: ' + String((e && e.message) || e).slice(0, 160) })
+    }
     const target = gpuDir()
     // Ставим во временную папку и переименовываем только после проверки:
     // недокачанный torch не должен выглядеть как установленный.
@@ -1274,12 +1326,11 @@ async function ndRestJson(base, auth, q) {
         return fail('не удалось переключить папку: ' + String((e && e.message) || e))
       }
       INST.lines.push('проверка: torch ' + detail)
-      INST.running = false
-      INST.done = true
-      INST.dir = target
+      INST.dir = target
       INST.verified = true
-      INST.needsRestart = true
-      globalThis.__hwCache = null
+      // torch на месте, но torch-путь берёт веса MuQ из кэша HF, а их в
+      // поставке нет. Без них pick_backend остаётся на ONNX — то есть на CPU.
+      beginWeights(INST)
     })
     return json(res, 202, { ok: true, started: true, backend, downloadMb: opt.downloadMb })
   }
@@ -1369,7 +1420,7 @@ if (url.pathname === '/hardware/install') return json(res, 200, publicInstall())
   // nvidia-smi — подпроцесс, поэтому ответ кэшируется; железо за сессию не меняется.
   if (url.pathname === '/hardware') {
     if (!globalThis.__hwCache || Date.now() - globalThis.__hwCache.at > 10 * 60 * 1000) {
-      globalThis.__hwCache = { at: Date.now(), body: hardwareReport() }
+      globalThis.__hwCache = { at: Date.now(), body: { ...hardwareReport(), weights: hasWeights({ root: ROOT }) } }
     }
     return json(res, 200, globalThis.__hwCache.body)
   }

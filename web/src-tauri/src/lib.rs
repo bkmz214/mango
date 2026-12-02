@@ -418,7 +418,9 @@ fn ensure_embedder() {
                     // Модель и кэш — рядом с приложением, а не внутри распакованного бандла.
                     c.env("EMBEDDER_MODELS", dir.join("embedder").join("models"));
                     c.env("EMBEDDER_CACHE", dir.join("data").join("tmp").join("embed-cache"));
-                    c.env("EMBEDDER_BACKEND", "onnx");
+                    // auto, а не onnx: быстрый режим ставится кнопкой в настройках,
+                    // и эмбеддер сам решает по факту CUDA и весов (pick_backend).
+                    c.env("EMBEDDER_BACKEND", "auto");
                     c.env("EMBEDDER_PORT", "8090");
                     c
                 }

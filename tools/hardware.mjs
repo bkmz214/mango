@@ -9,6 +9,7 @@
 // наличие файлов. Всё внешнее инъектируется, чтобы рекомендации тестировались без GPU.
 
 import fs from 'node:fs'
+import { hasWeights } from './py-bootstrap.mjs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -158,6 +159,8 @@ export function detectHardware(opts = {}) {
     ramGb,
     gpus: opts.gpus || detectGpus(),
     torch: opts.torch !== undefined ? opts.torch : hasTorch(),
+    // Веса MuQ в поставку не входят: без них torch-путь не поднимется.
+    weights: opts.weights !== undefined ? opts.weights : hasWeights({ root: opts.root || ROOT }),
     onnx: opts.onnx !== undefined ? opts.onnx : hasOnnxModel(),
     ffmpeg: opts.ffmpeg !== undefined ? opts.ffmpeg : Boolean(detectFfmpeg()),
     disk: opts.disk || detectDisk(),
@@ -194,15 +197,23 @@ export function optionsFor(hw) {
     reason: hw.onnx ? 'Модель на месте' : 'Модель не найдена — переустанови приложение',
   })
 
+  // «Установлено» = готово к работе, то есть torch и веса MuQ вместе: без весов
+  // torch-путь не стартует, а ONNX-набор считает те же векторы на CPU.
+  const torchThere = Boolean(hw.torch)
+  const weightsThere = hw.weights !== false
   const torchOpt = {
     ...OPTIONS.torch,
-    installed: Boolean(hw.torch),
+    installed: torchThere && weightsThere,
+    torchInstalled: torchThere,
+    weights: weightsThere,
     available: Boolean(gpu),
     reason: !gpu
       ? `Нужна NVIDIA с ${GPU_MIN_VRAM_MB / 1024} ГБ памяти — у тебя её нет`
-      : hw.torch
-        ? `Установлено, видеокарта ${gpu.name}`
-        : `Видеокарта ${gpu.name} подходит — можно включить быстрый режим`,
+      : torchThere && !weightsThere
+        ? `torch стоит, но весов MuQ нет — доскачать 2.5 ГБ`
+        : torchThere
+          ? `Установлено, видеокарта ${gpu.name}`
+          : `Видеокарта ${gpu.name} подходит — можно включить быстрый режим`,
   }
   // Место проверяем только для неустановленного: уже стоящее не занимает нового.
   if (!torchOpt.installed && torchOpt.available && free !== null) {
@@ -235,7 +246,8 @@ export function recommendFor(hw) {
     // Клипы считаются последовательно, скачивание — параллельно и почти бесплатно.
     clips * clipSeconds(thr) + FETCH_SEC / FETCH_PARALLEL + DECODE_SEC
 
-  if (gpu && hw.torch) {
+  // Веса без torch и torch без весов одинаково бесполезны для быстрого пути.
+  if (gpu && hw.torch && hw.weights !== false) {
     // torch на GPU: замер 2.34 с на 4-минутный файл (25 клипов) на RTX 5070.
     const fullPerTrack = 2.34 * (gpu.vramMb >= 8000 ? 1 : 2.2)
     return {

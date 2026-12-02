@@ -74,7 +74,19 @@ os.environ.setdefault("HF_HUB_CACHE", str(pathlib.Path(os.environ["HF_HOME"]) / 
 # загрузка torch на 2.7 ГБ не должна оставлять приложение без эмбеддера.
 # Папка подключается к sys.path ПОСЛЕДНЕЙ: torch из неё виден, а numpy,
 # onnxruntime и muq по-прежнему берутся из venv — их версии не перетираются.
-GPU_DIR = HERE / ".venv-gpu"
+# У собранного приложения __file__ лежит в embedder/_internal, а хаб кладёт torch
+# в <установка>/embedder/.venv-gpu — рядом с mango-embedder.exe. Поэтому в
+# замороженном режиме считаем от APP_DIR, в дереве — от папки embedder.
+def gpu_dir(frozen: bool | None = None, app_dir: pathlib.Path | None = None,
+            here: pathlib.Path | None = None) -> pathlib.Path:
+    """Куда ставится torch. В бандле __file__ лежит в embedder/_internal, а хаб
+    кладёт .venv-gpu рядом с exe — поэтому в замороженном режиме считаем от APP_DIR."""
+    is_frozen = FROZEN if frozen is None else frozen
+    base = (app_dir or APP_DIR) if is_frozen else (here or HERE)
+    return base / ".venv-gpu"
+
+
+GPU_DIR = gpu_dir()
 
 
 def _use_gpu_dir() -> bool:
@@ -375,9 +387,20 @@ def pick_backend() -> str:
         return want
     onnx_ok = model_path().exists()
     if FROZEN:
-        # В бандле torch не поставляется: быстрый режим ставится отдельным venv
-        # в дереве проекта, а у собранного приложения его нет вовсе.
-        return "onnx" if onnx_ok else "torch"
+        # В бандле torch нет, но человек мог доставить его кнопкой в настройках:
+        # тогда он лежит в .venv-gpu рядом с exe и уже подключён к sys.path.
+        # Без весов MuQ torch-путь не стартует — остаёмся на ONNX.
+        if not GPU_DIR_ACTIVE:
+            return "onnx" if onnx_ok else "torch"
+        try:
+            import torch  # noqa: PLC0415 — только для проверки CUDA
+
+            has_cuda = bool(torch.cuda.is_available())
+        except Exception:  # noqa: BLE001 — битый torch не должен ронять выбор
+            has_cuda = False
+        if has_cuda and onnx_ok and not torch_model_cached():
+            return "onnx"
+        return "torch" if has_cuda else ("onnx" if onnx_ok else "torch")
     try:
         import torch  # noqa: PLC0415 — импорт тяжёлый, только для проверки
 

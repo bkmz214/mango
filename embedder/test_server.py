@@ -194,3 +194,19 @@ def test_muq_embedder_explains_missing_cache(monkeypatch):
         m.load()
     assert "нет в кэше HF" in str(ei.value)
     assert "EMBEDDER_BACKEND=onnx" in str(ei.value)
+
+
+
+def test_gpu_dir_в_бандле_рядом_с_exe(tmp_path):
+    """Хаб ставит torch в <установка>/embedder/.venv-gpu, а __file__ собранного
+    эмбеддера лежит в embedder/_internal. Считать от __file__ — значит искать
+    torch не там, где его положили, и молча оставаться на CPU."""
+    app = tmp_path / "Mango Music"
+    internal = app / "embedder" / "_internal"
+    assert server.gpu_dir(True, app, internal) == app / ".venv-gpu"
+
+
+def test_gpu_dir_в_дереве_рядом_с_server_py(tmp_path):
+    """В дереве разработчика .venv-gpu лежит рядом с server.py, как и раньше."""
+    here = tmp_path / "embedder"
+    assert server.gpu_dir(False, tmp_path, here) == here / ".venv-gpu"

@@ -970,6 +970,8 @@ export type HardwareReport = {
     ramGb: number
     gpus: { name: string; vramMb: number }[]
     torch: boolean
+    /** Веса MuQ в кэше HF: без них torch-путь не стартует. */
+    weights?: boolean
     onnx: boolean
     ffmpeg: boolean
     disk: { freeGb: number | null; totalGb: number | null }
@@ -1002,6 +1004,9 @@ export type HardwareOption = {
   needs: string
   vpn: boolean
   installed: boolean
+  /** torch уже на диске, даже если весов ещё нет. */
+  torchInstalled?: boolean
+  weights?: boolean
   available: boolean
   reason: string
 }
@@ -1020,6 +1025,10 @@ export type InstallState = {
   sizeMb?: number
   /** Сколько будет в готовом виде. */
   expectedMb?: number
+  /** Пусто, пока идёт pip; weights — когда качаются веса MuQ. */
+  phase?: string
+  /** Сколько мегабайт весов уже скачано. */
+  downloadedMb?: number
   tail: string[]
 }
 

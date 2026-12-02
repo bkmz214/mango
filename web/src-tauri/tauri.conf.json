@@ -32,7 +32,8 @@
       "../../bin/": "bin/",
       "../../navidrome.exe": "navidrome.exe",
       "../../navidrome-seed.db": "navidrome-seed.db",
-      "../../seeds.txt": "seeds.txt"
+      "../../seeds.txt": "seeds.txt",
+      "../../embedder/requirements-torch.txt": "embedder/requirements-torch.txt"
     },
     "windows": {
       "nsis": {

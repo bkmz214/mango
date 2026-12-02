@@ -13,7 +13,7 @@ import { fmtSize } from './HardwareCard'
  */
 export default function HardwareSettings() {
   const [hw, setHw] = useState<HardwareReport | null>(null)
-  const [install, setInstall] = useState<{ running: boolean; error: string; needsRestart: boolean; verified?: boolean; sizeMb?: number; expectedMb?: number; tail: string[] } | null>(null)
+  const [install, setInstall] = useState<{ running: boolean; error: string; needsRestart: boolean; verified?: boolean; sizeMb?: number; expectedMb?: number; phase?: string; downloadedMb?: number; tail: string[] } | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [ok, setOk] = useState('')
@@ -72,7 +72,12 @@ export default function HardwareSettings() {
                 ? <div className="set-hw-opt-progress">
                     {/* Прогресс по байтам на диске: pip процент не отдаёт, а размер
                         папки установки растёт честно. */}
-                    {install.expectedMb ? (
+                    {install.phase === 'weights' ? (
+                      <span>
+                        Качаю веса модели
+                        {install.downloadedMb ? ` — ${(install.downloadedMb / 1024).toFixed(1)} ГБ` : ''}
+                      </span>
+                    ) : install.expectedMb ? (
                       <>
                         <div className="set-hw-bar">
                           <i style={{ width: Math.max(2, Math.min(99, Math.round((install.sizeMb || 0) / install.expectedMb * 100))) + '%' }} />
@@ -85,12 +90,13 @@ export default function HardwareSettings() {
                     ) : <span>Скачиваю…</span>}
                     {install.tail.slice(-1).map((l, i) => <span key={i} className="set-hw-log">{l}</span>)}
                   </div>
-                : install?.needsRestart
+                : install?.needsRestart && !install.error
                   ? <div className="set-hw-opt-done">
                       {install.verified ? 'Установлено и проверено. Перезапусти приложение.' : 'Установлено. Перезапусти приложение.'}
                     </div>
                   : <button className="btn" disabled={busy} onClick={() => start('torch')}>
-                      {busy ? 'Начинаю…' : 'Установить'}
+                      {/* torch уже стоит, а весов нет — 2.7 ГБ заново не качаем. */}
+                      {busy ? 'Начинаю…' : o.torchInstalled && o.weights === false ? 'Доскачать веса' : 'Установить'}
                     </button>
             )}
             {o.installed && (
@@ -122,7 +128,9 @@ export default function HardwareSettings() {
       {(err || install?.error) && <div className="set-hw-err">{err || install?.error}</div>}
       {!!ok && <div className="set-hw-ok">{ok}</div>}
       <div className="set-note">
-        Быстрый режим требует NVIDIA. Скачивание идёт с download.pytorch.org — VPN не нужен.
+        Быстрый режим требует NVIDIA. torch (2.7 ГБ) идёт с download.pytorch.org,
+        веса модели (2.5 ГБ) — с Hugging Face; если HF закрыт, задайте зеркало
+        в HF_ENDPOINT.
         Ставится в отдельную папку рядом с эмбеддером: если загрузка оборвётся,
         приложение продолжит работать как раньше. Уже посчитанные векторы остаются годными.
       </div>
