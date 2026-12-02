@@ -86,6 +86,15 @@ export function readSeedQueries({ file, limit = SEED_QUERIES } = {}) {
 }
 
 /**
+ * Все теги сидинга, без обрезки: онбордингу нужен весь список, а не первые 40.
+ * Читает тот же seeds.txt, что и засев, поэтому плитки мастера и запросы
+ * к iTunes не расходятся.
+ */
+export function seedTags({ file } = {}) {
+  return readSeedQueries({ file, limit: Number.MAX_SAFE_INTEGER })
+}
+
+/**
  * Прогресс засева в том виде, в каком его видит фронт. Живёт в globalThis:
  * процесс один, а состояние переживает запрос.
  */

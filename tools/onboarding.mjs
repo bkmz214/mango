@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openCatalog, listWithVectors } from './catalog.mjs';
 import { cosine } from './wave-catalog.mjs';
+import { seedTags } from './first-run-seed.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DB = resolve(HERE, '../data/catalog.db');
@@ -378,9 +379,47 @@ function tagLabel(tag) {
  */
 /** Обычные, «широкие» жанры — идут первыми, дальше ниша по объёму. */
 const BASE_TAGS = ['hip hop', 'russian rap', 'trap', 'house', 'techno', 'edm', 'drum and bass', 'dubstep', 'alt rock', 'indie rock', 'phonk', 'lo-fi beats', 'chillout', 'ambient', 'trance', 'trip hop']
-const BASE_INDEX = new Map(BASE_TAGS.map((t, i) => [t, i]))
+
+/**
+ * Теги для плиток: широкие жанры в прежнем порядке, затем остальные теги
+ * сидинга — всего 96, а не 16.
+ *
+ * Раньше мастер отдавал только эти 16: пока каталог пуст (первые минуты после
+ * установки), человек выбирал вкус по списку, которого нет в продукте, а
+ * остальные жанры из seeds.txt не показывались вообще. Порядок первых 16
+ * оставлен как был — на полном каталоге экран не меняется.
+ */
+function baseTags() {
+  const seed = seedTags()
+  if (!seed.length) return BASE_TAGS
+  const have = new Set(BASE_TAGS)
+  return [...BASE_TAGS, ...seed.filter((t) => !have.has(t))]
+}
+
+/** Порядок плиток: сначала теги сидинга в их порядке, ниша — по объёму. */
+function baseRank(tags) {
+  const idx = new Map(tags.map((t, i) => [t, i]))
+  return (tag) => (idx.has(tag) ? idx.get(tag) : tags.length + 100)
+}
+
+/**
+ * Порог «сколько треков нужно тегу, чтобы стать плиткой».
+ *
+ * На полном каталоге это штатные 8–12. На разреженном порог надо опускать:
+ * 183 трека на 96 тегов дают ~2 на тег, с порогом 8 плиток не оставалось
+ * вовсе, мастер падал в k-means и показывал «Avicii» вместо «Фонка».
+ * Явный minCount: 1 (его просит resolveChoiceTags) уважается как есть.
+ */
+function tileMinCount(rows, tagCount, minCount) {
+  const perTag = rows / Math.max(1, tagCount)
+  const adaptive = Math.floor(perTag / 2)
+  const floor = Math.max(2, Math.min(minCount, adaptive || 2))
+  return Math.min(floor, minCount)
+}
 export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
   const rows = db ? listWithVectors(db) : [];
+  const tags = baseTags();
+  const floor = tileMinCount(rows.length, tags.length, minCount);
   const groups = new Map();
   for (const r of rows) {
     const tag = String(r.tag || '').trim().toLowerCase();
@@ -390,7 +429,7 @@ export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
   }
   const tiles = [];
   for (const [tag, members] of groups) {
-    if (members.length < minCount) continue;
+    if (members.length < floor) continue;
     const cover = topCover(members);
     tiles.push({
       id: tagHash(tag),
@@ -405,11 +444,11 @@ export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
   // Холодный старт: каталога нет вообще — показываем базовые жанры.
   // Иначе онбординг пуст и новому пользователю нечего выбрать.
   if (!tiles.length && !rows.length) {
-    return BASE_TAGS.slice(0, limit).map((tag) => ({
+    return tags.slice(0, limit).map((tag) => ({
       id: tagHash(tag), tag, label: tagLabel(tag), kind: 'style', count: 0, cover_url: null, samples: [],
     }));
   }
-  const rank = (t) => (BASE_INDEX.has(t) ? BASE_INDEX.get(t) : BASE_TAGS.length + 100)
+  const rank = baseRank(tags)
   return tiles.sort((a, b) => rank(a.tag) - rank(b.tag) || b.count - a.count || a.label.localeCompare(b.label)).slice(0, limit);
 }
 

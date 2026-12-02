@@ -24,7 +24,7 @@ import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory
 import { buildWaveLadder } from './wave-ladder.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
-import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT } from './config.mjs'
+import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT, migrateLegacyDataDir } from './config.mjs'
 import { hardwareReport, optionsFor, detectHardware, gpuDir, OPTIONS } from './hardware.mjs'
 import { pipHost, ensurePip, ensureWeights, hasWeights } from './py-bootstrap.mjs'
 import { migrate, readSchemaVersion, SchemaTooNewError, SCHEMA_VERSION } from './schema.mjs'
@@ -53,7 +53,21 @@ const C = cfg()
 // и без перезапуска хаба новые ffmpeg/python/audioCache должны уже работать.
 const audioCacheDir = () => C.paths.audioCache
 const pyBin = () => C.paths.python || 'python'
-const FEATURES = path.join(C.root, 'data', 'features.json')
+// Файлы фич — в DATA_DIR, а не в ROOT/data.
+//
+// Раньше здесь было path.join(C.root, 'data', ...), и в собранном exe C.root —
+// это папка установки: seaRoot() не находит рядом data и отдаёт cwd. Отсюда
+// история, дизлайки и события прослушивания писались в <установка>/data:
+// обновление (оно заменяет папку установки) их стирало, а удаление оставляло
+// мусором. В дереве разработчика баг не виден, потому что там ROOT/data и
+// DATA_DIR — одна и та же папка.
+const FEATURES = path.join(DATA_DIR, 'features.json')
+
+// Перенос из <установка>/data: у тех, кто запускал сборку до этой правки,
+// история и дизлайки лежат там. Копируем только отсутствующее; старые файлы
+// оставляем на месте — удалять чужие данные молча нельзя.
+const legacyMoved = migrateLegacyDataDir(path.join(C.root, 'data'), DATA_DIR)
+if (legacyMoved) console.log(`[data] перенёс ${legacyMoved} файл(ов) из ${path.join(C.root, 'data')} в профиль`)
 // Пометки «сгенерировано ИИ» объявлены здесь, а не рядом с /dislikes: обработчики
 // вида /search стоят в этом же теле выше по файлу, и объявленный ниже const был для
 // них в TDZ — readAiMarks() молча возвращал пустой список, фильтр не работал.

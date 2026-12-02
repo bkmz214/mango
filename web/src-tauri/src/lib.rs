@@ -444,13 +444,30 @@ fn ensure_embedder() {
             };
             cmd.current_dir(&dir)
                 // Веса кладём внутрь проекта: запись в %USERPROFILE%\.cache блокируется песочницей.
-                .env("HF_HOME", dir.join(".hf"));
+                .env("HF_HOME", dir.join(".hf"))
+                // Потоки ONNX: половина ядер, но не больше 8 — та же формула, что
+                // в embed_threads() (embedder/server.py) и tools/hardware.mjs.
+                // Без этого эмбеддер брал 2 потока из 16, и засев шёл втрое
+                // медленнее того, что мастер обещает в ETA.
+                .env("EMBEDDER_THREADS", embedder_threads().to_string());
             if let Some(d) = data_dir() {
                 cmd.env("EMBEDDER_CACHE", d.join("tmp").join("embed-cache"));
             }
             cmd
         });
     });
+}
+
+/// Сколько потоков отдать ONNX-эмбеддеру.
+///
+/// Половина ядер, но не больше 8: инференсу больше не помогает, зато отбирает
+/// CPU у плеера. Формула обязана совпадать с tools/hardware.mjs, иначе ETA
+/// в мастере первого запуска врёт.
+fn embedder_threads() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+    (cores / 2).clamp(2, 8)
 }
 
 /// Где лежит собранный эмбеддер: рядом с приложением или в build/embedder/.

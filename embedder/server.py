@@ -242,6 +242,27 @@ class MuqEmbedder:
         return emb.squeeze(0).detach().cpu().float().tolist()
 
 
+def embed_threads() -> int:
+    """Сколько потоков отдать ONNX.
+
+    Половина ядер, но не больше 8 — инференсу больше не помогает, зато
+    отбирает CPU у плеера. Та же формула, что в tools/hardware.mjs: иначе
+    мастер обещает один срок, а засев идёт втрое медленнее обещанного.
+    EMBEDDER_THREADS переопределяет (ставит приложение при запуске).
+    """
+    raw = str(os.environ.get("EMBEDDER_THREADS", "")).strip()
+    if raw:
+        try:
+            return max(1, min(32, int(raw)))
+        except ValueError:
+            pass
+    try:
+        cores = os.cpu_count() or 2
+    except Exception:  # noqa: BLE001 — не повод не стартовать
+        cores = 2
+    return max(2, min(8, cores // 2))
+
+
 class OnnxEmbedder:
     """Аудио-башня MuQ-MuLan в ONNX: без torch и без текстовой башни.
 
@@ -264,13 +285,15 @@ class OnnxEmbedder:
 
         if not self.path.exists():
             raise FileNotFoundError(f"нет файла модели: {self.path}")
-        # один поток: фон не должен отбирать CPU у плеера
+        # Потоки считаем от ядер (см. embed_threads), а не жёсткие 2:
+        # на 16 ядрах это 8 потоков вместо 2, то есть засев в разы быстрее.
+        threads = embed_threads()
         opts = ort.SessionOptions()
-        opts.intra_op_num_threads = max(1, int(os.environ.get("EMBEDDER_THREADS", "2")))
+        opts.intra_op_num_threads = threads
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self.model = ort.InferenceSession(str(self.path), sess_options=opts, providers=["CPUExecutionProvider"])
         self.input_name = self.model.get_inputs()[0].name
-        print(f"embedder: onnx {self.path.name}", flush=True)
+        print(f"embedder: onnx {self.path.name}, потоков {threads}", flush=True)
         # Прогрев: первый прогон поднимает арены и оптимизации графа.
         try:
             import numpy as _np

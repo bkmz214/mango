@@ -55,6 +55,61 @@ function resolveDataDir() {
 export const DATA_DIR = resolveDataDir()
 export const CONFIG_FILE = path.join(DATA_DIR, 'config.json')
 
+/**
+ * Файлы, которые до правки лежали в <установка>/data, а теперь живут в профиле.
+ *
+ * История, дизлайки и события прослушивания считались от ROOT, и в собранном
+ * exe это была папка установки: обновление их стирало. Список нужен миграции —
+ * она забирает то, что у пользователя уже успело накопиться по старому адресу.
+ */
+export const LEGACY_DATA_FILES = [
+  'features.json', 'ai-marks.json', 'playlist-covers.json', 'track-covers.json',
+  'yt-resolve.json', 'dislikes.json', 'searches.json', 'history.json', 'listen.json',
+]
+
+/**
+ * Перенести файлы из старой папки данных в профиль.
+ *
+ * Копируем только отсутствующее: свежий профиль важнее старой копии. Старые
+ * файлы оставляем на месте — удалять чужие данные молча нельзя. Ошибки
+ * глотаем: миграция не повод не стартовать.
+ *
+ * @returns {number} сколько файлов скопировано
+ */
+export function migrateLegacyDataDir(legacyDir, targetDir) {
+  try {
+    if (!legacyDir || !targetDir) return 0
+    if (path.resolve(legacyDir) === path.resolve(targetDir)) return 0
+    // В дереве разработчика старая папка — это ROOT/data, то есть живые данные
+    // проекта. Копировать их в тестовый профиль (MANGO_DATA_DIR) нельзя: это
+    // утечка dev-истории в чужой профиль. Переносим только в собранном exe.
+    if (!IN_SEA && path.resolve(legacyDir) === path.resolve(ROOT, 'data')) return 0
+    if (!fs.existsSync(legacyDir)) return 0
+    fs.mkdirSync(targetDir, { recursive: true })
+    let moved = 0
+    for (const name of LEGACY_DATA_FILES) {
+      const from = path.join(legacyDir, name)
+      const to = path.join(targetDir, name)
+      try {
+        if (!fs.existsSync(from) || fs.existsSync(to)) continue
+        fs.copyFileSync(from, to)
+        moved += 1
+      } catch { /* один файл не перенёсся — остальные пробуем */ }
+    }
+    try {
+      const coversFrom = path.join(legacyDir, 'covers')
+      const coversTo = path.join(targetDir, 'covers')
+      if (fs.existsSync(coversFrom) && !fs.existsSync(coversTo)) {
+        fs.cpSync(coversFrom, coversTo, { recursive: true })
+        moved += 1
+      }
+    } catch { /* обложки — не критично */ }
+    return moved
+  } catch {
+    return 0
+  }
+}
+
 const WIN = process.platform === 'win32'
 
 /** Файл есть и не пустой. */
