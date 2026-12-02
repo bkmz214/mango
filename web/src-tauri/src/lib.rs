@@ -1,10 +1,137 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+/// PID сервисов, которые подняли мы сами: только их гасим при выходе.
+static CHILD_PIDS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// Трей поднялся. Если нет — крестик обязан закрывать по-настоящему,
+/// иначе окно не вернуть и останется только диспетчер задач.
+static TRAY_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn remember_pid(pid: u32) {
+    if let Ok(mut v) = CHILD_PIDS.lock() {
+        v.push(pid);
+    }
+}
+
+/// Гасит поднятые нами сервисы. То, что человек запустил руками, не трогаем:
+/// этих PID у нас нет.
+fn kill_children() {
+    let pids: Vec<u32> = match CHILD_PIDS.lock() {
+        Ok(v) => v.clone(),
+        Err(_) => return,
+    };
+    for pid in &pids {
+        #[cfg(target_os = "windows")]
+        {
+            let mut cmd = std::process::Command::new("taskkill");
+            cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+            cmd.creation_flags(0x08000000);
+            let _ = cmd.status();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .status();
+        }
+    }
+    log(&format!("exit: погашено {} сервис(ов)", pids.len()));
+}
+
+/// Один раз на профиль объясняет, что крестик не выключает музыку.
+fn hint_once() {
+    let Some(dir) = data_dir() else { return };
+    let flag = dir.join("tray-hint-shown");
+    if flag.exists() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = rfd::MessageDialog::new()
+            .set_title("Mango Music")
+            .set_description(
+                "Приложение свернулось в трей и продолжает работать: музыка и подготовка каталога не прерываются.\n\nОткрыть обратно — иконка в трее или ярлык на рабочем столе.\nВыйти полностью — меню иконки в трее, пункт «Выход».",
+            )
+            .set_level(rfd::MessageLevel::Info)
+            .show();
+    });
+    let _ = std::fs::write(&flag, b"1");
+}
+
+/// Показать окно из трея или по повторному запуску ярлыка.
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Иконка в трее: «Открыть» и «Выход». Крестик окна приложение не закрывает.
+fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Открыть Mango Music", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("Mango Music — работает в фоне")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_main(app),
+            "quit" => {
+                log("tray: выход");
+                kill_children();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    TRAY_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+    log("tray: иконка поставлена");
+    Ok(())
+}
+
+/// Второй экземпляр не стартует, но просит первый показать окно.
+fn poke_existing_instance() {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 46731));
+    if let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(800)) {
+        let _ = s.write_all(b"show\n");
+    }
+}
+
+/// Слушает повторный запуск ярлыка: свернутое в трей приложение снова показывается.
+fn watch_second_launch(app: tauri::AppHandle, listener: std::net::TcpListener) {
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
+            let mut buf = [0u8; 8];
+            let _ = s.read(&mut buf);
+            log("instance: повторный запуск — показываю окно");
+            show_main(&app);
+        }
+    });
+}
 
 fn log_path() -> Option<PathBuf> {
     std::env::current_exe()
@@ -145,6 +272,7 @@ where
         match cmd.spawn() {
             Ok(mut child) => {
                 let pid = child.id();
+                remember_pid(pid);
                 log(&format!("{name}: spawned pid {pid} (try {attempt})"));
                 if wait_port(port, 15) {
                     log(&format!("{name}: up on {port}"));
@@ -587,17 +715,22 @@ pub fn run() {
 
     log("--- start ---");
 
-    let Some(_instance) = single_instance_guard() else {
-        log("another instance is running — exit");
+    let Some(instance) = single_instance_guard() else {
+        log("another instance is running — прошу показать окно");
+        poke_existing_instance();
         return;
     };
 
     let res = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![nd_get, hub_get, hub_post, save_audio, pick_folder])
-        .setup(|app| {
+        .setup(move |app| {
             ensure_server();
             ensure_hub();
             ensure_embedder();
+            if let Err(e) = build_tray(app.handle()) {
+                log(&format!("tray: ERR {e}"));
+            }
+            watch_second_launch(app.handle().clone(), instance);
             let mut tried: Vec<std::path::PathBuf> = Vec::new();
             // Рядом с exe — только в дереве разработчика. В установленном
             // приложении это Program Files: писать туда нельзя, а созданный
@@ -640,6 +773,20 @@ pub fn run() {
                 log("setup: all data dirs failed");
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Крестик не убивает приложение: музыка и засев живут в сервисах.
+                if TRAY_READY.load(std::sync::atomic::Ordering::SeqCst) {
+                    api.prevent_close();
+                    hint_once();
+                    let _ = window.hide();
+                    log("window: скрыто в трей");
+                } else {
+                    log("window: трея нет — закрываюсь по-настоящему");
+                    kill_children();
+                }
+            }
         })
         .run(tauri::generate_context!());
 
