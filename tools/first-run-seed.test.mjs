@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed, SEED_BELOW, SEED_TARGET } from './first-run-seed.mjs';
+import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed, seedState, SEED_BELOW, SEED_TARGET, SEED_FIRST, SEED_USABLE, SEED_FIRST_SEC, firstPassFor } from './first-run-seed.mjs';
 
 const fresh = () => { globalThis.__firstSeed = undefined; };
 
@@ -59,6 +59,7 @@ test('runFirstRunSeed: сбой эмбеддера не отменяет зас�
   const res = await runFirstRunSeed({
     db: {},
     queries: ['phonk'],
+    limit: 40,
     seed: async () => ({ added: 40, skipped: 0, failed: 1 }),
     embed: async () => { throw new Error('эмбеддер 503'); },
   });
@@ -88,6 +89,7 @@ test('runFirstRunSeed: второй запуск поверх идущего н�
   const first = runFirstRunSeed({
     db: {},
     queries: ['a'],
+    limit: 1,
     seed: async () => { calls += 1; await gate; return { added: 1, skipped: 0, failed: 0 }; },
     embed: null,
   });
@@ -118,6 +120,7 @@ test('runFirstRunSeed: счётчик векторов растёт во вре�
   const run = runFirstRunSeed({
     db: {},
     queries: ['a'],
+    limit: 20,
     seed: async () => ({ added: 20, skipped: 0, failed: 0 }),
     // Эмбеддер отдаёт прогресс порциями: именно по нему фронт рисует полосу.
     embed: async (_db, { onProgress }) => {
@@ -132,3 +135,87 @@ test('runFirstRunSeed: счётчик векторов растёт во вре�
   assert.equal(res.embedded, 20);
   assert.equal(res.phase, 'done');
 });
+
+test('два прохода: сначала широко и мало, потом добираем глубину', async () => {
+  fresh();
+  const calls = [];
+  const res = await runFirstRunSeed({
+    db: {},
+    queries: ['a', 'b'],
+    limit: 1000,
+    firstPass: 200,
+    firstPerQuery: 5,
+    perQuery: 25,
+    seed: async (_db, o) => {
+      calls.push({ perQuery: o.perQuery, limit: o.limit });
+      // Проход 1 даёт 200, проход 2 добирает остаток до 1000.
+      return { added: o.limit, skipped: 0, failed: 0 };
+    },
+    embed: async () => ({ done: 200, failed: 0, remaining: 0 }),
+  });
+  assert.deepEqual(calls[0], { perQuery: 5, limit: 200 }, 'первый проход — понемногу с каждого жанра');
+  assert.deepEqual(calls[1], { perQuery: 25, limit: 800 }, 'второй проход добирает остаток');
+  assert.equal(res.added, 1000);
+  assert.equal(res.done, true);
+})
+
+test('два прохода: каталог рабочий уже после первого, не дожидаясь второго', async () => {
+  fresh();
+  let usableMidway = false;
+  await runFirstRunSeed({
+    db: {},
+    queries: ['a'],
+    limit: 1000,
+    firstPass: 200,
+    seed: async (_db, o) => ({ added: o.limit, skipped: 0, failed: 0 }),
+    embed: async () => {
+      // Снаружи видно, что волну уже можно строить, пока идёт добивка.
+      usableMidway = publicSeed().usable;
+      return { done: 200, failed: 0, remaining: 0 };
+    },
+  });
+  assert.equal(usableMidway, true, 'после первого прохода каталог уже рабочий')
+})
+
+test('usable: 100 векторов — порог, ниже каталог ещё не рабочий', async () => {
+  fresh();
+  const res = await runFirstRunSeed({
+    db: {},
+    queries: ['a'],
+    limit: 50,
+    seed: async () => ({ added: 50, skipped: 0, failed: 0 }),
+    embed: async () => ({ done: 50, failed: 0, remaining: 0 }),
+  })
+  assert.equal(res.usable, false, 'на 50 векторах волна ещё пустая')
+})
+
+test('ratePerMin: скорость по факту, а не по паспорту', () => {
+  fresh()
+  const s = seedState()
+  Object.assign(s, { startedAt: Date.now() - 60000, embedded: 16 })
+  assert.equal(publicSeed().ratePerMin, 16)
+  // Слишком рано — считать нечего, а не делить на ноль.
+  Object.assign(s, { startedAt: Date.now(), embedded: 1 })
+  assert.equal(publicSeed().ratePerMin, 0)
+})
+
+test('константы: первый проход даёт рабочий каталог, но не равен полному', () => {
+  assert.ok(SEED_FIRST >= SEED_USABLE, 'первый проход обязан перешагнуть порог рабочего каталога')
+  assert.ok(SEED_FIRST < SEED_TARGET, 'иначе двух проходов нет и смысла в них тоже')
+})
+
+test('firstPassFor: проход укладывается в потолок времени, а не в константу', () => {
+  // Сильное железо: упирается в максимум, но не в потолок времени.
+  assert.equal(firstPassFor({ perTrackSec: 0.15 }), SEED_FIRST)
+  // Слабый CPU: режем по секундам, иначе 200 треков — это 40 минут.
+  const slow = firstPassFor({ perTrackSec: 6 })
+  assert.equal(slow, 150)
+  assert.ok(slow * 6 <= SEED_FIRST_SEC, 'проход влезает в потолок')
+  // Совсем слабый: не ниже рабочего минимума, иначе волна пустая.
+  assert.equal(firstPassFor({ perTrackSec: 30 }), SEED_USABLE)
+})
+
+test('firstPassFor: никогда не больше полного заказа', () => {
+  assert.equal(firstPassFor({ perTrackSec: 0.1, limit: 50 }), 50)
+  assert.equal(firstPassFor({ perTrackSec: 0.1, limit: 150 }), 150)
+})

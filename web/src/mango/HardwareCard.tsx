@@ -11,6 +11,15 @@ import { hubInstallStart, hubInstallState, type HardwareReport } from '../api'
  * Все числа — оценка по замерам на i5-13400F и RTX 5070, поэтому подписаны
  * как «примерно». Установка не запускается сама: только по нажатию.
  */
+/** Минуты по-человечески: «~13 мин», «~1 ч 40 мин». */
+function fmtMin(min: number): string {
+  if (min < 1) return 'меньше минуты'
+  if (min < 60) return '~' + Math.round(min) + ' мин'
+  const h = Math.floor(min / 60)
+  const m = Math.round(min % 60)
+  return '~' + h + ' ч' + (m ? ' ' + m + ' мин' : '')
+}
+
 export default function HardwareCard({ hw }: { hw: HardwareReport }) {
   const { hardware, recommendation, options } = hw
   const gpu = hardware.gpus[0]
@@ -72,10 +81,24 @@ export default function HardwareCard({ hw }: { hw: HardwareReport }) {
 
       {recommendation.backend !== 'none' && (
         <div className="setup-hw-eta">
-          <div>
-            <b>{recommendation.seedTracks}</b> треков в каталог —{' '}
-            {recommendation.eta.split(', ')[0].replace(/^каталог \d+ треков ≈ /, '')}
-          </div>
+          {/* Сначала первый проход: он делает приложение рабочим. Полный каталог
+              добирается в фоне, и пугать человека двухчасовой цифрой незачем. */}
+          {recommendation.firstPassTracks && recommendation.firstPassSec ? (
+            <>
+              <div>
+                <b>{recommendation.firstPassTracks}</b> треков —{' '}
+                {fmtMin(recommendation.firstPassSec / 60)}, и волна уже работает
+              </div>
+              <div className="setup-hw-dim">
+                Полный каталог ({recommendation.seedTracks} треков) доберётся в фоне
+              </div>
+            </>
+          ) : (
+            <div>
+              <b>{recommendation.seedTracks}</b> треков в каталог —{' '}
+              {recommendation.eta.split(', ')[0].replace(/^каталог \d+ треков ≈ /, '')}
+            </div>
+          )}
           <div className="setup-hw-dim">
             Свои файлы: {recommendation.clips === 0
               ? 'разбираются целиком'

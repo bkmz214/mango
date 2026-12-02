@@ -10,6 +10,7 @@
 
 import fs from 'node:fs'
 import { hasWeights } from './py-bootstrap.mjs'
+import { SEED_TARGET, firstPassFor } from './first-run-seed.mjs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -257,8 +258,11 @@ export function recommendFor(hw) {
       threads,
       catalogPerTrackSec: 0.15,
       fullTrackSec: Math.round(fullPerTrack * 100) / 100,
-      seedTracks: 4000,
-      eta: `каталог 4000 треков ≈ ${fmtHours(4000 * 0.15)}, свои файлы ≈ ${fmtHours(4000 * fullPerTrack)}`,
+      // Засев всё равно не возьмёт больше SEED_TARGET — не обещаем лишнего.
+      seedTracks: SEED_TARGET,
+      firstPassTracks: firstPassFor({ perTrackSec: 0.15 }),
+      firstPassSec: Math.round(firstPassFor({ perTrackSec: 0.15 }) * 0.15),
+      eta: `каталог ${SEED_TARGET} треков ≈ ${fmtHours(SEED_TARGET * 0.15)}, свои файлы ≈ ${fmtHours(SEED_TARGET * fullPerTrack)}`,
       why: `Видеокарта ${gpu.name} (${Math.round(gpu.vramMb / 1024)} ГБ) и установленный torch — это самый быстрый путь.`,
     }
   }
@@ -282,7 +286,8 @@ export function recommendFor(hw) {
   // Слабой машине большой каталог только вредит: анализ дольше, а волна всё
   // равно упирается в разнообразие. Сильной — наоборот.
   const weak = cores < 8 || hw.ramGb < 8
-  const seedTracks = weak ? 1500 : 2500
+  // Больше SEED_TARGET засев всё равно не возьмёт — не обещаем лишнего.
+  const seedTracks = Math.min(weak ? 1500 : 2500, SEED_TARGET)
   return {
     backend: 'onnx',
     gpu: gpu ? gpu.name : '',
@@ -291,6 +296,10 @@ export function recommendFor(hw) {
     catalogPerTrackSec: Math.round(perTrack * 100) / 100,
     fullTrackSec: Math.round(localPerTrack * 100) / 100,
     seedTracks,
+    // Первый проход закрывает рабочий каталог: мастер обязан показывать именно
+    // его, иначе человек видит «2.6 ч» и закрывает приложение.
+    firstPassTracks: firstPassFor({ perTrackSec: perTrack, limit: seedTracks }),
+    firstPassSec: Math.round(firstPassFor({ perTrackSec: perTrack, limit: seedTracks }) * perTrack),
     eta: `каталог ${seedTracks} треков ≈ ${fmtHours(seedTracks * perTrack)}, свои файлы ≈ ${fmtHours(seedTracks * localPerTrack)}`,
     why: gpu
       ? `Видеокарта ${gpu.name} есть, но быстрый режим не установлен — работаем через ONNX на CPU.`

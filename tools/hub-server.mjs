@@ -28,7 +28,7 @@ import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT } from './confi
 import { hardwareReport, optionsFor, detectHardware, gpuDir, OPTIONS } from './hardware.mjs'
 import { pipHost, ensurePip, ensureWeights, hasWeights } from './py-bootstrap.mjs'
 import { runtimeStatus, downloadPlan, ensureRuntime } from './fetch-runtime.mjs'
-import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed } from './first-run-seed.mjs'
+import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed, SEED_FIRST, SEED_USABLE } from './first-run-seed.mjs'
 import { searchSeeds } from './catalog-seed.mjs'
 import { embedMissing } from './catalog-embed.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
@@ -1344,13 +1344,16 @@ if (url.pathname === '/seed' && req.method === 'POST') {
   if (!db) return json(res, 503, { ok: false, error: 'каталог недоступен' })
   const st = publicSeed()
   if (st.running) return json(res, 200, { ok: true, already: true, ...st })
-  const queries = readSeedQueries()
+  const queries = readSeedQueries({ limit: 500 })
   if (!queries.length) return json(res, 400, { ok: false, error: 'нет seeds.txt' })
   json(res, 202, { ok: true, started: true, queries: queries.length })
   // В фоне: 40 запросов к iTunes и тысячи векторов идут минутами.
   runFirstRunSeed({
     db,
     queries,
+    // Первый проход режется по времени на этом железе, а не по константе:
+    // на четырёх потоках 200 треков — это 40 минут ожидания.
+    firstPass: Math.max(SEED_USABLE, Number(hardwareReport().recommendation?.firstPassTracks) || SEED_FIRST),
     seed: (d, o) => searchSeeds(d, o),
     // Снимаем паузу: засев — фоновая работа, и ждать, пока человек перестанет
     // слушать, нельзя (на паузе он висел бы бесконечно).
@@ -4509,12 +4512,14 @@ setTimeout(function autoSeedTick() {
   try {
     const db = getCatalog()
     if (db && needsSeed(countTracks(db)) && !publicSeed().running && !publicSeed().done) {
-      const queries = readSeedQueries()
+      const queries = readSeedQueries({ limit: 500 })
       if (queries.length) {
         console.log('[seed] каталог почти пуст — засеиваю', queries.length, 'жанров')
         runFirstRunSeed({
           db,
           queries,
+          // Тот же срез первого прохода, что и у ручного засева.
+          firstPass: Math.max(SEED_USABLE, Number(hardwareReport().recommendation?.firstPassTracks) || SEED_FIRST),
           seed: (d, o) => searchSeeds(d, o),
           // Снимаем паузу: засев — фоновая работа, и ждать, пока человек перестанет
           // слушать, нельзя (на паузе он висел бы бесконечно).

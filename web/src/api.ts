@@ -984,6 +984,10 @@ export type HardwareReport = {
     catalogPerTrackSec: number
     fullTrackSec: number
     seedTracks: number
+    /** Сколько треков в первом проходе: столько нужно, чтобы волна заработала. */
+    firstPassTracks?: number
+    /** Сколько секунд займёт первый проход на этом железе. */
+    firstPassSec?: number
     eta: string
     why: string
   }
@@ -1047,6 +1051,12 @@ export type SeedState = {
   error: string
   /** Нужен ли засев: false на полном каталоге — засев не запускаем. */
   needed?: boolean
+  /** Каталог уже рабочий: волну можно строить, добивка идёт фоном. */
+  usable?: boolean
+  /** 1 — широкий быстрый проход, 2 — добор глубины. */
+  pass?: number
+  /** Сколько треков в минуту выходит на самом деле. 0, пока считать нечего. */
+  ratePerMin?: number
 }
 
 /** Запустить засев: жанровый каталог + векторы. Идёт фоном на хабе. */

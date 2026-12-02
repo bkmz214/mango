@@ -29,7 +29,8 @@ test('recommendFor: GPU 4 ГБ+ и torch → путь torch, полный тре
   const r = recommendFor({ cores: 16, ramGb: 32, gpus: [{ name: 'GTX 1650', vramMb: 4096 }], torch: true, onnx: true });
   assert.equal(r.backend, 'torch');
   assert.equal(r.clips, 0, '0 = весь трек, а не 5 клипов');
-  assert.equal(r.seedTracks, 4000);
+  // Засев ограничен SEED_TARGET: карточка не обещает больше, чем делает засев.
+  assert.equal(r.seedTracks, 2000);
   assert.match(r.why, /GTX 1650/);
 });
 
@@ -57,7 +58,8 @@ test('recommendFor: слабая машина получает меньший к
   const weak = recommendFor({ cores: 4, ramGb: 8, gpus: [], torch: false, onnx: true });
   const strong = recommendFor({ cores: 16, ramGb: 32, gpus: [], torch: false, onnx: true });
   assert.equal(weak.seedTracks, 1500);
-  assert.equal(strong.seedTracks, 2500);
+  // Каталог засева ограничен SEED_TARGET: карточка не обещает больше, чем делает засев.
+  assert.equal(strong.seedTracks, 2000);
   assert.ok(weak.catalogPerTrackSec > strong.catalogPerTrackSec, 'меньше потоков — дольше на трек');
 });
 
@@ -72,7 +74,8 @@ test('recommendFor: оценки времени положительные и р
   const r = recommendFor({ cores: 8, ramGb: 16, gpus: [], torch: false, onnx: true });
   assert.ok(r.catalogPerTrackSec > 0);
   assert.ok(r.fullTrackSec > r.catalogPerTrackSec, 'свой файл дольше превью: 5 клипов против одного');
-  assert.match(r.eta, /каталог 2500/);
+  // Цель засева ограничена SEED_TARGET, а не «сильное железо = 2500».
+  assert.match(r.eta, /каталог 2000/);
 });
 
 test('fmtHours: секунды, минуты, часы', () => {

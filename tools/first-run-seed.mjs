@@ -32,6 +32,40 @@ export const SEED_TARGET = 2000
 export const SEED_QUERIES = 40
 
 /**
+ * Первый проход: столько треков, чтобы волна и мастер уже работали.
+ *
+ * Волне хватает 100 векторов (CATALOG_MIN), но на 100 треках цепочки короткие.
+ * 200 — это уже рабочий каталог, и на CPU это ~12 минут вместо часа.
+ */
+export const SEED_FIRST = 200
+/**
+ * Треков с каждого жанра в первом проходе. Ширина важнее глубины: мастер
+ * показывает плитки жанров из каталога, и на 40 жанрах по 5 треков он честный,
+ * а на 8 жанрах по 25 — нет.
+ */
+export const SEED_FIRST_PER_QUERY = 5
+/** С какого числа векторов каталог считается рабочим (совпадает с CATALOG_MIN). */
+export const SEED_USABLE = 100
+/**
+ * Потолок первого прохода по времени. Обещать «минуты» на слабом CPU нельзя,
+ * но и держать человека сорок минут — тоже: режем проход по секундам, а не
+ * по числу треков.
+ */
+export const SEED_FIRST_SEC = 15 * 60
+
+/**
+ * Сколько треков брать в первый проход на этом железе: что влезает в
+ * SEED_FIRST_SEC, но не меньше рабочего минимума и не больше полного заказа.
+ */
+export function firstPassFor({ perTrackSec, limit = SEED_TARGET, maxSec = SEED_FIRST_SEC } = {}) {
+  const per = Number(perTrackSec) || 0
+  const cap = Math.max(1, Number(limit) || SEED_TARGET)
+  if (per <= 0) return Math.min(SEED_FIRST, cap)
+  const fits = Math.floor(maxSec / per)
+  return Math.max(Math.min(SEED_USABLE, cap), Math.min(fits, SEED_FIRST, cap))
+}
+
+/**
  * Нужен ли засев. Чистая функция от числа треков: на 4731 треках у владельца
  * она молчит, на пустом каталоге — говорит «да».
  */
@@ -77,7 +111,23 @@ export function publicSeed() {
     startedAt: Number(s.startedAt) || 0,
     done: Boolean(s.done),
     error: s.error || '',
+    // Каталог уже рабочий: волну можно строить, добивка идёт фоном.
+    usable: Boolean(s.usable),
+    // 1 — широкий быстрый проход, 2 — добор глубины в фоне.
+    pass: Number(s.pass) || 1,
+    // Скорость по факту, а не по паспорту: на слабом CPU она втрое ниже.
+    ratePerMin: ratePerMin(s),
   }
+}
+
+/** Сколько треков в минуту выходит на самом деле. 0, пока считать нечего. */
+function ratePerMin(s) {
+  const embedded = Number(s.embedded) || 0
+  const started = Number(s.startedAt) || 0
+  if (!embedded || !started) return 0
+  const min = (Date.now() - started) / 60000
+  if (min < 0.2) return 0
+  return Math.round((embedded / min) * 10) / 10
 }
 
 /**
@@ -94,6 +144,9 @@ export async function runFirstRunSeed({
   embed,
   limit = SEED_TARGET,
   perQuery = 25,
+  firstPass = SEED_FIRST,
+  firstPerQuery = SEED_FIRST_PER_QUERY,
+  firstQueries = SEED_QUERIES,
   log = () => {},
 } = {}) {
   const s = seedState()
@@ -101,30 +154,76 @@ export async function runFirstRunSeed({
   Object.assign(s, {
     running: true, phase: 'seed', added: 0, skipped: 0, failed: 0,
     embedded: 0, total: 0, startedAt: Date.now(), done: false, error: '',
+    usable: false, pass: 1,
   })
-  try {
-    const res = await seed(db, { queries, perQuery, limit, log })
-    s.added = Number(res && res.added) || 0
-    s.skipped = Number(res && res.skipped) || 0
-    s.failed = Number(res && res.failed) || 0
+
+  // Первый проход — только если он действительно меньше полного заказа.
+  const first = Math.min(Number(firstPass) || 0, Number(limit) || 0)
+  const twoPasses = first > 0 && first < limit
+  // Векторы двух проходов складываются: embedMissing считает за свой вызов.
+  let doneTotal = 0
+
+  const addCounts = (res) => {
+    s.added += Number(res && res.added) || 0
+    s.skipped += Number(res && res.skipped) || 0
+    s.failed += Number(res && res.failed) || 0
     s.total = s.added
-    log(`засев: +${s.added}, пропущено ${s.skipped}, ошибок ${s.failed}`)
-    if (embed) {
-      s.phase = 'embed'
-      // Векторы — самая долгая часть: на CPU 0.88 с на клип. Ошибку эмбеддера
-      // не считаем провалом засева: треки уже в каталоге.
-      try {
-        // embedMissing возвращает {done, failed, remaining}: done — сколько векторов
-        // посчитано за этот заход, remaining — сколько осталось (их доберёт /grow).
-        // onProgress нужен, чтобы счётчик на экране шёл, а не стоял на нуле до конца.
-        const er = await embed(db, {
-          log: (m) => log(m),
-          onProgress: (n) => { s.embedded = Number(n) || 0 },
-        })
-        s.embedded = Number((er && (er.done ?? er.embedded)) || 0)
-        s.remaining = Number((er && er.remaining) || 0)
-      } catch (e) {
-        s.error = 'векторы: ' + String((e && e.message) || e).slice(0, 160)
+  }
+
+  const embedNow = async () => {
+    if (!embed) return
+    s.phase = 'embed'
+    // Векторы — самая долгая часть. Ошибку эмбеддера не считаем провалом
+    // засева: треки уже в каталоге, их досчитает /grow или следующий запуск.
+    try {
+      const er = await embed(db, {
+        log: (m) => log(m),
+        // usable ставим прямо в прогрессе: иначе мастер узнает о готовом
+        // каталоге только после возврата embed, то есть через весь проход.
+        onProgress: (n) => {
+          s.embedded = doneTotal + (Number(n) || 0)
+          // Флаг ставим прямо здесь: иначе мастер узнает о готовом каталоге
+          // только после возврата embed, то есть через весь проход.
+          if (s.embedded >= SEED_USABLE) s.usable = true
+          if (s.embedded >= SEED_USABLE) s.usable = true
+        },
+      })
+      doneTotal += Number((er && (er.done ?? er.embedded)) || 0)
+      s.embedded = doneTotal
+      s.remaining = Number((er && er.remaining) || 0)
+      // Каталог с этого момента рабочий: волна уже может строиться.
+      if (doneTotal >= SEED_USABLE) s.usable = true
+    } catch (e) {
+      s.error = 'векторы: ' + String((e && e.message) || e).slice(0, 160)
+    }
+  }
+
+  try {
+    // Проход 1: понемногу с каждого жанра, но по всем жанрам сразу. Мастер и
+    // волна должны заработать через минуты, а не через час.
+    // Ширина важнее глубины: первые жанры seeds.txt — самые ходовые, и их
+    // хватает мастеру для плиток. Остальные жанры доберёт второй проход.
+    const allQueries = Array.isArray(queries) ? queries : []
+    const firstQueriesList = twoPasses ? allQueries.slice(0, Math.max(1, firstQueries)) : allQueries
+    addCounts(await seed(db, {
+      queries: firstQueriesList,
+      perQuery: twoPasses ? firstPerQuery : perQuery,
+      limit: twoPasses ? first : limit,
+      log,
+    }))
+    log(`засев 1: +${s.added}, пропущено ${s.skipped}, ошибок ${s.failed}`)
+    await embedNow()
+
+    // Проход 2: добираем глубину по тем же жанрам, уже в фоне. Человек к этому
+    // времени слушает — волна работает на том, что успело посчитаться.
+    if (twoPasses) {
+      s.pass = 2
+      const left = limit - s.added
+      if (left > 0) {
+        s.phase = 'more'
+        addCounts(await seed(db, { queries: allQueries, perQuery, limit: left, log }))
+        log(`засев 2: +${s.added} всего, пропущено ${s.skipped}`)
+        await embedNow()
       }
     }
   } catch (e) {
@@ -136,3 +235,4 @@ export async function runFirstRunSeed({
   s.phase = 'done'
   return publicSeed()
 }
+

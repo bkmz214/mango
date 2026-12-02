@@ -66,6 +66,31 @@ const MISSING_LABEL: Record<string, string> = {
 
 type Props = { onDone: () => void }
 
+/** Минуты по-человечески: «~13 мин», «~1 ч 40 мин». */
+function fmtMin(min: number): string {
+  if (min < 1) return 'меньше минуты'
+  if (min < 60) return '~' + Math.round(min) + ' мин'
+  const h = Math.floor(min / 60)
+  const m = Math.round(min % 60)
+  return '~' + h + ' ч' + (m ? ' ' + m + ' мин' : '')
+}
+
+/**
+ * Сколько ждать. Считаем по факту, а не по паспорту железа: на слабом CPU
+ * выходит втрое медленнее, и обещание «минуты» видно через десять минут
+ * пустого экрана.
+ */
+function seedEta(seed: SeedState, hw: HardwareReport | null): string {
+  const left = Math.max(0, (seed.total || 0) - (seed.embedded || 0))
+  if (!left) return ''
+  const rate = seed.ratePerMin || 0
+  if (rate > 0.2) return 'осталось ' + fmtMin(left / rate)
+  // Своего темпа ещё нет — берём оценку по железу, её же показывает мастер.
+  const perTrack = hw?.recommendation?.catalogPerTrackSec || 0
+  if (!perTrack) return ''
+  return 'это ' + fmtMin((left * perTrack) / 60)
+}
+
 export default function Setup({ onDone }: Props) {
   const [cfg, setCfg] = useState<SetupConfig | null>(null)
   const [form, setForm] = useState<Record<string, string>>({})
@@ -234,15 +259,28 @@ export default function Setup({ onDone }: Props) {
 
         {seed && (seed.running || seed.startedAt > 0 || seed.error) && (
           <div className="setup-seed">
-            <div className="setup-seed-title">Наполняю каталог</div>
+            <div className="setup-seed-title">
+              {seed.usable && seed.running ? 'Каталог готов, добираю глубину' : 'Наполняю каталог'}
+            </div>
             <div className="setup-seed-sub">
               {seed.done
                 ? (seed.error ? seed.error : 'Готово: ' + seed.added + ' треков, векторов ' + seed.embedded)
-                : seed.phase === 'embed'
-                  ? 'Считаю векторы: ' + seed.embedded + ' из ' + seed.total + ' — на видеокарте это минуты'
-                  : 'Ищу треки по жанрам: +' + seed.added + (seed.total ? ' из ' + seed.total : '')}
+                : seed.usable
+                  ? 'Волну уже можно строить: ' + seed.added + ' треков. Остальное добираю в фоне.'
+                  : (seed.phase === 'embed' || seed.phase === 'more')
+                    ? 'Считаю векторы: ' + seed.embedded + ' из ' + seed.total
+                      + (seedEta(seed, hw) ? ' — ' + seedEta(seed, hw) : '')
+                    : 'Ищу треки по жанрам: +' + seed.added + (seed.total ? ' из ' + seed.total : '')}
             </div>
-            {seed.running && <div className="setup-seed-bar"><i style={{ width: (seed.total ? Math.min(100, (seed.phase === 'embed' ? seed.embedded : seed.added) / Math.max(1, seed.total) * 100) : 8) + '%' }} /></div>}
+            {seed.running && <div className="setup-seed-bar"><i style={{ width: (seed.total ? Math.min(100, ((seed.phase === 'embed' || seed.phase === 'more') ? seed.embedded : seed.added) / Math.max(1, seed.total) * 100) : 8) + '%' }} /></div>}
+            {seed.running && !seed.usable && (
+              // Первый запуск длинный, но не блокирующий: поля можно заполнить
+              // и сохранить, пока считаются векторы.
+              <div className="setup-seed-note">
+                Можно заполнить поля ниже и сохранить, не дожидаясь. Закроешь окно —
+                засев продолжится при следующем запуске.
+              </div>
+            )}
           </div>
         )}
 
