@@ -1,5 +1,0 @@
-MusicFolder = "D:/Music/library"
-DataFolder = "C:/Users/bkmz214/Desktop/deep/musichub/data-test"
-CacheFolder = "C:/Users/bkmz214/Desktop/deep/musichub/data-test/cache"
-Port = 4537
-Address = "127.0.0.1"

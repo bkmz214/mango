@@ -225,13 +225,15 @@ fn project_dir() -> Option<PathBuf> {
         return Some(exe_dir);
     }
     // 2. Тот же exe мог быть скопирован в корень проекта.
-    if exe_dir.join("navidrome.toml").is_file() {
+    if is_dev_tree(&exe_dir) {
         return Some(exe_dir);
     }
     // 3. Дерево разработчика: exe внутри target/, корень выше по дереву.
+    // Метка — скрипт хаба, а не navidrome.toml: конфиг содержит пароль и пути
+    // машины, в git он не едет, и опираться на него нельзя.
     let mut d = exe_dir;
     for _ in 0..8 {
-        if d.join("navidrome.toml").is_file() {
+        if is_dev_tree(&d) {
             return Some(d);
         }
         match d.parent() {

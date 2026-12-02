@@ -50,6 +50,13 @@ navidrome-seed.db
 mango-crash.log
 nohup.out
 
+# личное и машинное — в публичный репозиторий не едет
+navidrome.toml
+test-local.toml
+.tmp-*.json
+.tmp-covers.txt
+ledger/
+
 # secrets
 # data/config.json содержит пароль Navidrome и пути машины — в git не едет.
 # Шаблон для нового пользователя: config.example.json в корне.

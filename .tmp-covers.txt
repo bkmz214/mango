@@ -1,9 +1,0 @@
-n 8
-https://avatars.yandex.net/get-music-content/20900757/bb424371.a.44621370-1/600x600
-https://avatars.yandex.net/get-music-content/20113429/126ee2eb.a.44157391-1/600x600
-https://avatars.yandex.net/get-music-content/20372582/df18d3f2.a.44944075-1/600x600
-https://avatars.yandex.net/get-music-content/17730916/b5a60a72.a.39682076-1/600x600
-https://avatars.yandex.net/get-music-content/20900757/e6aa8b74.a.32758573-3/600x600
-https://avatars.yandex.net/get-music-content/20305588/f5cee166.a.41826150-3/600x600
-https://avatars.yandex.net/get-music-content/19035207/78283d82.a.43986536-1/600x600
-https://avatars.yandex.net/get-music-content/20855185/3739d319.a.41767526-2/600x600
