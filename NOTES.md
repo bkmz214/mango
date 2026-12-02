@@ -2,7 +2,7 @@
 
 ## Что работает (17.11.2026)
 - Navidrome 0.64.2, данные: `C:\Users\bkmz214\Desktop\deep\musichub\data`, музыка: `D:\Music\library`.
-- Админ создан: логин `admin`, пароль `REDACTED_PWD` (сменить в UI).
+- Админ создан: логин `admin`, пароль `***REDACTED***` (сменить в UI).
 - http://localhost:4533 — веб-интерфейс, Subsonic API на том же порту.
 - Запуск: `start-music.bat`.
 
@@ -127,7 +127,7 @@
 - WAL/чекпоинт, чистая папка, TEMP, чистое PowerShell-окружение — не влияло.
 - 0.64.2 и 0.63.2 падают одинаково из папки проекта, но 0.63.2 нормально работает, если база лежит в `%LOCALAPPDATA%\MangoMusic\data` и процесс запущен НЕ из `Desktop\deep\musichub`.
 Решение: откат на `navidrome.exe` 0.63.2 (старый — `navidrome-0.64.2.exe.bak`), `DataFolder/CacheFolder` → `C:/Users/bkmz214/AppData/Local/MangoMusic/data`, запуск через `%LOCALAPPDATA%\MangoMusic\runtime\navidrome.exe` (\`start-music.bat\` переписан).
-- Создание админа: `POST /auth/createAdmin` требует заголовок `Origin` (без него 401 «Invalid username or password»). JSON `{"username":"admin","password":"REDACTED_PWD"}` + `Origin: http://127.0.0.1:4533` → 200.
+- Создание админа: `POST /auth/createAdmin` требует заголовок `Origin` (без него 401 «Invalid username or password»). JSON `{"username":"admin","password":"***REDACTED***"}` + `Origin: http://127.0.0.1:4533` → 200.
 - База пересобрана с нуля; плейлисты сохранены заранее в \`D:/Music/library/*.m3u\` и подхватились `AutoImportPlaylists` («Яндекс · муз» 48, «любимка» 1). Старая БД — `data/backup-db/`.
 
 ## 2026-11-18 (22:40) — звук через прокси, обложки, волна без Яндекса
