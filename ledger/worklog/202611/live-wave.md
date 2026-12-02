@@ -1,7 +1,7 @@
 # live-wave: Live wave: signals, catalog growth, first-run, packaging
 
 - **Tags**: wave, signals, first-run
-- **Status**: doing · 2026-12-01 11:27:46 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
+- **Status**: doing · 2026-12-02 17:22:43 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 - **Created**: 2026-11-27 11:14:33 · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57
 
 <!-- Header lines are maintained by the script, fixed order: Tags → Status → Created → Sealed.
@@ -73,3 +73,4 @@
 - 2026-12-01 05:56:36 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · wip: установщик — DATA_DIR в config.mjs, hub-server на DATA_DIR, lib.rs project_dir/data_dir/ensure_navidrome_toml (пароль генерируется), resources в tauri.conf.json; cargo check ок, 577+13 тестов; осталось tauri build и прогон
 - 2026-12-01 11:09:28 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · установщик собран (1.22 ГБ): resources в tauri.conf.json, DATA_DIR/LOCALAPPDATA, готовая пустая база Navidrome (миграция 20241024125533 падает на чистой), пароль через ND_DEVAUTOCREATEADMINPASSWORD, мастер без пароля + кнопка Обзор (rfd); tools/check-installed.mjs подтвердил: данные в LOCALAPPDATA, 3 сервиса, мастер не спрашивает ничего; 582 JS + 13 Python
 - 2026-12-01 11:27:46 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · docs/DESIGN-NEXT-CHAT-14.md: передача в новый чат. Установщик 1.22 ГБ собран 15:26, check-installed проходит (данные в LOCALAPPDATA, 3 сервиса, мастер не спрашивает ничего). Осталось: прогнать сам NSIS-инсталлятор, тест на чистой машине, срез ffmpeg, обновить MangoMusic.exe. Дерево чистое, HEAD 9ae4d60
+- 2026-12-02 17:22:43 · log · @bkmz214 · e8cf3d5a-d4d5-40d5-9d8a-f62a863d1f57 · Чат №17: 69940aa — история/дизлайки/прослушивания перенесены в профиль (FEATURES от DATA_DIR + migrateLegacyDataDir); EMBEDDER_THREADS по ядрам (x1.9, 5.83→3.09 с/трек); плитки жанров из seeds.txt (60 вместо 16) + адаптивный порог. E2E на чистом профиле: usable за 10.7 мин, звук 200/0.66с. 638 тестов + 15 pytest. Пересобраны хаб exe (19:13), эмбеддер (18:25), установщик (19:31, 1.22 ГиБ). Открыто: подпись установщика, разделение поставки, проверка хука удаления с галкой.
