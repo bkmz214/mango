@@ -20,7 +20,7 @@ import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from '
 import { eventsForGenres, catalogGenrePool } from './station-taste.mjs'
 // Ось «спокойное ↔ энергичное» из эмбеддингов: станции занятий отбирают по
 // звуку, а не по названию жанра — жанры в каталоге отражают источник, не звук.
-import { calmAxis, rankedByEnergy } from './energy-axis.mjs'
+import { calmAxis, heavyAxis, negateAxis, orthogonalAxis, rankedByAxis, rankedByEnergy } from './energy-axis.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE, sessionRows } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf } from './wave-exclude.mjs'
@@ -2314,21 +2314,35 @@ function nameClusters(clusters) {
 // Занятия: ручные пресеты над жанрами каталога. Это не ML — набор жанров виден глазами
 // и правится в одном месте. Жанры, которых нет в каталоге, отсеиваются при сборке.
 
-// energy — направление оси, когда жанров в каталоге не хватает.
-// calm: тихое и без надрыва; loud: наоборот. Замер по этой библиотеке:
-// спокойных жанров 47 треков из 4731, поэтому «Для сна» без оси физически
-// не могла набрать спокойного и уходила в общий профиль — в хип-хоп и глитч.
-// По оси же спокойного в каталоге около 150 треков, и это лоу-фай с эмбиентом.
+// axis — направление в пространстве эмбеддингов, когда жанров в каталоге не
+// хватает. Жанры отражают, откуда трек приехал, а не как он звучит, поэтому
+// ось отвечает на «как должно звучать», а жанры только ограничивают пул.
+//   calm  — тихо и без надрыва; спокойных жанров 47 треков из 4731, поэтому
+//           «Для сна» без оси уходила в общий профиль — в хип-хоп и глитч;
+//   loud  — противоположный край той же оси;
+//   heavy — жёстко по звуку (метал, хард-рок, хардкор): габбер и uptempo;
+//   party — энергично, но не жёстко: loud минус составляющая heavy.
+// Громкий край оси спокойствия и ось тяжести — разные направления (косинус
+// 0.28), поэтому «Вечеринка» и «Тяжёлое» разводятся только вместе с
+// вычитанием: на одной оси обе набирали хардтекк.
 const ACTIVITIES = [
-  { name: 'Для тренировки', energy: null, genres: ['Hardcore', 'Fitness & Workout', 'Techno', 'Dance', 'Electronic'] },
-  { name: 'Для сна', energy: 'calm', genres: ['Ambient', 'New Age', 'Easy Listening', 'Instrumental'] },
-  { name: 'Для работы', energy: 'calm', genres: ['Instrumental', 'Ambient', 'Electronic', 'House'] },
-  { name: 'Вечеринка', energy: null, genres: ['Dance', 'House', 'Techno', 'Trance', 'Baile Funk'] },
+  { name: 'Для тренировки', axis: null, genres: ['Hardcore', 'Fitness & Workout', 'Techno', 'Dance', 'Electronic'] },
+  { name: 'Для сна', axis: 'calm', genres: ['Ambient', 'New Age', 'Easy Listening', 'Instrumental'] },
+  { name: 'Для работы', axis: 'calm', genres: ['Instrumental', 'Ambient', 'Electronic', 'House'] },
+  // party — «энергично, но не жёстко»: громкий край оси спокойствия минус
+  // составляющая тяжести. Без вычитания станция набирала хардтекк и хардстайл,
+  // то есть ровно то, что должно звучать в «Тяжёлом».
+  { name: 'Вечеринка', axis: 'party', genres: ['Dance', 'House', 'Techno', 'Trance', 'Baile Funk'] },
   // skip: сколько треков с самого края оси пропустить. «Для сна» берёт самый
   // сонный край, «Спокойное» — следующий пояс: тоже тихо, но не колыбельные.
-  { name: 'Спокойное', energy: 'calm', skip: 80, genres: ['Easy Listening', 'R&B/Soul', 'New Age', 'Ambient'] },
-  { name: 'Тяжёлое', energy: null, genres: ['Hardcore', 'Rock', 'Alternative'] },
-  { name: 'Рэп', energy: null, genres: ['Hip-Hop/Rap', 'Hip-Hop'] },
+  { name: 'Спокойное', axis: 'calm', skip: 80, genres: ['Easy Listening', 'R&B/Soul', 'New Age', 'Ambient'] },
+  // Rock и Alternative убраны: в этом каталоге это Blur, Foals, The Kooks,
+  // Kino, Mumiy Troll — станция выдавала их вместо тяжёлого. Жёсткое лежит
+  // в Hardcore (152 трека: хардбасс, uptempo, rawstyle), Metal (Rammstein) и
+  // Hard Rock. Пул 166 < 200, поэтому жанровый фильтр снимается и ось решает
+  // по звуку — в топ-100 оси только 65 треков помечены тяжёлым жанром.
+  { name: 'Тяжёлое', axis: 'heavy', genres: ['Hardcore', 'Metal', 'Hard Rock'] },
+  { name: 'Рэп', axis: null, genres: ['Hip-Hop/Rap', 'Hip-Hop'] },
 ]
 
 // Жанровые станции: реальные жанры каталога с обложкой первого попавшегося трека.
@@ -2375,7 +2389,7 @@ function activityStations() {
         name: a.name,
         kind: 'activity',
         // Направление оси энергии: по нему станция отбирает, если жанров мало.
-        energy: a.energy || null,
+        axis: a.axis || null,
         skip: Number(a.skip) || 0,
         genres,
         cover: (cover && cover.cover_url) || '',
@@ -4421,20 +4435,28 @@ if (url.pathname === '/yt-url') {
         // уходила в общий профиль — в хип-хоп и глитч. По оси спокойного
         // около 150 треков, и это лоу-фай с эмбиентом.
         //
-        // Ось только у спокойных станций. Проверено живьём: для громких она
-        // не годится — «Тяжёлое» с осью выдавало Gorillaz и Jona Lewie
-        // «Stop the Cavalry»: громко по темпу, но не тяжело.
-        const energyDir = (meta && meta.energy) || null
+        // Ось спокойствия громким станциям не подходит — это проверено живьём:
+        // «Тяжёлое» с ней выдавало Gorillaz и Jona Lewie «Stop the Cavalry»,
+        // громко по темпу, но не тяжело. Поэтому у громких станций не тот же
+        // вектор со знаком минус, а своя ось тяжести: у неё другой центроид.
+        // Направление станции в пространстве эмбеддингов. Это не фильтр
+        // жанров, а «как должно звучать»:
+        //   calm  — тихо и без надрыва (центроид спокойных жанров);
+        //   loud  — наоборот, самый энергичный край той же оси;
+        //   heavy — жёстко по звуку (центроид метала, хард-рока и хардкора);
+        //   party — энергично, но не жёстко: loud минус составляющая heavy.
+        // Замер по каталогу: calm даёт лоу-фай, heavy — габбер и uptempo,
+        // party — EDM и танцевальную поп-музыку. Пересечение heavy и party
+        // 0 из 60 треков; с «Для тренировки» — 7 из 60.
+        const axisKind = (meta && meta.axis) || null
         let axisVec = null
-        if (energyDir) {
+        if (axisKind) {
           try {
-            const axis = calmAxis(matrixFor(getCatalog()))
-            if (axis) {
-              // Ось смотрит в сторону спокойного; для энергичного берём наоборот.
-              const sign = energyDir === 'loud' ? -1 : 1
-              axisVec = new Float32Array(axis.length)
-              for (let k = 0; k < axis.length; k += 1) axisVec[k] = axis[k] * sign
-            }
+            const mx = matrixFor(getCatalog())
+            if (axisKind === 'calm') axisVec = calmAxis(mx)
+            else if (axisKind === 'loud') axisVec = negateAxis(calmAxis(mx))
+            else if (axisKind === 'heavy') axisVec = heavyAxis(mx)
+            else if (axisKind === 'party') axisVec = orthogonalAxis(negateAxis(calmAxis(mx)), heavyAxis(mx), { strength: 3 })
           } catch { axisVec = null }
         }
         // Жанр фильтрует, ось задаёт порядок. Узкий жанровый пул снимаем:
@@ -4447,10 +4469,9 @@ if (url.pathname === '/yt-url') {
         if (axisVec && skipN > 0) {
           try {
             const mx = matrixFor(getCatalog())
-            const edge = rankedByEnergy(mx, calmAxis(mx), {
-              direction: energyDir === 'loud' ? 'loud' : 'calm',
-              limit: skipN,
-            })
+            const edge = axisKind === 'calm'
+              ? rankedByEnergy(mx, calmAxis(mx), { direction: 'calm', limit: skipN })
+              : rankedByAxis(mx, axisVec, { limit: skipN })
             skipIds = new Set(edge.map((x) => mx.ids[x.i]))
           } catch { skipIds = null }
         }
@@ -4464,7 +4485,7 @@ if (url.pathname === '/yt-url') {
           results: items.slice(0, limit),
           station: { ...(meta || { id, genres }), own: stationEvents.length,
             taste: stationEvents.length ? 'station' : (axisVec ? 'energy' : (genreEvents.length ? 'genre' : 'global')),
-            energy: axisVec ? energyDir : null },
+            axis: axisVec ? axisKind : null },
         })
       }
       const m = /^local:(\d+)$/.exec(id)
