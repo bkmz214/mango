@@ -24,6 +24,7 @@ import { calmAxis, heavyAxis, negateAxis, orthogonalAxis, rankedByAxis, rankedBy
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE, sessionRows } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { createListenStore } from './listen-store.mjs'
+import { createDebouncedSave } from './debounced-save.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf } from './wave-exclude.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto } from './wave-local.mjs'
@@ -523,16 +524,32 @@ async function handle(req, res) {
     }
     return libVectorsBox.data
   }
-  function saveLibVectors() {
+  /**
+   * Кэш векторов библиотеки: 1.6 МБ JSON, атомарно через tmp+rename.
+   *
+   * Оборванная запись раньше оставляла битый JSON и убивала ВСЕ векторы
+   * библиотеки — восстановить их можно только повторным эмбеддингом, поэтому
+   * атомарность здесь важнее скорости.
+   *
+   * Скорость, впрочем, тоже была проблемой: функция вызывалась после каждого
+   * досчитанного вектора, то есть 40 прогретых треков давали 40 синхронных
+   * writeFileSync по 1.6 МБ в event loop. Теперь вызов только взводит таймер,
+   * а пишем один раз — через LIB_SAVE_DEBOUNCE_MS тишины. Несохранённое
+   * дописывается на выходе процесса, так что векторы не теряются.
+   */
+  const LIB_SAVE_DEBOUNCE_MS = 3000
+  const libVectorsSave = createDebouncedSave(() => {
     try {
       fs.mkdirSync(path.dirname(LIB_VECTORS_FILE), { recursive: true })
-      // Атомарно: файл 1.5 МБ и пишется после каждого досчитанного вектора.
-      // Оборванная запись раньше оставляла битый JSON и убивала ВСЕ векторы
-      // библиотеки — а восстановить их можно только повторным эмбеддингом.
       const tmp = LIB_VECTORS_FILE + '.tmp'
       fs.writeFileSync(tmp, JSON.stringify(loadLibVectors()))
       fs.renameSync(tmp, LIB_VECTORS_FILE)
     } catch (e) { console.error('library-vectors save:', String((e && e.message) || e)) }
+  }, { ms: LIB_SAVE_DEBOUNCE_MS })
+  const saveLibVectors = () => libVectorsSave.schedule()
+  process.on('exit', () => { libVectorsSave.flush() })
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => { libVectorsSave.flush(); process.exit(0) })
   }
   /**
    * Микс дня: пул — только файлы с диска (у них есть 512-мерный вектор в library-vectors),
