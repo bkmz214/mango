@@ -27,7 +27,7 @@
 с `origin/master`. Установщик пересобран и залит в релиз.
 
 ```
-node --test tools/*.test.mjs                     732 теста, 0 fail
+node --test tools/*.test.mjs                     737 теста, 0 fail
 cd embedder && ./.venv/Scripts/python.exe -m pytest test_server.py -q
                                                  15 тестов, 0 fail
 cd web && npm run build                          собирается
@@ -213,6 +213,14 @@ Ambient (36 общих треков), ось отдавала один и тот
 - **Softmax-выборка была невоспроизводима** при одной соли на дефолтной
   новизне (18 из 20 совпадений). Своя последовательность `softRand`,
   2 теста в `novelty.test.mjs`.
+- **Кэш векторов библиотеки писался 40 раз подряд** (`saveLibVectors`).
+  40 прогретых треков = 40 синхронных `writeFileSync` по 1.6 МБ в event
+  loop. Дебаунс 3 с вынесен в `tools/debounced-save.mjs` (5 тестов),
+  несохранённое дописывается на exit/SIGINT/SIGTERM.
+- **Мёртвые параметры и разошедшиеся константы**: `listenWindowDays`,
+  `exclusionSet` (удалены), `SHARE_POW` (вынесен и экспортирован),
+  `perArtist = 2` (стал `MAX_PER_ARTIST`). Выдача не сдвинулась —
+  `wave-eval` даёт ту же медиану 57.
 
 ### 3. Метрика рекомендаций недоказана
 
@@ -330,7 +338,7 @@ hold-out по времени вместо leave-one-out.
 | Хук деинсталлятора | `web/src-tauri/installer-hooks.nsh` |
 | Нативное приложение | `web/src-tauri/src/lib.rs` (CRLF) |
 | Мастер первого запуска | `web/src/mango/Setup.tsx` |
-| Тесты | `tools/*.test.mjs` (732), `embedder/test_server.py` (15) |
+| Тесты | `tools/*.test.mjs` (737), `embedder/test_server.py` (15) |
 | **Тесты осей** | `tools/station-axis.test.mjs`, `tools/seed-centered.test.mjs` |
 | **Тесты новизны** | `tools/novelty.test.mjs` |
 
@@ -348,7 +356,7 @@ hold-out по времени вместо leave-one-out.
 ```bash
 cd /c/Users/bkmz214/Desktop/deep/musichub
 
-node --test tools/*.test.mjs                       # 732, 0 fail
+node --test tools/*.test.mjs                       # 737, 0 fail
 cd embedder && ./.venv/Scripts/python.exe -m pytest test_server.py -q
                                                    # 15, 0 fail
 cd .. && node tools/wave-eval.mjs                  # медиана 57 из 4731
@@ -472,7 +480,7 @@ gh release upload v0.1.0 "web/src-tauri/target/release/bundle/nsis/Mango Music_0
 Прочитай docs/DESIGN-NEXT-CHAT-20.md и docs/DESIGN-NEXT-CHAT-19.md.
 Ничего не делай и не задавай вопросов о задаче — я сам скажу, с чего начать.
 
-Дерево чистое, 732 теста проходят.
+Дерево чистое, 737 теста проходят.
 master впереди origin на 8 коммитов — не запушено.
 Приложение опубликовано: github.com/bkmz214/mango, релиз v0.1.0 (старый,
 без последних восьми коммитов).
