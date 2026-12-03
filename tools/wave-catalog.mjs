@@ -382,7 +382,7 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null }) {
+export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -419,7 +419,7 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
       // влиял ни на что. Примешиваем его к каждому направлению, а не к общему
       // центроиду: так направления остаются раздельными и не сходятся в «среднее».
       const pv = prior && prior.vec ? blendProfiles(prior, p) : p;
-      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, affinity, affinityBoost, banArtists });
+      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, affinity, affinityBoost, banArtists, seedCentered });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -440,7 +440,15 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
   // Матрица и профиль должны жить в одном пространстве. Строки матрицы центрированы
   // по среднему каталога, значит профиль центрируем здесь же, на границе.
   // Вырожденный профиль (совпал со средним) откатывается на сырой.
-  const profileVec = rawProfile ? (centerVector(m, rawProfile) || rawProfile) : null
+  // Ось станции приходит УЖЕ центрированной: она построена как сумма строк
+  // матрицы, а строки центрированы при сборке. Центрировать её второй раз —
+  // ошибка: axis · mean = -0.24, ось не ортогональна среднему, и повторное
+  // вычитание разворачивает направление (косинус 0.895 с исходным, топ-20
+  // совпадает на 15 из 20). Сырые векторы (плейлист, онлайн-трек) центрировать
+  // нужно — им это и оставлено.
+  const profileVec = rawProfile
+    ? (seedCentered ? rawProfile : (centerVector(m, rawProfile) || rawProfile))
+    : null
 
   // Жанровый фильтр: жанр лежит в meta, но раньше в ранжировании не участвовал вообще.
   // Принимаем строку или массив, сравниваем без регистра и лишних пробелов.

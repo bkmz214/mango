@@ -20,7 +20,7 @@ import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from '
 import { eventsForGenres, catalogGenrePool } from './station-taste.mjs'
 // Ось «спокойное ↔ энергичное» из эмбеддингов: станции занятий отбирают по
 // звуку, а не по названию жанра — жанры в каталоге отражают источник, не звук.
-import { calmAxis, heavyAxis, negateAxis, orthogonalAxis, rankedByAxis, rankedByEnergy } from './energy-axis.mjs'
+import { calmAxis, heavyAxis, negateAxis, orthogonalAxis, rankedByAxis, rankedByEnergy, blendAxis } from './energy-axis.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE, sessionRows } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf } from './wave-exclude.mjs'
@@ -2328,7 +2328,11 @@ function nameClusters(clusters) {
 const ACTIVITIES = [
   { name: 'Для тренировки', axis: null, genres: ['Hardcore', 'Fitness & Workout', 'Techno', 'Dance', 'Electronic'] },
   { name: 'Для сна', axis: 'calm', genres: ['Ambient', 'New Age', 'Easy Listening', 'Instrumental'] },
-  { name: 'Для работы', axis: 'calm', genres: ['Instrumental', 'Ambient', 'Electronic', 'House'] },
+  // skip 150: без него станция брала тот же лоу-фай, что «Для сна» — 20
+  // треков из 40 совпадали, пулы пересекаются на Instrumental и Ambient.
+  // С skip=150 пересечений нет ни со «Сном», ни со «Спокойным», и остаётся
+  // электроника для фона: Bonobo, Boards of Canada, Tycho, Burial, Emancipator.
+  { name: 'Для работы', axis: 'calm', skip: 150, genres: ['Instrumental', 'Ambient', 'Electronic', 'House'] },
   // party — «энергично, но не жёстко»: громкий край оси спокойствия минус
   // составляющая тяжести. Без вычитания станция набирала хардтекк и хардстайл,
   // то есть ровно то, что должно звучать в «Тяжёлом».
@@ -3429,6 +3433,8 @@ function catalogWave(events, limit, seedParam, opts = {}) {
       return merged
     })(),
     genres: opts.genres || null,
+    // Ось станции уже в центрированном пространстве — см. rankCatalog.
+    seedCentered: Boolean(opts.seedCentered),
     // Язык — фильтр только у станции, в обычной волне его нет.
     langs: opts.langs || null,
     // Год выпуска — фильтр только у станции эр; в волне его нет вообще,
@@ -4475,8 +4481,24 @@ if (url.pathname === '/yt-url') {
             skipIds = new Set(edge.map((x) => mx.ids[x.i]))
           } catch { skipIds = null }
         }
+        // Память станции на осевых станциях. Ось отвечает на «как звучит»,
+        // но что человек слушает ИМЕННО здесь — тоже сигнал, и раньше он терялся:
+        // seedVec заменял профиль целиком, поэтому трёхуровневая память из
+        // cb4d0d6 работала только у станций без оси. Вес памяти ограничен
+        // (blendAxis), чтобы пара прослушиваний не развернула направление.
+        let seedVec = axisVec
+        if (axisVec && stationEvents.length) {
+          try {
+            const mx = matrixFor(getCatalog())
+            const built = buildProfile(getCatalog(), eventsWithDislikes(stationEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+            if (built && built.vec) {
+              const centered = centerVector(mx, built.vec) || built.vec
+              seedVec = blendAxis(axisVec, centered, { evidence: stationEvents.length }) || axisVec
+            }
+          } catch { seedVec = axisVec }
+        }
         const cat = axisVec
-          ? catalogWave(events, want, null, { seedVec: axisVec, genres: genreFilter, extraExclude: skipIds })
+          ? catalogWave(events, want, null, { seedVec, seedCentered: true, genres: genreFilter, extraExclude: skipIds })
           : catalogWave(events, want, null, { genres, tasteEvents })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         // own — сколько станция помнит своих прослушиваний. Без этого числа

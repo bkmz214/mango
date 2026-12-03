@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calmAxis, heavyAxis, negateAxis, orthogonalAxis, rankedByAxis,
-  energyAt, HEAVY_GENRES, CALM_GENRES, MIN_ANCHORS,
+  energyAt, blendAxis, HEAVY_GENRES, CALM_GENRES, MIN_ANCHORS,
 } from './energy-axis.mjs';
 
 /**
@@ -201,4 +201,61 @@ test('HEAVY_GENRES не содержит жанров, которые в кат�
   }
   assert.ok(HEAVY_GENRES.includes('hardcore'), 'хардкор в этом каталоге — электронный хардстайл');
   assert.ok(HEAVY_GENRES.includes('metal'), 'раммштайн должен попадать в тяжёлое');
+});
+
+test('blendAxis: без событий станции ось не меняется вообще', () => {
+  // Гарантия отсутствия регресса: у всех станций сейчас own=0, и правка
+  // обязана быть неотличима от прежнего поведения.
+  const axis = new Float32Array([0.6, 0.8, 0, 0]);
+  const prof = new Float32Array([0.8, 0.6, 0, 0]);
+  assert.equal(blendAxis(axis, prof, { evidence: 0 }), axis, 'тот же объект, не копия');
+  assert.equal(blendAxis(axis, prof, {}), axis);
+  assert.equal(blendAxis(axis, prof), axis);
+});
+
+test('blendAxis: события сдвигают ось в сторону профиля', () => {
+  const axis = new Float32Array([1, 0, 0, 0]);
+  const prof = new Float32Array([0, 1, 0, 0]);
+  const before = dot(axis, prof);
+  const after = dot(blendAxis(axis, prof, { evidence: 20 }), prof);
+  assert.ok(after > before, `близость к профилю должна вырасти: ${before} → ${after}`);
+});
+
+test('blendAxis: вес памяти ограничен потолком', () => {
+  const axis = new Float32Array([1, 0, 0, 0]);
+  const prof = new Float32Array([0, 1, 0, 0]);
+  const at30 = blendAxis(axis, prof, { evidence: 30 });
+  const at300 = blendAxis(axis, prof, { evidence: 300 });
+  // 300 событий не должны дать больше сдвига, чем потолок maxShare.
+  assert.ok(Math.abs(dot(at30, prof) - dot(at300, prof)) < 1e-6, 'потолок достигнут уже к 30');
+  const ceiling = blendAxis(axis, prof, { evidence: 999, maxShare: 0.2 });
+  assert.ok(dot(ceiling, prof) < dot(at300, prof), 'меньший maxShare — меньший сдвиг');
+});
+
+test('blendAxis: ось не разворачивается даже при сильном профиле', () => {
+  const axis = new Float32Array([1, 0, 0, 0]);
+  // Профиль ровно напротив: максимально враждебный случай.
+  const prof = new Float32Array([-1, 0, 0, 0]);
+  const out = blendAxis(axis, prof, { evidence: 999, maxShare: 0.4 });
+  assert.ok(out[0] > 0, 'направление оси должно сохраниться при maxShare < 0.5');
+});
+
+test('blendAxis: результат остаётся единичным вектором', () => {
+  const axis = new Float32Array([0.6, 0.8, 0, 0]);
+  const prof = new Float32Array([0, 0, 0.6, 0.8]);
+  const out = blendAxis(axis, prof, { evidence: 15 });
+  let norm = 0;
+  for (const v of out) norm += v * v;
+  assert.ok(Math.abs(Math.sqrt(norm) - 1) < 1e-6);
+});
+
+test('blendAxis: вырожденные входы не дают NaN', () => {
+  const axis = new Float32Array([1, 0, 0, 0]);
+  assert.equal(blendAxis(null, axis), null);
+  assert.equal(blendAxis([], axis), null);
+  // Профиль не той длины — возвращаем ось как есть, а не мусор.
+  assert.equal(blendAxis(axis, new Float32Array([1, 0])), axis);
+  assert.equal(blendAxis(axis, null), axis);
+  // Отрицательный evidence не должен ничего ломать.
+  assert.equal(blendAxis(axis, new Float32Array([0, 1, 0, 0]), { evidence: -5 }), axis);
 });

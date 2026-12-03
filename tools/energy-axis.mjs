@@ -250,3 +250,43 @@ export function rankedByAxis(m, axis, { limit = 200 } = {}) {
   out.sort((a, b) => b.energy - a.energy)
   return out.slice(0, Math.max(0, limit))
 }
+
+/**
+ * Ось станции с поправкой на её собственную историю.
+ *
+ * Ось отвечает на «как это должно звучать», но что человек слушает ИМЕННО
+ * на этой станции — отдельный сигнал, и он должен сдвигать выдачу внутри
+ * направления, а не отменять его. Поэтому вес памяти ограничен: при
+ * evidence >= 30 он упирается в MAX_SHARE, дальше ось уже не двигается.
+ *
+ * Раньше на осевых станциях профиль отключался целиком (seedVec заменял его
+ * в rankCatalog), и память станций из cb4d0d6 работала только у станций без
+ * оси. Здесь она возвращается — но с потолком, чтобы «Для сна» не уехала в
+ * хардстайл после пары случайных прослушиваний.
+ *
+ * @param {Float32Array} axis ось станции (уже в центрированном пространстве)
+ * @param {Float32Array} profile профиль станции (тоже центрированный)
+ * @param {{evidence?: number, maxShare?: number}} [opts]
+ * @returns {Float32Array|null} единичный вектор; null — вход вырожден
+ */
+export function blendAxis(axis, profile, { evidence = 0, maxShare = 0.4 } = {}) {
+  if (!axis || !axis.length) return null
+  if (!profile || profile.length !== axis.length) return axis
+  const ev = Math.max(0, Number(evidence) || 0)
+  if (!ev) return axis
+  // 30 событий — вес упирается в потолок. Медленный старт: два прослушивания
+  // не должны переставлять станцию.
+  const w = Math.min(maxShare, ev / 75)
+  if (!(w > 0)) return axis
+  const out = new Float32Array(axis.length)
+  let norm = 0
+  for (let k = 0; k < axis.length; k += 1) {
+    const v = axis[k] * (1 - w) + (Number(profile[k]) || 0) * w
+    out[k] = v
+    norm += v * v
+  }
+  norm = Math.sqrt(norm)
+  if (!(norm > 0)) return axis
+  for (let k = 0; k < axis.length; k += 1) out[k] /= norm
+  return out
+}
