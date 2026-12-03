@@ -1129,6 +1129,10 @@ export default function App2() {
       return v && (v.kind === 'track' || v.kind === 'playlist' || v.kind === 'station') && v.title ? v : null
     } catch { return null }
   })
+  // Актуальная затравка для listen(): это обычная функция в замыкании, и
+  // waveSeed из состояния в ней устаревает. Тот же приём, что у recentRef.
+  const waveSeedRef = useRef<{ kind: string; stationId?: string } | null>(null)
+  waveSeedRef.current = waveSeed
   // Волна — это очередь, которую можно продолжать. Флаг нужен, чтобы догрузка
   // не подмешивала /wave в плейлист или в результаты поиска.
   const [waveQueue, setWaveQueue] = useState(false)
@@ -1276,7 +1280,12 @@ export default function App2() {
   /** Событие в /listen: одна попытка, ошибки глотаем — старый хаб не должен мешать. */
   function listen(it: Item | undefined, type: 'start' | 'finish' | 'skip' | 'like' | 'dislike', at?: number, total?: number) {
     if (!it) return
-    hubListen({ type, key: it.key, songId: it.songId, ymId: it.ymId, artist: it.artist, title: it.title, pos: at, dur: total })
+    // Станция едет вместе с событием: по ней станция запоминает, что на ней
+    // слушают, и в следующий раз начинает с этого. Обычная волна — без id.
+    hubListen({
+      type, key: it.key, songId: it.songId, ymId: it.ymId, artist: it.artist, title: it.title, pos: at, dur: total,
+      station: waveSeedRef.current?.kind === 'station' ? waveSeedRef.current.stationId : undefined,
+    })
   }
   /** start — один раз на включение: первый timeupdate>0 или onPlaying. */
   /** Показать позицию, но не чаще раза в секунду: см. posSecRef. */

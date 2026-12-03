@@ -15,6 +15,9 @@ import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru.mjs'
 import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
+// Вкус станции по жанрам. Вынесен из этого файла ради теста: функция уже один
+// раз была молча сломана (SELECT без genre), и заметить это было нечем.
+import { eventsForGenres } from './station-taste.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE, sessionRows } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf } from './wave-exclude.mjs'
@@ -2023,6 +2026,15 @@ if (url.pathname === '/taste') {
 // --- вкус: события прослушивания, профиль и микс (алгоритм в tools/rank.mjs) ---
 const LISTEN_FILE = path.join(path.dirname(FEATURES), 'listen.json')
 const LISTEN_MAX = 5000
+/**
+ * Идентификатор станции из события: kind:payload, как в /stations.
+ * Ограничение длины — не косметика: журнал пишется на диск и уходит в
+ * профиль, поэтому произвольную строку от клиента туда пускать нельзя.
+ */
+function stationIdOf(v) {
+  const s = String(v == null ? '' : v).trim().slice(0, 120)
+  return /^[a-z]{3,12}:.+$/i.test(s) ? s : ''
+}
 function readListen() {
   try {
     const raw = JSON.parse(fs.readFileSync(LISTEN_FILE, 'utf8'))
@@ -2070,6 +2082,9 @@ if (url.pathname === '/listen' && req.method === 'POST') {
         // Доля прослушивания: «скипнул на 3%» и «скипнул на 90%» — разные сигналы.
         // Считаем на входе, чтобы все читатели (rank, волна, профиль) видели одно число.
         ratio: num(b.ratio) != null ? num(b.ratio) : (num(b.dur) > 0 ? Math.round(Math.min(1, Math.max(0, (num(b.pos) || 0) / num(b.dur))) * 1000) / 1000 : null),
+        // Из какой станции пришёл трек: по ней станция помнит свой вкус.
+        // Неизвестная/битая строка -> пусто, а не мусор в журнале.
+        station: stationIdOf(b.station),
       })
       const n = writeListen(state)
       // Локальный трек без вектора — досчитываем в фоне, ответ не ждём.
@@ -3212,22 +3227,6 @@ function catalogItem(row) {
  * нужен ответ на «что мне нравится в этом жанре»: иначе фонк-слушателю станция
  * Dance выдаст тех же артистов, что и волна, только отфильтрованных по жанру.
  */
-function eventsForGenres(db, events, genres) {
-  const want = (genres || []).map((g) => String(g).trim().toLowerCase()).filter(Boolean)
-  if (!db || !want.length) return []
-  let keys = null
-  try {
-    const rows = db.prepare("SELECT artist, title FROM tracks WHERE genre IS NOT NULL AND genre <> ''").all()
-    keys = new Set()
-    for (const r of rows) {
-      const g = String(r.genre).trim().toLowerCase()
-      if (!want.some((w) => g === w || g.includes(w) || w.includes(g))) continue
-      keys.add((String(r.artist || '') + '|' + String(r.title || '')).toLowerCase())
-    }
-  } catch { return [] }
-  if (!keys.size) return []
-  return (events || []).filter((e) => keys.has((String(e.artist || '') + '|' + String(e.title || '')).toLowerCase()))
-}
 
 /** Ответ волны из каталога или null, если каталога мало. */
 /**
@@ -4385,11 +4384,24 @@ if (url.pathname === '/yt-url') {
         const genres = gMatch ? [gMatch[1]] : ((meta && meta.genres) || [])
         if (!genres.length) return json(res, 404, { error: 'unknown station', id })
         const { events } = readListen()
-        // Внутри жанра ранжирует профиль по событиям этого жанра, не общий.
-        const tasteEvents = eventsForGenres(getCatalog(), events, genres)
+        // Вкус станции в три ступени, от самого точного к общему:
+        //   1. что человек слушал ИМЕННО на этой станции;
+        //   2. что он вообще слушает в этих жанрах;
+        //   3. общий профиль (он всегда приходит в catalogWave как prior).
+        // Раньше была только вторая ступень, поэтому «Для тренировки» звучала
+        // одинаково всегда: станция не помнила ни одного своего прослушивания.
+        const stationEvents = events.filter((e) => e && e.station === id)
+        const genreEvents = eventsForGenres(getCatalog(), events, genres)
+        const tasteEvents = stationEvents.length ? stationEvents : genreEvents
         const cat = catalogWave(events, want, null, { genres, tasteEvents })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
-        return json(res, 200, { results: items.slice(0, limit), station: meta || { id, genres } })
+        // own — сколько станция помнит своих прослушиваний. Без этого числа
+        // не видно, работает память или станция живёт на общем вкусе.
+        return json(res, 200, {
+          results: items.slice(0, limit),
+          station: { ...(meta || { id, genres }), own: stationEvents.length,
+            taste: stationEvents.length ? 'station' : (genreEvents.length ? 'genre' : 'global') },
+        })
       }
       const m = /^local:(\d+)$/.exec(id)
       if (!m) return json(res, 404, { error: 'unknown station', id })

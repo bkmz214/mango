@@ -554,6 +554,12 @@ export type ListenEvent = {
   pos?: number
   dur?: number
   src?: string
+  /**
+   * id станции, если трек играл из неё. По нему станция запоминает свой вкус:
+   * без этого «Для тренировки» звучит одинаково всегда, сколько бы на ней ни
+   * слушали. Обычная волна и библиотека это поле не заполняют.
+   */
+  station?: string
 }
 
 /**
@@ -571,6 +577,7 @@ export function hubListen(e: ListenEvent): void {
     pos: e.pos === undefined ? undefined : Math.max(0, Math.round(e.pos)),
     dur: e.dur === undefined ? undefined : Math.max(0, Math.round(e.dur)),
     src: e.src || 'web',
+    station: e.station || undefined,
   })
   try {
     const t = (window as any).__TAURI__
