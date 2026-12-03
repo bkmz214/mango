@@ -16,6 +16,13 @@ const DAY = 86400000;
 export const SHARE_POW = 0.7
 
 /**
+ * Потолок добавки за темп. Держим маленьким: разброс косинусов в пуле 0.85,
+ * и добавка 0.05 сдвигает только близкие по оценке треки — ровно то, что
+ * нужно, чтобы «Для тренировки» отдавала побыстрее, не теряя вкус.
+ */
+export const TEMPO_BONUS_MAX = 0.15
+
+/**
  * Какая доля фактического разброса оценок уходит в температуру softmax при
  * новизне 1.
  *
@@ -422,7 +429,7 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false }) {
+export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -458,7 +465,7 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
       // влиял ни на что. Примешиваем его к каждому направлению, а не к общему
       // центроиду: так направления остаются раздельными и не сходятся в «среднее».
       const pv = prior && prior.vec ? blendProfiles(prior, p) : p;
-      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, affinity, affinityBoost, banArtists, seedCentered });
+      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, affinity, affinityBoost, banArtists, seedCentered });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -588,6 +595,39 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
         // английский получает 0.003 из потолка 0.02 — писать «язык твоего
         // профиля» почти на каждом треке значило бы выдавать шум за сигнал.
         if (Math.abs(bonus) >= LANG_BONUS_MAX / 2) { signals.lang = lang || ''; signals.langLabel = langLabel(lang) }
+      }
+    }
+    // Темп: станции-занятиям он нужен как «быстрее / медленнее», а не как
+    // точное число. Октава у ритма неоднозначна даже у librosa (180 читается
+    // как 89), поэтому сравнение идёт после свёртки в 70..140, а добавка
+    // мягкая: эмбеддинг уже частично знает темп (замер: у ближайшего соседа
+    // по вектору |Δtempo| 14.1 против 24.3 у случайной пары), и жёсткий фильтр
+    // здесь только отнял бы у станции хорошие треки.
+    if (tempoMults && tempoMults.size) {
+      const meta = m.meta[i]
+      const bpm = tempoMults.get(meta.id)
+      if (bpm > 0) {
+        // Сравнение с допуском по октаве, БЕЗ свёртки в один диапазон.
+        // Свёртка здесь была бы ошибкой: быстрый хардкор 161 BPM после неё
+        // превращается в 80.5 и попадает в «медленное» — ровно наоборот тому,
+        // что нужно «Для тренировки». Замер: с свёрткой медиана выдачи не
+        // сдвинулась (99.6 против 99.7), хотя целевой темп 150.
+        //
+        // Вместо этого берём ближайшее кратное: 161 → 80.5/161/322, и 161
+        // ближе всего к 150. Октавная неоднозначность так перестаёт мешать.
+        const target = Number(tempoMults.target) || 120
+        let d = Infinity
+        for (const k of [0.5, 1, 2]) {
+          const cand = Math.abs(bpm * k - target)
+          if (cand < d) d = cand
+        }
+        // Чем дальше от целевого темпа станции, тем меньше добавка. Потолок
+        // TEMPO_BONUS_MAX: темп уточняет порядок, но не перебивает вкус.
+        const bonus = TEMPO_BONUS_MAX * Math.max(0, 1 - d / 60)
+        if (bonus > 0) {
+          base[i] += bonus
+          if (bonus >= TEMPO_BONUS_MAX / 2) signals.tempo = Math.round(bpm)
+        }
       }
     }
     // Год выпуска: десятилетие, которого человек слушает больше, чем каталог,

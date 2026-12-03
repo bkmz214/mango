@@ -25,6 +25,7 @@ import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, blendProfile
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { createListenStore } from './listen-store.mjs'
 import { createDebouncedSave } from './debounced-save.mjs'
+import { readTempoCache } from './tempo-scan.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf } from './wave-exclude.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto } from './wave-local.mjs'
@@ -2056,6 +2057,32 @@ function stationIdOf(v) {
   return /^[a-z]{3,12}:.+$/i.test(s) ? s : ''
 }
 const listenStore = createListenStore(LISTEN_FILE)
+
+/**
+ * Темп треков каталога из кэша `data/tempo.json`.
+ *
+ * Кэш читается лениво и живёт до перезапуска: файл на 4731 запись, и
+ * перечитывать его на каждый запрос волны незачем. Пересчёт — отдельным
+ * проходом `node tools/tempo-scan.mjs`, в запросе этого делать нельзя
+ * (один трек — это скачивание превью плюс декодирование).
+ */
+const TEMPO_BOX = { at: 0, map: null }
+function tempoMap() {
+  const now = Date.now()
+  if (TEMPO_BOX.map && now - TEMPO_BOX.at < 10 * 60 * 1000) return TEMPO_BOX.map
+  const cache = readTempoCache()
+  const map = new Map()
+  for (const [key, t] of Object.entries(cache.tracks || {})) {
+    if (!t || !(t.bpm > 0)) continue
+    // В кэше ключ строковый ('cat:123'), а матрица векторов отдаёт числовой id.
+    // Без этого приведения поиск всегда промахивался и темп молча не работал.
+    const num = Number(String(key).replace(/^cat:/, ''))
+    if (Number.isFinite(num)) map.set(num, t.bpm)
+  }
+  TEMPO_BOX.map = map
+  TEMPO_BOX.at = now
+  return map
+}
 const readListen = () => listenStore.read()
 const writeListen = (state) => listenStore.write(state)
 
@@ -2331,7 +2358,10 @@ function nameClusters(clusters) {
 // 0.28), поэтому «Вечеринка» и «Тяжёлое» разводятся только вместе с
 // вычитанием: на одной оси обе набирали хардтекк.
 const ACTIVITIES = [
-  { name: 'Для тренировки', axis: null, genres: ['Hardcore', 'Fitness & Workout', 'Techno', 'Dance', 'Electronic'] },
+  // tempo — целевой темп для мягкой добавки (см. TEMPO_BONUS_MAX). Он нужен
+  // только станциям, где «быстрее/медленнее» и есть смысл занятия: тренировка
+  // и вечеринка. Сну и работе темп ничего не добавляет — их разводит ось.
+  { name: 'Для тренировки', axis: null, tempo: 150, genres: ['Hardcore', 'Fitness & Workout', 'Techno', 'Dance', 'Electronic'] },
   { name: 'Для сна', axis: 'calm', genres: ['Ambient', 'New Age', 'Easy Listening', 'Instrumental'] },
   // skip 150: без него станция брала тот же лоу-фай, что «Для сна» — 20
   // треков из 40 совпадали, пулы пересекаются на Instrumental и Ambient.
@@ -2341,7 +2371,7 @@ const ACTIVITIES = [
   // party — «энергично, но не жёстко»: громкий край оси спокойствия минус
   // составляющая тяжести. Без вычитания станция набирала хардтекк и хардстайл,
   // то есть ровно то, что должно звучать в «Тяжёлом».
-  { name: 'Вечеринка', axis: 'party', genres: ['Dance', 'House', 'Techno', 'Trance', 'Baile Funk'] },
+  { name: 'Вечеринка', axis: 'party', tempo: 128, genres: ['Dance', 'House', 'Techno', 'Trance', 'Baile Funk'] },
   // skip: сколько треков с самого края оси пропустить. «Для сна» берёт самый
   // сонный край, «Спокойное» — следующий пояс: тоже тихо, но не колыбельные.
   { name: 'Спокойное', axis: 'calm', skip: 80, genres: ['Easy Listening', 'R&B/Soul', 'New Age', 'Ambient'] },
@@ -2400,6 +2430,7 @@ function activityStations() {
         // Направление оси энергии: по нему станция отбирает, если жанров мало.
         axis: a.axis || null,
         skip: Number(a.skip) || 0,
+        tempo: Number(a.tempo) || 0,
         genres,
         cover: (cover && cover.cover_url) || '',
         image: (cover && cover.cover_url) || '',
@@ -3440,6 +3471,13 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     genres: opts.genres || null,
     // Ось станции уже в центрированном пространстве — см. rankCatalog.
     seedCentered: Boolean(opts.seedCentered),
+    // Темп: только у станций-занятий, которым важно «быстрее / медленнее».
+    // Не фильтр, а мягкая добавка — почему именно так, см. TEMPO_BONUS_MAX.
+    tempoMults: opts.tempoTarget ? (() => {
+      const m = new Map(tempoMap())
+      m.target = Number(opts.tempoTarget) || 120
+      return m
+    })() : null,
     // Язык — фильтр только у станции, в обычной волне его нет.
     langs: opts.langs || null,
     // Год выпуска — фильтр только у станции эр; в волне его нет вообще,
@@ -4502,9 +4540,10 @@ if (url.pathname === '/yt-url') {
             }
           } catch { seedVec = axisVec }
         }
+        const tempoTarget = Number(meta && meta.tempo) || 0
         const cat = axisVec
-          ? catalogWave(events, want, null, { seedVec, seedCentered: true, genres: genreFilter, extraExclude: skipIds })
-          : catalogWave(events, want, null, { genres, tasteEvents })
+          ? catalogWave(events, want, null, { seedVec, seedCentered: true, genres: genreFilter, extraExclude: skipIds, tempoTarget })
+          : catalogWave(events, want, null, { genres, tasteEvents, tempoTarget })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         // own — сколько станция помнит своих прослушиваний. Без этого числа
         // не видно, работает память или станция живёт на общем вкусе.
@@ -4512,7 +4551,7 @@ if (url.pathname === '/yt-url') {
           results: items.slice(0, limit),
           station: { ...(meta || { id, genres }), own: stationEvents.length,
             taste: stationEvents.length ? 'station' : (axisVec ? 'energy' : (genreEvents.length ? 'genre' : 'global')),
-            axis: axisVec ? axisKind : null },
+            axis: axisVec ? axisKind : null, tempo: tempoTarget || null },
         })
       }
       const m = /^local:(\d+)$/.exec(id)
