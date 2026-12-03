@@ -17,7 +17,10 @@ import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
 // Вкус станции по жанрам. Вынесен из этого файла ради теста: функция уже один
 // раз была молча сломана (SELECT без genre), и заметить это было нечем.
-import { eventsForGenres } from './station-taste.mjs'
+import { eventsForGenres, catalogGenrePool } from './station-taste.mjs'
+// Ось «спокойное ↔ энергичное» из эмбеддингов: станции занятий отбирают по
+// звуку, а не по названию жанра — жанры в каталоге отражают источник, не звук.
+import { calmAxis, rankedByEnergy } from './energy-axis.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE, sessionRows } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf } from './wave-exclude.mjs'
@@ -2310,14 +2313,22 @@ function nameClusters(clusters) {
 
 // Занятия: ручные пресеты над жанрами каталога. Это не ML — набор жанров виден глазами
 // и правится в одном месте. Жанры, которых нет в каталоге, отсеиваются при сборке.
+
+// energy — направление оси, когда жанров в каталоге не хватает.
+// calm: тихое и без надрыва; loud: наоборот. Замер по этой библиотеке:
+// спокойных жанров 47 треков из 4731, поэтому «Для сна» без оси физически
+// не могла набрать спокойного и уходила в общий профиль — в хип-хоп и глитч.
+// По оси же спокойного в каталоге около 150 треков, и это лоу-фай с эмбиентом.
 const ACTIVITIES = [
-  { name: 'Для тренировки', genres: ['Hardcore', 'Fitness & Workout', 'Techno', 'Dance', 'Electronic'] },
-  { name: 'Для сна', genres: ['Ambient', 'New Age', 'Easy Listening', 'Instrumental'] },
-  { name: 'Для работы', genres: ['Instrumental', 'Ambient', 'Electronic', 'House'] },
-  { name: 'Вечеринка', genres: ['Dance', 'House', 'Techno', 'Trance', 'Baile Funk'] },
-  { name: 'Спокойное', genres: ['Easy Listening', 'R&B/Soul', 'New Age', 'Ambient'] },
-  { name: 'Тяжёлое', genres: ['Hardcore', 'Rock', 'Alternative'] },
-  { name: 'Рэп', genres: ['Hip-Hop/Rap', 'Hip-Hop'] },
+  { name: 'Для тренировки', energy: null, genres: ['Hardcore', 'Fitness & Workout', 'Techno', 'Dance', 'Electronic'] },
+  { name: 'Для сна', energy: 'calm', genres: ['Ambient', 'New Age', 'Easy Listening', 'Instrumental'] },
+  { name: 'Для работы', energy: 'calm', genres: ['Instrumental', 'Ambient', 'Electronic', 'House'] },
+  { name: 'Вечеринка', energy: null, genres: ['Dance', 'House', 'Techno', 'Trance', 'Baile Funk'] },
+  // skip: сколько треков с самого края оси пропустить. «Для сна» берёт самый
+  // сонный край, «Спокойное» — следующий пояс: тоже тихо, но не колыбельные.
+  { name: 'Спокойное', energy: 'calm', skip: 80, genres: ['Easy Listening', 'R&B/Soul', 'New Age', 'Ambient'] },
+  { name: 'Тяжёлое', energy: null, genres: ['Hardcore', 'Rock', 'Alternative'] },
+  { name: 'Рэп', energy: null, genres: ['Hip-Hop/Rap', 'Hip-Hop'] },
 ]
 
 // Жанровые станции: реальные жанры каталога с обложкой первого попавшегося трека.
@@ -2363,6 +2374,9 @@ function activityStations() {
         id: 'activity:' + a.name,
         name: a.name,
         kind: 'activity',
+        // Направление оси энергии: по нему станция отбирает, если жанров мало.
+        energy: a.energy || null,
+        skip: Number(a.skip) || 0,
         genres,
         cover: (cover && cover.cover_url) || '',
         image: (cover && cover.cover_url) || '',
@@ -3391,7 +3405,15 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     affinity,
     // heardDays: 14 по умолчанию, 7 и null — ступени ослабления фильтра услышанного.
     // heardIds с days=null фильтр снимает (скип трек не прячет, это уже решено там).
-    excludeIds: heardIds(db, events, opts.onlyNew ? null : (opts.heardDays === undefined ? 14 : opts.heardDays)),
+    excludeIds: (() => {
+      const heard = heardIds(db, events, opts.onlyNew ? null : (opts.heardDays === undefined ? 14 : opts.heardDays))
+      // extraExclude — не «услышано», а «не для этой станции»: край оси у
+      // «Спокойного». Сливаем здесь, чтобы не плодить второй фильтр.
+      if (!opts.extraExclude || !opts.extraExclude.size) return heard
+      const merged = new Set(heard)
+      for (const id of opts.extraExclude) merged.add(id)
+      return merged
+    })(),
     genres: opts.genres || null,
     // Язык — фильтр только у станции, в обычной волне его нет.
     langs: opts.langs || null,
@@ -4393,14 +4415,56 @@ if (url.pathname === '/yt-url') {
         const stationEvents = events.filter((e) => e && e.station === id)
         const genreEvents = eventsForGenres(getCatalog(), events, genres)
         const tasteEvents = stationEvents.length ? stationEvents : genreEvents
-        const cat = catalogWave(events, want, null, { genres, tasteEvents })
+        // Ось энергии: станция отбирает по звуку, а не по названию жанра.
+        // Причина — замер по этой библиотеке: спокойных жанров 47 треков из
+        // 4731, поэтому «Для сна» физически не могла набрать спокойного и
+        // уходила в общий профиль — в хип-хоп и глитч. По оси спокойного
+        // около 150 треков, и это лоу-фай с эмбиентом.
+        //
+        // Ось только у спокойных станций. Проверено живьём: для громких она
+        // не годится — «Тяжёлое» с осью выдавало Gorillaz и Jona Lewie
+        // «Stop the Cavalry»: громко по темпу, но не тяжело.
+        const energyDir = (meta && meta.energy) || null
+        let axisVec = null
+        if (energyDir) {
+          try {
+            const axis = calmAxis(matrixFor(getCatalog()))
+            if (axis) {
+              // Ось смотрит в сторону спокойного; для энергичного берём наоборот.
+              const sign = energyDir === 'loud' ? -1 : 1
+              axisVec = new Float32Array(axis.length)
+              for (let k = 0; k < axis.length; k += 1) axisVec[k] = axis[k] * sign
+            }
+          } catch { axisVec = null }
+        }
+        // Жанр фильтрует, ось задаёт порядок. Узкий жанровый пул снимаем:
+        // «Для сна» — 39 треков на весь каталог, с фильтром выдача пустая.
+        const genreFilter = axisVec && catalogGenrePool(getCatalog(), genres) < 200 ? null : genres
+        // skip: станция берёт не самый край оси, а следующий пояс. Без этого
+        // «Для сна» и «Спокойное» отдавали один и тот же список.
+        let skipIds = null
+        const skipN = Number(meta && meta.skip) || 0
+        if (axisVec && skipN > 0) {
+          try {
+            const mx = matrixFor(getCatalog())
+            const edge = rankedByEnergy(mx, calmAxis(mx), {
+              direction: energyDir === 'loud' ? 'loud' : 'calm',
+              limit: skipN,
+            })
+            skipIds = new Set(edge.map((x) => mx.ids[x.i]))
+          } catch { skipIds = null }
+        }
+        const cat = axisVec
+          ? catalogWave(events, want, null, { seedVec: axisVec, genres: genreFilter, extraExclude: skipIds })
+          : catalogWave(events, want, null, { genres, tasteEvents })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         // own — сколько станция помнит своих прослушиваний. Без этого числа
         // не видно, работает память или станция живёт на общем вкусе.
         return json(res, 200, {
           results: items.slice(0, limit),
           station: { ...(meta || { id, genres }), own: stationEvents.length,
-            taste: stationEvents.length ? 'station' : (genreEvents.length ? 'genre' : 'global') },
+            taste: stationEvents.length ? 'station' : (axisVec ? 'energy' : (genreEvents.length ? 'genre' : 'global')),
+            energy: axisVec ? energyDir : null },
         })
       }
       const m = /^local:(\d+)$/.exec(id)
