@@ -583,8 +583,13 @@ export function hubListen(e: ListenEvent): void {
     const t = (window as any).__TAURI__
     const p = t?.core?.invoke
       ? t.core.invoke('hub_post', { url: HUB_BASE + '/listen', body })
-      : fetch(HUB_BASE + '/listen', { method: 'POST', body })
-    Promise.resolve(p).catch(() => {})
+      : fetch(HUB_BASE + '/listen', { method: 'POST', body }).then((r) => {
+        // 200 — записали. 500 — хаб не смог записать историю: событие потеряно,
+        // и профиль о нём не узнает. Раньше это выглядело как успешный лайк.
+        if (!r.ok) throw new Error('хаб не записал событие (' + r.status + ')')
+        return r.text()
+      })
+    Promise.resolve(p).catch((e) => console.warn('listen:', String((e && e.message) || e)))
   } catch {
     /* хаб старее контракта — молчим */
   }

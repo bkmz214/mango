@@ -23,6 +23,7 @@ import { eventsForGenres, catalogGenrePool } from './station-taste.mjs'
 import { calmAxis, heavyAxis, negateAxis, orthogonalAxis, rankedByAxis, rankedByEnergy, blendAxis } from './energy-axis.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE, sessionRows } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
+import { createListenStore } from './listen-store.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf } from './wave-exclude.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto } from './wave-local.mjs'
@@ -2028,7 +2029,6 @@ if (url.pathname === '/taste') {
 
 // --- вкус: события прослушивания, профиль и микс (алгоритм в tools/rank.mjs) ---
 const LISTEN_FILE = path.join(path.dirname(FEATURES), 'listen.json')
-const LISTEN_MAX = 5000
 /**
  * Идентификатор станции из события: kind:payload, как в /stations.
  * Ограничение длины — не косметика: журнал пишется на диск и уходит в
@@ -2038,22 +2038,9 @@ function stationIdOf(v) {
   const s = String(v == null ? '' : v).trim().slice(0, 120)
   return /^[a-z]{3,12}:.+$/i.test(s) ? s : ''
 }
-function readListen() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(LISTEN_FILE, 'utf8'))
-    return raw && Array.isArray(raw.events) ? { v: 2, events: raw.events } : { v: 2, events: [] }
-  } catch { return { v: 2, events: [] } }
-}
-// кольцевой буфер: старые события выкидываем, пишем через tmp+rename
-function writeListen(state) {
-  const events = (state.events || []).slice(-LISTEN_MAX)
-  try {
-    const tmp = LISTEN_FILE + '.tmp'
-    fs.writeFileSync(tmp, JSON.stringify({ v: 2, events }))
-    fs.renameSync(tmp, LISTEN_FILE)
-  } catch { /* не роняем запрос из-за диска */ }
-  return events.length
-}
+const listenStore = createListenStore(LISTEN_FILE)
+const readListen = () => listenStore.read()
+const writeListen = (state) => listenStore.write(state)
 
 if (url.pathname === '/listen' && req.method === 'POST') {
   let raw = ''
@@ -2090,6 +2077,7 @@ if (url.pathname === '/listen' && req.method === 'POST') {
         station: stationIdOf(b.station),
       })
       const n = writeListen(state)
+      if (n == null) return json(res, 500, { error: 'не удалось записать историю прослушиваний' })
       // Локальный трек без вектора — досчитываем в фоне, ответ не ждём.
       if (b.songId) warmLibraryVector(b.songId, b.artist, b.title).catch(() => {})
       // Трек не из библиотеки (волна/каталог/YouTube): songId нет, а сигнал нужен.
