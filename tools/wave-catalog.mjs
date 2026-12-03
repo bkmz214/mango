@@ -86,9 +86,28 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
     // 2 артиста при 72 в истории — отсюда ложный диагноз «профиль тонкий»
     // в docs/DESIGN-NEXT-CHAT-8.md.
     if (weight > 0) artists.set(ev.artist, (artists.get(ev.artist) || 0) + weight * decay);
-    rows.push({ vec, weight, decay, artist: ev.artist });
+    rows.push({
+      vec, weight, decay, artist: ev.artist,
+      // Сессионному слою нужны время, тип и метка быстрого скипа. aggregateRows
+      // читает только vec/weight/decay, поэтому лишние поля ничего не ломают.
+      ts: Number(ev.ts) || now,
+      type: String(ev.type || ''),
+      quickSkip: Boolean(ev.quickSkip),
+    });
   }
   return { rows, artists };
+}
+
+/**
+ * Строки событий с векторами — вход для tools/session-context.mjs.
+ *
+ * Отдельная обёртка, а не экспорт collectEvents: снаружи нужен именно список
+ * строк, а artists и агрегаты — внутренняя кухня профиля. Сессия считается по
+ * СВОИМ событиям (окно последней сессии), поэтому вызывающий сначала сужает
+ * журнал через sessionEvents(), а потом просит здесь векторы.
+ */
+export function sessionRows(db, events, opts = {}) {
+  return collectEvents(db, events, opts).rows;
 }
 
 function aggregateRows(rows, dim) {
@@ -363,7 +382,7 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, affinity = null, affinityBoost = AFFINITY_BOOST }) {
+export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -400,7 +419,7 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
       // влиял ни на что. Примешиваем его к каждому направлению, а не к общему
       // центроиду: так направления остаются раздельными и не сходятся в «среднее».
       const pv = prior && prior.vec ? blendProfiles(prior, p) : p;
-      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, affinity, affinityBoost });
+      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, affinity, affinityBoost, banArtists });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -462,7 +481,13 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
         return true
       }
     : null
-  const ok = (row) => (!genreOk || genreOk(row)) && (!langOk || langOk(row)) && (!eraOk || eraOk(row))
+  // Бан артиста на время сессии: два быстрых скипа его треков подряд — это
+  // «не сейчас», а не «навсегда». Живёт только в этой сессии и в профиль не
+  // попадает, поэтому в долгосрочном вкусе артист остаётся.
+  const banOk = banArtists && banArtists.size
+    ? (row) => !banArtists.has(artistKeyOf(row && row.artist))
+    : null
+  const ok = (row) => (!genreOk || genreOk(row)) && (!langOk || langOk(row)) && (!eraOk || eraOk(row)) && (!banOk || banOk(row))
 
   if (!profile) {
     // Без профиля порядка нет: отдаём детерминированную выборку, а не «популярность»,

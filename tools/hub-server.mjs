@@ -15,7 +15,8 @@ import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru.mjs'
 import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
-import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE } from './wave-catalog.mjs'
+import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE, sessionRows } from './wave-catalog.mjs'
+import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf } from './wave-exclude.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto } from './wave-local.mjs'
@@ -3348,6 +3349,39 @@ function catalogWave(events, limit, seedParam, opts = {}) {
       if (g) affinity = affinityMap(g, profile.topArtists)
     } catch { affinity = null }
   }
+  // --- Что человеку нужно ПРЯМО СЕЙЧАС ---
+  // Долгосрочный профиль усредняет вечер хардстайла и утро эмбиента в одну
+  // точку, и эта точка не значит ничего. Сессия отвечает на другой вопрос:
+  // куда человек идёт в последних двадцати треках. Вес сессии ограничен
+  // SESSION_MAX_WEIGHT, поэтому «сейчас» уточняет вкус, а не переписывает его.
+  let session = null
+  if (!noProfile && !seedId && !opts.seedVec && !opts.noSession) {
+    try {
+      const sesNow = Date.now()
+      const sesEvents = sessionEvents(events, sesNow)
+      if (sesEvents.length) {
+        const sesRows = sessionRows(db, sesEvents, { libVectors: loadLibVectors(), seedVectors: seedVecs, now: sesNow })
+        session = sessionState(sesRows, sesNow)
+        if (session && session.vec && session.weight > 0) {
+          profile = blendSession(profile, session)
+          // Многопрофильная ветка rankCatalog идёт мимо profile, поэтому сессию
+          // примешиваем к каждому направлению отдельно. share и topArtists при
+          // этом сохраняем: по share считаются квоты выдачи, и потерять его
+          // значило бы раздать всем направлениям поровну.
+          if (multi && multi.length) {
+            multi = multi.map((p) => {
+              const blendedOne = blendSession(p, session)
+              return blendedOne && blendedOne.vec ? { ...p, vec: blendedOne.vec } : p
+            })
+          }
+        }
+      }
+    } catch (e) {
+      // Сессия — уточнение, а не необходимость: без неё волна работает как раньше.
+      console.error('session:', String((e && e.message) || e))
+      session = null
+    }
+  }
   // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
   const rows = rankCatalog(db, {
     profile, profiles: multi, prior, limit,
@@ -3366,10 +3400,17 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     // иначе «90-е» незаметно выкосили бы весь каталог.
     yearFrom: opts.yearFrom || null,
     yearTo: opts.yearTo || null,
-    novelty: opts.novelty || 0,
+    // Если сессия промахнулась (почти всё пролистано), расширяем поиск:
+    // повторять ту же выдачу бессмысленно. Доля отказов даёт добавку к новизне,
+    // но не больше половины шкалы — вкус остаётся главным голосом.
+    novelty: Math.min(1, Math.max(0, (Number(opts.novelty) || 0)
+      + (session && session.explore > 0 ? session.explore * 0.5 : 0))),
     // Соль: при новизне 0% выдача была детерминированной и «Обновить» возвращало
     // ровно те же треки. Разные соли — разные наборы, та же соль — воспроизводимо.
     salt: Number(opts.salt) || 0,
+    // Артиста, которого дважды быстро пролистали за сессию, не предлагаем до её
+    // конца. Это «не сейчас», а не «навсегда»: в долгосрочный вкус бан не идёт.
+    banArtists: session && session.bannedArtists && session.bannedArtists.size ? session.bannedArtists : null,
   })
   if (!rows.length) return null
   const evidence = profile ? profile.evidence : 0
@@ -3383,6 +3424,18 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     seed: seedId || null,
     // Главные языки профиля: [{lang, label, share}]. Пусто — сигнала ещё нет.
     langs,
+    // Сводка сессии: что система думает о «прямо сейчас». null — сессии нет.
+    session: session && session.vec
+      ? {
+        active: session.active,
+        weight: session.weight,
+        coherence: session.coherence,
+        accepted: session.accepted,
+        quickSkips: session.quickSkips,
+        steered: session.steered,
+        banned: [...session.bannedArtists],
+      }
+      : null,
   }
 }
 
@@ -3766,6 +3819,9 @@ if (url.pathname === '/wave') {
       source: (ladder.meta && ladder.meta.source) || 'local',
       // На каких языках слушает человек: [{lang, label, share}]. Пусто — сигнала нет.
       langs: (ladder.meta && ladder.meta.langs) || [],
+      // Что система думает о «прямо сейчас»: вес сессии, её цельность, сколько
+      // быстрых скипов и кого забанили до конца сессии. null — сессии нет.
+      session: (ladder.meta && ladder.meta.session) || null,
       // Сколько треков в выдаче пришло из библиотеки, а не из каталога.
       localCount: localAdded,
     })
