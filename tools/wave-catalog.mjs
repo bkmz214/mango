@@ -556,6 +556,10 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
   // Окно и джиттер берут разные последовательности: иначе выбор окна зависел бы
   // от того, сколько треков попало в фильтр, и «та же соль» перестала бы совпадать.
   const saltRand = Number(salt) ? seededRnd(Number(salt) * 7919 + 13) : null
+  // Выборка softmax — своя последовательность. На Math.random() обещание
+  // «та же соль — тот же список» ломалось ровно на дефолтной новизне 0.3:
+  // замер давал overlap 18 из 20 между двумя запросами с одной солью.
+  const softRand = Number(salt) ? seededRnd(Number(salt) * 104729 + 7) : Math.random
   for (let i = 0; i < n; i += 1) {
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
     if ((genreOk || langOk || eraOk) && !ok(m.meta[i])) { base[i] = Infinity; continue }
@@ -719,7 +723,7 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
       for (const c of cands) if (c.score > maxScore) maxScore = c.score
       let sum = 0
       for (const c of cands) { c.w = Math.exp((c.score - maxScore) / T); sum += c.w }
-      let rnd = Math.random() * sum
+      let rnd = softRand() * sum
       for (const c of cands) { rnd -= c.w; if (rnd <= 0) { pick = c; break } }
     } else {
       for (const c of cands) if (c.score > pick.score) pick = c

@@ -142,3 +142,28 @@ test('новизна: значения вне 0..1 не ломают выдач�
     }
   } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+/**
+ * Воспроизводимость на дефолтной новизне. Замер до правки: два запроса с
+ * одной солью при novelty=0.3 совпадали на 18 из 20 — выборка шла через
+ * Math.random(), хотя вся остальная соль была детерминированной.
+ * Это не косметика: без неё «обновилось» и «сломалось» не различить, а
+ * wave-eval нельзя сравнивать между прогонами.
+ */
+test('новизна 0.3: одна соль — один и тот же список', () => {
+  const { db, dir } = makeCatalog();
+  try {
+    const a = rankCatalog(db, { profile: PROFILE, limit: 20, novelty: 0.3, salt: 7 });
+    const b = rankCatalog(db, { profile: PROFILE, limit: 20, novelty: 0.3, salt: 7 });
+    assert.deepEqual(a.map((r) => r.title), b.map((r) => r.title));
+  } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('новизна 0.3: разные соли дают разные списки', () => {
+  const { db, dir } = makeCatalog();
+  try {
+    const a = rankCatalog(db, { profile: PROFILE, limit: 20, novelty: 0.3, salt: 1 });
+    const b = rankCatalog(db, { profile: PROFILE, limit: 20, novelty: 0.3, salt: 2 });
+    assert.notDeepEqual(a.map((r) => r.title), b.map((r) => r.title));
+  } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }); }
+});
