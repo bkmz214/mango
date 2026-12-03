@@ -21,7 +21,7 @@ import { eventsForGenres, catalogGenrePool } from './station-taste.mjs'
 // Ось «спокойное ↔ энергичное» из эмбеддингов: станции занятий отбирают по
 // звуку, а не по названию жанра — жанры в каталоге отражают источник, не звук.
 import { calmAxis, heavyAxis, negateAxis, orthogonalAxis, rankedByAxis, rankedByEnergy, blendAxis } from './energy-axis.mjs'
-import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, exclusionSet, blendProfiles, cosine, READY_EVIDENCE, sessionRows } from './wave-catalog.mjs'
+import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, blendProfiles, cosine, READY_EVIDENCE, sessionRows } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { createListenStore } from './listen-store.mjs'
 import { createDebouncedSave } from './debounced-save.mjs'

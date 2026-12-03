@@ -1,12 +1,19 @@
 import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog.mjs';
 import { matrixFor, cosineAt, cosinePair, centerVector } from './vector-cache.mjs'
 // Вес события — общий с rank.mjs: иначе played_ratio считается по-разному в двух местах.
-import { eventWeight, cancelSkips, annotateSkips, READY_EVIDENCE, buildWhy } from './rank.mjs'
+import { eventWeight, cancelSkips, annotateSkips, READY_EVIDENCE, buildWhy, MAX_PER_ARTIST } from './rank.mjs'
 import { decadeOfYear, yearBonus } from './year-signal.mjs'
 import { trackLang, langBonus, langLabel, langPenalty, LANG_BONUS_MAX } from './lang.mjs'
 import { artistKeyOf, affinityMap, AFFINITY_BOOST } from './artist-affinity.mjs'
 
 const DAY = 86400000;
+
+/**
+ * Показатель сжатия доли направления вкуса (см. compress() в rankCatalog).
+ * 0.7 — замер: при 1.0 редкие направления не получают шанса, при 0.5
+ * доминирующее направление перестаёт быть доминирующим.
+ */
+export const SHARE_POW = 0.7
 
 /**
  * Какая доля фактического разброса оценок уходит в температуру softmax при
@@ -415,7 +422,7 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = 2, excludeIds = new Set(), listenWindowDays = 14, reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false }) {
+export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -425,7 +432,6 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
     // Но чистую пропорцию нельзя: у меломана с шестью направлениями главное забирает
     // 80% выдачи, а остальные получают по крохе, и волна звучит как один жанр.
     // Степень 0.7 сохраняет перевес главного, но не даёт ему съесть всё.
-    const SHARE_POW = 0.7;
     const compress = (x) => Math.pow(Math.max(0, Number(x) || 0), SHARE_POW);
     const shareSum = sorted.reduce((a, p) => a + compress(p.share), 0) || 1;
     const quotas = sorted.map((p) => Math.max(2, Math.floor((limit * compress(p.share)) / shareSum)));
@@ -774,14 +780,3 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
   })
 }
 
-/** Слушанное за последние N дней и дизлайкнутое — не повторять. */
-export function exclusionSet(events, { days = 14, now = Date.now() } = {}) {
-  const set = new Set();
-  for (const ev of events || []) {
-    const isRecent = now - (ev.ts || 0) < days * DAY;
-    const disliked = ev.type === 'dislike' || ev.kind === 'dislike';
-    if (!isRecent && !disliked) continue;
-    if (ev.catalogId) set.add(ev.catalogId);
-  }
-  return set;
-}
