@@ -76,6 +76,38 @@ export const LEGACY_DATA_FILES = [
  *
  * @returns {number} сколько файлов скопировано
  */
+/**
+ * Файл, вложенный в установщик, — в профиль при первом запуске.
+ *
+ * Зачем. Кэш темпа (data/tempo.json, 365 КБ) считается проходом на 8 минут и
+ * лежит в data/, а data/ в .gitignore. Без этого шага фича «темп в станциях»
+ * есть в коде и отсутствует у пользователя: на чистой установке кэш пуст.
+ *
+ * Источник нарочно НЕ в <установка>/data/: resolveDataDir() считает ROOT/data
+ * папкой данных, если она существует, и профиль уехал бы в Program Files.
+ * Поэтому установщик кладёт файл в корень как tempo-seed.json.
+ *
+ * @param {string} name     имя файла в профиле (tempo.json)
+ * @param {string} seedName имя вложенного файла (tempo-seed.json)
+ * @returns {boolean} скопировали ли
+ */
+export function ensureSeedFile(name, seedName) {
+  try {
+    const to = path.join(DATA_DIR, name)
+    if (fs.existsSync(to)) return false
+    const from = path.join(ROOT, seedName)
+    if (!fs.existsSync(from)) return false
+    fs.mkdirSync(DATA_DIR, { recursive: true })
+    const tmp = to + '.tmp'
+    fs.copyFileSync(from, tmp)
+    fs.renameSync(tmp, to)
+    return true
+  } catch (e) {
+    console.error('seed file ' + name + ':', String((e && e.message) || e))
+    return false
+  }
+}
+
 export function migrateLegacyDataDir(legacyDir, targetDir) {
   try {
     if (!legacyDir || !targetDir) return 0

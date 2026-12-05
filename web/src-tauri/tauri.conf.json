@@ -33,7 +33,8 @@
       "../../navidrome.exe": "navidrome.exe",
       "../../navidrome-seed.db": "navidrome-seed.db",
       "../../seeds.txt": "seeds.txt",
-      "../../embedder/requirements-torch.txt": "embedder/requirements-torch.txt"
+      "../../embedder/requirements-torch.txt": "embedder/requirements-torch.txt",
+      "../../data/tempo.json": "tempo-seed.json"
     },
     "windows": {
       "nsis": {

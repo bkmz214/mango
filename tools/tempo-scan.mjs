@@ -7,7 +7,8 @@
  * час, и делать это внутри запроса нельзя.
  *
  * Кэш инкрементальный и переживает перезапуск: считаем только то, чего в нём
- * нет. Ключ — `cat:<id>`, значение — `{bpm, confidence, at}`. Ошибки тоже
+ * нет. Ключ — `trackKey(artist, title)`, значение — `{bpm, confidence, at}`.
+ * Ошибки тоже
  * кэшируются (`bpm: 0`), иначе битое превью будет пробоваться заново вечно.
  *
  *   node tools/tempo-scan.mjs [--limit 200] [--concurrency 4] [--force]
@@ -19,6 +20,7 @@ import path from 'node:path'
 import { cfg, DATA_DIR } from './config.mjs'
 import { estimateBpm, foldTempo } from './tempo.mjs'
 import { openCatalog } from './catalog.mjs'
+import { trackKey } from './rank.mjs'
 
 const run = promisify(execFile)
 const SR = 22050
@@ -81,7 +83,8 @@ async function main() {
   const db = openCatalog(path.join(root, 'data', 'catalog.db'))
   const cache = readTempoCache()
   const rows = db.prepare("SELECT id, artist, title, preview_url FROM tracks WHERE preview_url <> '' ORDER BY id").all()
-  const todo = FORCE ? rows : rows.filter((r) => !cache.tracks['cat:' + r.id])
+  // Ключ — trackKey(artist, title): он стабилен между установками, а tracks.id нет.
+  const todo = FORCE ? rows : rows.filter((r) => !cache.tracks[trackKey(r.artist, r.title)])
   const batch = todo.slice(0, LIMIT)
   console.log(`в каталоге ${rows.length}, в кэше ${Object.keys(cache.tracks).length}, считать ${batch.length}`)
 
@@ -98,7 +101,7 @@ async function main() {
       try { res = await bpmOfUrl(r.preview_url) } catch (e) { res.error = String((e && e.message) || e).slice(0, 80) }
       // ambiguity хранится вместе с темпом: по ней видно, стоит ли верить
       // октаве конкретного трека (см. tools/tempo.mjs).
-      cache.tracks['cat:' + r.id] = { bpm: res.bpm, confidence: res.confidence, ambiguity: res.ambiguity, at: Date.now() }
+      cache.tracks[trackKey(r.artist, r.title)] = { bpm: res.bpm, confidence: res.confidence, ambiguity: res.ambiguity, at: Date.now() }
       done += 1
       if (res.bpm > 0) ok += 1
       if (done % 25 === 0) {

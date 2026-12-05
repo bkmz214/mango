@@ -34,7 +34,9 @@ import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory
 import { buildWaveLadder } from './wave-ladder.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
-import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT, migrateLegacyDataDir } from './config.mjs'
+import { coldStartPrior, libraryProfile } from './library-seed.mjs'
+import { matchLibraryFiles } from './library-seed.mjs'
+import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT, migrateLegacyDataDir, ensureSeedFile } from './config.mjs'
 import { hardwareReport, optionsFor, detectHardware, gpuDir, OPTIONS } from './hardware.mjs'
 import { pipHost, ensurePip, ensureWeights, hasWeights } from './py-bootstrap.mjs'
 import { migrate, readSchemaVersion, SchemaTooNewError, SCHEMA_VERSION } from './schema.mjs'
@@ -78,6 +80,9 @@ const FEATURES = path.join(DATA_DIR, 'features.json')
 // оставляем на месте — удалять чужие данные молча нельзя.
 const legacyMoved = migrateLegacyDataDir(path.join(C.root, 'data'), DATA_DIR)
 if (legacyMoved) console.log(`[data] перенёс ${legacyMoved} файл(ов) из ${path.join(C.root, 'data')} в профиль`)
+// Кэш темпа вложен в установщик: без него станции с целью по темпу
+// на чистой установке ведут себя как раньше (фича есть, эффекта нет).
+if (ensureSeedFile('tempo.json', 'tempo-seed.json')) console.log('[data] разложил вложенный кэш темпа')
 // Пометки «сгенерировано ИИ» объявлены здесь, а не рядом с /dislikes: обработчики
 // вида /search стоят в этом же теле выше по файлу, и объявленный ниже const был для
 // них в TDZ — readAiMarks() молча возвращал пустой список, фильтр не работал.
@@ -525,6 +530,35 @@ async function handle(req, res) {
     }
     return libVectorsBox.data
   }
+  /**
+   * Имена файлов библиотеки на диске — то, что реально есть у человека сейчас.
+   *
+   * Нужно, чтобы отсеять векторы удалённых треков: library-vectors.json —
+   * накопительный кэш, и 47 из 149 записей указывают в пустоту. Без этого
+   * профиль холодного старта смешивает хардтекк с русским роком, которого на
+   * диске уже нет (замер: топ выдачи уезжал в Lil Peep и BRANYA).
+   *
+   * Кэш на 30 с: обход 50 файлов дешёвый, но зовётся он на каждую волну.
+   */
+  const libFilesBox = (globalThis.__libFiles ||= { at: 0, list: [] })
+  function libraryFileNames() {
+    if (libFilesBox.at && Date.now() - libFilesBox.at < 30 * 1000) return libFilesBox.list
+    const out = []
+    const walk = (dir) => {
+      let entries = []
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+      for (const e of entries) {
+        const full = path.join(dir, e.name)
+        if (e.isDirectory()) walk(full)
+        else if (/\.(mp3|flac|m4a|ogg|opus|wav)$/i.test(e.name)) out.push(e.name)
+      }
+    }
+    try { walk(cfg().paths.library) } catch { /* библиотеки нет — пустой список */ }
+    libFilesBox.at = Date.now()
+    libFilesBox.list = out
+    return out
+  }
+
   /**
    * Кэш векторов библиотеки: 1.6 МБ JSON, атомарно через tmp+rename.
    *
@@ -2074,10 +2108,16 @@ function tempoMap() {
   const map = new Map()
   for (const [key, t] of Object.entries(cache.tracks || {})) {
     if (!t || !(t.bpm > 0)) continue
-    // В кэше ключ строковый ('cat:123'), а матрица векторов отдаёт числовой id.
-    // Без этого приведения поиск всегда промахивался и темп молча не работал.
-    const num = Number(String(key).replace(/^cat:/, ''))
-    if (Number.isFinite(num)) map.set(num, t.bpm)
+    const k = String(key)
+    // Новый ключ — trackKey(artist, title): он переносим между установками,
+    // и именно по нему теперь ищет rankCatalog. Старый `cat:<id>` читаем
+    // тоже: он ещё лежит у тех, кто обновляется, а пересчёт — 8 минут.
+    if (k.startsWith('cat:')) {
+      const num = Number(k.slice(4))
+      if (Number.isFinite(num)) map.set(num, t.bpm)
+    } else if (k.includes('|')) {
+      map.set(k, t.bpm)
+    }
   }
   TEMPO_BOX.map = map
   TEMPO_BOX.at = now
@@ -3063,6 +3103,13 @@ async function localStations() {
 // иначе падает на локальный rankMix (49 треков) — см. WAVE_CATALOG_MIN.
 
 // Онбординг: кластеры каталога и выбор пользователя (холодный старт).
+if (url.pathname === '/onboarding/library') {
+  // Сколько музыки на диске уже стало векторами: холодный старт строит приор по ней.
+  const onDisk = matchLibraryFiles(loadLibVectors(), libraryFileNames())
+  const lib = libraryProfile(onDisk)
+  return json(res, 200, { count: lib.count, ready: Boolean(lib.vec), artists: lib.artists })
+}
+
 if (url.pathname === '/onboarding/status') {
   const prof = readProfile(path.join(DATA_DIR, 'taste-onboarding.json'))
   return json(res, 200, { done: Boolean(prof), evidence: prof ? prof.evidence : 0, ts: prof ? prof.ts : 0 })
@@ -3348,6 +3395,17 @@ function catalogWave(events, limit, seedParam, opts = {}) {
           if (onb && onb.vec) prior = onb
         }
       } catch { /* нет онбординга — обычный путь */ }
+    }
+    // Холодный старт: у человека уже лежит музыка на диске, и её векторы посчитаны
+    // по полному звуку, а не по 30-секундному превью. Это честнее плитки жанра —
+    // замер: выбор «Кино» вёл к Тиму Белорусских и Gucci Mane при хардтекке на диске.
+    // Работает и без выбора в онбординге: сама библиотека — уже сигнал вкуса.
+    {
+      // Только векторы треков, которые сейчас лежат на диске: кэш векторов
+      // накопительный и хранит давно удалённое.
+      const onDisk = matchLibraryFiles(loadLibVectors(), libraryFileNames())
+      const seeded = coldStartPrior(onDisk, { choiceProfile: prior && prior.vec ? prior : null })
+      if (seeded && seeded.vec) prior = seeded
     }
     if (prior && prior.vec) profile = blendProfiles(prior, profile)
   }

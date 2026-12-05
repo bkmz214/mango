@@ -1,7 +1,7 @@
 import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog.mjs';
 import { matrixFor, cosineAt, cosinePair, centerVector } from './vector-cache.mjs'
 // Вес события — общий с rank.mjs: иначе played_ratio считается по-разному в двух местах.
-import { eventWeight, cancelSkips, annotateSkips, READY_EVIDENCE, buildWhy, MAX_PER_ARTIST } from './rank.mjs'
+import { eventWeight, cancelSkips, annotateSkips, READY_EVIDENCE, buildWhy, MAX_PER_ARTIST, trackKey } from './rank.mjs'
 import { decadeOfYear, yearBonus } from './year-signal.mjs'
 import { trackLang, langBonus, langLabel, langPenalty, LANG_BONUS_MAX } from './lang.mjs'
 import { artistKeyOf, affinityMap, AFFINITY_BOOST } from './artist-affinity.mjs'
@@ -605,7 +605,11 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
     // здесь только отнял бы у станции хорошие треки.
     if (tempoMults && tempoMults.size) {
       const meta = m.meta[i]
-      const bpm = tempoMults.get(meta.id)
+      // Ключ карты — trackKey(artist, title), а не числовой id каталога:
+      // id на чистой установке другие, и кэш темпа, вложенный в установщик,
+      // не совпал бы ни с одним треком. Числовой id оставлен вторым — старый
+      // кэш `cat:<id>` ещё лежит у тех, кто обновляется.
+      const bpm = tempoMults.get(trackKey(meta.artist, meta.title)) ?? tempoMults.get(meta.id)
       if (bpm > 0) {
         // Сравнение с допуском по октаве, БЕЗ свёртки в один диапазон.
         // Свёртка здесь была бы ошибкой: быстрый хардкор 161 BPM после неё
