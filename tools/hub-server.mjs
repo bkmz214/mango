@@ -8,6 +8,10 @@ import fs from 'node:fs'
 import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
+import { parallelFetch } from './yt-fetch.mjs'
+import { createLimiter } from './yt-limiter.mjs'
+import { createExtractor } from './yt-daemon.mjs'
+import { streamToResponse } from './yt-stream.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, buildWhy, RECENT_DAYS } from './rank.mjs'
 import { openCatalog, countTracks, countWithVectors, findByKey, findByDeezerId, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
@@ -404,6 +408,14 @@ function getCatalog() {
     return null
   }
 }
+
+// Фоновые операции (прогрев, докачка) живут дольше своего запроса: если такая
+// цепочка упадёт без обработчика, Node 15+ по умолчанию валит процесс целиком.
+// Именно так хаб умирал на треке, для которого не нашлось ни одного ролика.
+// Теперь это след в логе, а не тишина вместо музыки.
+process.on('unhandledRejection', (e) => {
+  console.error('hub unhandled:', String((e && e.stack) || e).slice(0, 400))
+})
 
 const server = http.createServer((req, res) => {
   // Обработчик async, и любая ошибка внутри убивала процесс целиком:
@@ -1771,6 +1783,52 @@ if (!sslCertFile) {
   } catch { sslCertFile = '' }
 }
 
+// Все вызовы yt-dlp идут через одну очередь: два процесса одновременно, и
+// воспроизведение обгоняет прогрев. Замер: без очереди пять параллельных yt-dlp
+// растягивали извлечение ссылки с 4 до 83 секунд.
+const YT_PY_PARALLEL = Number(process.env.YT_PY_PARALLEL || 2)
+const YT_PRIO_PLAY = 1
+const YT_PRIO_WARM = 5
+const ytLimiter = createLimiter({ parallel: YT_PY_PARALLEL })
+
+// Сколько первых треков волны греть сразу и сколько прогревов одновременно.
+// 2 и 1: играет один трек, следующий нужен через минуты, а воспроизведение
+// важнее прогрева — оно и так обгоняет его в очереди по приоритету.
+// Сколько первых треков волны резолвить заранее. 8 — вся видимая первая
+// страница: ссылка стоит ~1.4 с и ноль трафика, а первый клик после этого
+// упирается только в рукопожатие с CDN.
+const YT_WARM_MAX = Number(process.env.YT_WARM_MAX ?? 8)
+const YT_WARM_PARALLEL = Number(process.env.YT_WARM_PARALLEL ?? 4)
+// Состояние прогрева объявляем ЗДЕСЬ: const не поднимается, и обращение из
+// warmYtFiles падало с «Cannot access before initialization». Из-за этого
+// прогрев не работал вообще, а выглядело как «прогрев не помогает».
+const ytWarmPending = (globalThis.__ytWarm ||= new Set())
+
+// Живой python-процесс с yt_dlp. CLI стоит ~0.9 с на старт интерпретатора и
+// заново тянет player JS; один процесс отвечает за 1.3-1.6 с (замер 2026-12-05).
+const ytExtractors = new Map()
+/**
+ * Экстрактор по приоритету: свой процесс на воспроизведение и свой на прогрев.
+ *
+ * Почему не один. yt_dlp не потокобезопасен, поэтому внутри процесса запросы
+ * идут строго по очереди. С одним процессом прогрев стоял перед воспроизведением:
+ * в логе extract доходил до 5 с вместо 1.4 с. Два процесса — и очередь общая
+ * только внутри своего класса задач.
+ */
+function extractor(prio = YT_PRIO_PLAY) {
+  const lane = prio >= YT_PRIO_WARM ? 'warm' : 'play'
+  const hit = ytExtractors.get(lane)
+  if (hit) return hit
+  const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([a-z]:)/i, '$1'))
+  const ex = createExtractor({
+    python: pyBin(),
+    script: path.join(here, 'yt-extract.py'),
+    env: { SSL_CERT_FILE: sslCertFile || process.env.SSL_CERT_FILE || '' },
+  })
+  ytExtractors.set(lane, ex)
+  return ex
+}
+
 // --- Резолв трека в конкретный ролик (кэш + выбор, без «первого попавшегося») ---
 const RESOLVE_FILE = path.join(path.dirname(FEATURES), 'yt-resolve.json')
 const resolveCache = loadResolveCache(RESOLVE_FILE)
@@ -1785,10 +1843,30 @@ function rememberResolve(artist, title, hit) {
 // Мёртвые и геоблокированные ролики: запоминаем, чтобы не пробовать их снова.
 const deadVideos = (globalThis.__deadVideos ||= new Set())
 
-function ytPick(artist, title) {
+function ytPick(artist, title, prio = YT_PRIO_PLAY) {
   const cached = resolveCache[(artist + '|' + title).toLowerCase()]
   if (cached && cached.id) return Promise.resolve(cached)
-  return new Promise((resolve, reject) => {
+  // Сначала живой процесс: он отдаёт весь список кандидатов за ~1.3 с, тогда как
+  // CLI-поиск стоит 2.9 с и запускается на каждый трек заново.
+  const viaDaemon = () => ytLimiter.run(async () => {
+    const r = await extractor(prio).extract({ mode: 'search', artist, title, n: 8 })
+    if (!r.ok) throw new Error(String(r.error || 'экстрактор: поиск не удался'))
+    const rows = (r.candidates || []).map((c) => ({
+      id: c.id,
+      duration: c.duration || 0,
+      title: c.title || '',
+      channel: c.channel || '',
+    }))
+    const usable = rows.filter((c) => !deadVideos.has(c.id))
+    const best = pickBest(usable, artist, title) || usable[0]
+    if (!best) throw new Error('yt-dlp: не нашёл живой ролик')
+    const rest = usable.filter((c) => c.id !== best.id).map((c) => c.id)
+    rememberResolve(artist, title, best)
+    const key = (artist + '|' + title).toLowerCase()
+    if (resolveCache[key]) resolveCache[key].alt = rest
+    return { ...best, alt: rest }
+  }, prio)
+  return viaDaemon().catch(() => ytLimiter.run(() => new Promise((resolve, reject) => {
     const q = 'ytsearch8:' + ((artist + ' ' + title).trim() || title)
     execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--skip-download', '--flat-playlist',
       '--print', '%(id)s\t%(duration)s\t%(title)s\t%(channel)s', q],
@@ -1806,16 +1884,20 @@ function ytPick(artist, title) {
         if (resolveCache[key]) resolveCache[key].alt = rest
         resolve({ ...best, alt: rest })
       })
-  })
+  }), prio))
 }
 
 function ytWatch(id) {
   return 'https://www.youtube.com/watch?v=' + id
 }
 
+// Сколько роликов пробуем, прежде чем сдаться. Раньше перебирались все восемь
+// кандидатов подряд: при ~10 с на попытку это давало 48 и 112 секунд ожидания.
+const YT_TRY_MAX = Number(process.env.YT_TRY_MAX || 3)
+
 /** Пробует id по очереди: удалённый/геоблокированный ролик не должен ронять воспроизведение. */
 function tryIds(ids, run) {
-  const queue = ids.filter(Boolean)
+  const queue = ids.filter(Boolean).slice(0, YT_TRY_MAX)
   return new Promise((resolve, reject) => {
     const next = (i) => {
       if (i >= queue.length) return reject(new Error('все кандидаты недоступны'))
@@ -1832,29 +1914,66 @@ function tryIds(ids, run) {
 }
 
 /** Если кэш знал только один ролик и он умер — один раз переискиваем, уже без мёртвых. */
-async function withFallback(artist, title, run) {
-  const hit = await ytPick(artist, title)
+async function withFallback(artist, title, run, prio = YT_PRIO_PLAY) {
+  const hit = await ytPick(artist, title, prio)
   try {
     return await tryIds([hit.id, ...(hit.alt || [])], run)
   } catch (e) {
     if (hit.alt && hit.alt.length) throw e
     delete resolveCache[(artist + '|' + title).toLowerCase()]
-    const fresh = await ytPick(artist, title)
+    const fresh = await ytPick(artist, title, prio)
     return tryIds([fresh.id, ...(fresh.alt || [])], run)
   }
 }
 
-function ytDirect(artist, title) {
-  return withFallback(artist, title, (id, done) => {
-    execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-g', ytWatch(id)],
+// Клиент YouTube для извлечения ссылки. Замер 2026-12-05: android — 2.9 с,
+// клиент по умолчанию — 4.6 с на тот же ролик. Это ровно те секунды тишины,
+// которые человек слушает перед первым звуком.
+const YT_PLAYER_CLIENT = process.env.YT_PLAYER_CLIENT || ''
+
+/** Ссылка на аудио + расширение. Сначала android, при отказе — клиент по умолчанию. */
+function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY) {
+  // Формат задаёт CLI; живой процесс всегда берёт bestaudio m4a — этого достаточно
+  // для воспроизведения и для «экономного» качества тоже (это тот же поток).
+  const viaDaemon = () => ytLimiter.run(async () => {
+    const r = await extractor(prio).extract({ id })
+    if (!r.ok || !r.url) throw new Error(String(r.error || 'экстрактор: пусто'))
+    return { url: r.url, ext: r.ext || 'm4a', client: 'daemon' }
+  }, prio)
+  const run = (client) => ytLimiter.run(() => new Promise((resolve, reject) => {
+    const extra = client ? ['--extractor-args', 'youtube:player_client=' + client] : []
+    execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', fmt, ...extra,
+      '--print', '%(ext)s\t%(url)s', ytWatch(id)],
       { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err, stdout) => {
-        if (err) return done(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
-        const u = String(stdout).split('\n').map((x) => x.trim()).filter(Boolean)[0]
-        if (!u) return done(new Error('yt-dlp: пусто'))
-        done(null, u)
+        if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
+        const line = String(stdout).split('\n').map((x) => x.trim()).filter(Boolean)[0] || ''
+        const cut = line.indexOf('\t')
+        const ext = cut > 0 ? line.slice(0, cut) : ''
+        const url = cut > 0 ? line.slice(cut + 1).trim() : ''
+        if (!url) return reject(new Error('yt-dlp: пусто'))
+        resolve({ url, ext })
       })
+  }), prio)
+  return viaDaemon().catch(() => {
+    if (!YT_PLAYER_CLIENT) return run('').then((x) => ({ ...x, client: 'default' }))
+    return run(YT_PLAYER_CLIENT).then((x) => ({ ...x, client: YT_PLAYER_CLIENT })).catch(() => run('').then((x) => ({ ...x, client: 'default' })))
   })
+}
+
+/** Положить прямую ссылку в кэш: живёт 3 часа, как у /yt-url. */
+function rememberUrl(artist, title, url) {
+  if (!url) return
+  const ckey = (artist + '|' + title).toLowerCase()
+  if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
+  ytUrlCache.set(ckey, { url, at: Date.now() })
+}
+
+function ytDirect(artist, title, prio = YT_PRIO_PLAY) {
+  return withFallback(artist, title, (id, done) => {
+    ytExtractUrl(id, 'bestaudio[ext=m4a]/bestaudio', prio)
+      .then((x) => { rememberUrl(artist, title, x.url); done(null, x.url) }, (e) => done(e))
+  }, prio)
 }
 
 function ytFormat(quality) {
@@ -1868,17 +1987,87 @@ function evictYtCache(dir) {
   evictLru(dir, YT_CACHE_CAP)
 }
 
-function ytDownload(artist, title, out, quality) {
-  return withFallback(artist, title, (id, done) => {
+// Сколько потоков на один трек. Замер 2026-12-05: один коннект 2.4 МБ/с,
+// четыре параллельных Range — 5.2 МБ/с.
+const YT_FETCH_PARALLEL = Number(process.env.YT_FETCH_PARALLEL || 4)
+
+/** Старый путь: yt-dlp сам ищет ролик и качает одним потоком. Фолбэк. */
+function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY) {
+  ytLimiter.run(() => new Promise((resolve) => {
     execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', ytFormat(quality), '-o', out, ytWatch(id)],
       { timeout: 180000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err) => {
         if (err) return done(new Error(String(err.message || 'yt-dlp').slice(0, 140)))
         if (!fs.existsSync(out)) return done(new Error('yt-dlp: файл не создан'))
-        evictYtCache(path.dirname(out))
         done(null, out)
+        resolve()
       })
-  })
+  }), prio).catch(() => { /* ошибку уже отдали в done */ })
+}
+
+/**
+ * Файл трека в дисковый кэш.
+ *
+ * Почему не просто yt-dlp. Замер 2026-12-05: из 6.3 с холодного трека ~4.6 с —
+ * это извлечение ссылки и только ~1 с — сама закачка. При этом прогрев уже
+ * складывал ссылку в кэш, но /yt-audio её не читал и гонял yt-dlp заново.
+ * Теперь берём готовую ссылку и качаем её параллельными Range-запросами;
+ * yt-dlp остаётся фолбэком на случай протухшей ссылки или не-m4a формата.
+ */
+function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
+  return withFallback(artist, title, (id, done) => {
+    const ckey = (artist + '|' + title).toLowerCase()
+    const hit = ytUrlCache.get(ckey)
+    const ready = hit && Date.now() - hit.at < 3 * 3600 * 1000 ? hit.url : ''
+    // Стадии по отдельности: без них «10 секунд» не разложить на причины.
+    const t0 = Date.now()
+    const trace = { cache: 0, extract: 0, fetch: 0, ytdlp: 0, host: '', kb: 0, client: '' }
+    const finish = () => {
+      evictYtCache(path.dirname(out))
+      const total = Date.now() - t0
+      if (total > 2500) console.log('[yt] ' + artist + ' - ' + title + ': ' + total + 'ms ' + JSON.stringify(trace))
+      done(null, out)
+    }
+    const viaYtdlp = () => {
+      try { fs.rmSync(out, { force: true }) } catch { /* чистить нечего */ }
+      const t = Date.now()
+      ytDownloadViaYtdlp(id, out, quality, (err) => {
+        trace.ytdlp = Date.now() - t
+        if (err) return done(err)
+        finish()
+      }, prio)
+    }
+    const viaDirect = () => {
+      const t = Date.now()
+      return ytExtractUrl(id, ytFormat(quality), prio).then((x) => {
+        trace.extract = Date.now() - t
+        // Ссылка живёт 3 часа: повторный клик, перемотка и возврат к треку
+        // больше не платят за извлечение.
+        rememberUrl(artist, title, x.url)
+        trace.client = x.client || ''
+        trace.host = String(x.url).replace(/^https:\/\/([^/]+).*/, '$1')
+        if (x.ext && x.ext !== 'm4a') throw new Error('не m4a: ' + x.ext)
+        const t2 = Date.now()
+        return parallelFetch(x.url, out, { parallel: YT_FETCH_PARALLEL, timeout: 30000 })
+          .then((r) => {
+            trace.fetch = Date.now() - t2
+            trace.kb = Math.round(r.bytes / 1024 / (Math.max(1, trace.fetch) / 1000))
+            return r
+          })
+      })
+    }
+    const fromCache = ready
+      ? (() => { const t = Date.now(); return parallelFetch(ready, out, { parallel: YT_FETCH_PARALLEL, timeout: 30000 }).then((r) => { trace.cache = Date.now() - t; return r }) })()
+      : Promise.reject(new Error('ссылки в кэше нет'))
+    fromCache
+      .catch((e) => {
+        trace.err = String((e && e.message) || e).slice(0, 90)
+        if (ready) ytUrlCache.delete(ckey)
+        return viaDirect()
+      })
+      .then((r) => { if (!r || !r.bytes) throw new Error('пустой файл'); finish() })
+      .catch((e) => { trace.err2 = String((e && e.message) || e).slice(0, 90); viaYtdlp() })
+  }, prio)
 }
 
 const DISLIKES_FILE = path.join(path.dirname(FEATURES), 'dislikes.json')
@@ -3986,7 +4175,9 @@ if (url.pathname === '/wave') {
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
     // Ссылки на первые треки резолвим заранее: иначе каждый новый трек —
     // 7 секунд yt-dlp, и всё это время играет превью.
-    try { warmYtUrls(results.slice(0, 8)) } catch { /* прогрев — не повод падать */ }
+    if (YT_WARM_MAX > 0) {
+      try { warmYtFiles(results.slice(0, 8)) } catch { /* прогрев — не повод падать */ }
+    }
     return json(res, 200, {
       results,
       // null — обычная волна; иначе { step, label } для честной пометки в UI.
@@ -4273,31 +4464,106 @@ if (url.pathname === '/yt-audio') {
     // Ждём тот же промис — второй yt-dlp не запускаем, но и не отвечаем 503:
     // на 503 <audio> кидает MEDIA_ERR_SRC_NOT_SUPPORTED и трек молча пропускается.
     let pending = ytDownloading.get(key) || ytWarming.get(key)
+    // Быстрый путь: ссылка уже известна (прогрев или прошлое прослушивание) —
+    // отдаём байты по мере скачивания, не дожидаясь файла целиком.
+    // Прогрессивная отдача умеет только «с начала файла». Если браузер просит
+    // кусок с середины (перемотка), идём обычным путём: дождёмся файла и отдадим
+    // точный Range, иначе он получит 206 с чужим диапазоном и сломает seek.
+    const rangeAsk = req.headers.range || ""
+    const wantsFromStart = !rangeAsk || /^bytes=0-/.test(rangeAsk)
+    if (!pending && wantsFromStart && Number(process.env.YT_PROGRESSIVE ?? 1) === 1) {
+      const cached = ytUrlCache.get((artist + '|' + title).toLowerCase())
+      const fresh = cached && Date.now() - cached.at < 3 * 3600 * 1000 ? cached.url : ''
+      const resolved = fresh || await Promise.race([
+        ytDirect(artist, title, YT_PRIO_PLAY).catch(() => ''),
+        new Promise((r) => { const t = setTimeout(() => r(''), 6000); t.unref?.() }),
+      ])
+      if (resolved) {
+        const prog = (async () => {
+          let url = resolved
+          let r
+          try {
+            r = await streamToResponse(url, file, res, { timeout: 30000 })
+          } catch (e) {
+            // 503 от CDN — ссылка протухла. Одна повторная выдача дешевле
+            // полного пути yt-dlp с поиском (1.4 с против 5-6 с).
+            if (res.headersSent) throw e
+            ytUrlCache.delete((artist + '|' + title).toLowerCase())
+            url = await ytDirect(artist, title, YT_PRIO_PLAY)
+            r = await streamToResponse(url, file, res, { timeout: 30000 })
+          }
+          evictYtCache(path.dirname(file))
+          return r
+        })()
+        ytDownloading.set(key, prog)
+        prog.catch(() => {}).finally(() => ytDownloading.delete(key))
+        try {
+          await prog
+          return
+        } catch (e) {
+          // Заголовки уже ушли — браузеру помочь нельзя, пусть сам повторит.
+          if (res.headersSent) { try { res.destroy() } catch { /* уже закрыт */ } return }
+          // До заголовков: битый файл убираем и идём обычным путём.
+          try { fs.rmSync(file, { force: true }) } catch { /* нет файла */ }
+          if (fresh) ytUrlCache.delete((artist + '|' + title).toLowerCase())
+          console.log('[yt] прогрессив не вышел: ' + String((e && e.message) || e).slice(0, 80))
+        }
+      }
+    }
     if (!pending) {
       pending = ytDownload(artist, title, file, url.searchParams.get('q') || 'high')
       ytDownloading.set(key, pending)
       pending.catch(() => {}).finally(() => ytDownloading.delete(key))
     }
-    try {
-      await pending
-    } catch (e) {
-      // YouTube не отдал — пробуем SoundCloud, прежде чем сдаваться.
-      const scUrl = await scFindTrack(artist, title).catch(() => '')
-      if (!scUrl) return json(res, 502, { error: String(e.message || e).slice(0, 160) })
-      const scFile = scCacheFile(scUrl)
-      if (!fs.existsSync(scFile)) {
-        let sp = scDownloading.get(scFile)
-        if (!sp) {
-          sp = scDownload(scUrl, scFile)
-          scDownloading.set(scFile, sp)
-          sp.catch(() => {}).finally(() => scDownloading.delete(scFile))
+    // Весь путь трека (YouTube → SoundCloud → файл) в одном бюджете.
+    // Замер 2026-12-05: у трека с мёртвыми роликами ожидание доходило до 48 и
+    // 113 секунд, а после провала YouTube начинался ещё и поиск на SoundCloud —
+    // уже без всякого лимита. Человек за это время уходит. Поэтому: жёсткий
+    // срок, и при его истечении честный 504 с флагом warming, а докачка
+    // продолжается в фоне — повторный клик по тому же треку будет мгновенным.
+    const budget = Number(process.env.YT_AUDIO_BUDGET || 14000)
+    let deadline = null
+    const guard = new Promise((resolve) => {
+      deadline = setTimeout(() => resolve('__timeout'), budget)
+      deadline.unref?.()
+    })
+    const work = (async () => {
+      try {
+        await pending
+        return { file }
+      } catch (e) {
+        // YouTube не отдал — пробуем SoundCloud, прежде чем сдаваться.
+        const scUrl = await scFindTrack(artist, title).catch(() => '')
+        if (!scUrl) return { error: String((e && e.message) || e).slice(0, 160), status: 502 }
+        const scFile = scCacheFile(scUrl)
+        if (!fs.existsSync(scFile)) {
+          let sp = scDownloading.get(scFile)
+          if (!sp) {
+            sp = scDownload(scUrl, scFile)
+            scDownloading.set(scFile, sp)
+            sp.catch(() => {}).finally(() => scDownloading.delete(scFile))
+          }
+          try { await sp } catch (e2) {
+            return { error: 'нет ни YouTube, ни SoundCloud: ' + String((e2 && e2.message) || e2).slice(0, 120), status: 502 }
+          }
         }
-        try { await sp } catch (e2) {
-          return json(res, 502, { error: 'нет ни YouTube, ни SoundCloud: ' + String((e2 && e2.message) || e2).slice(0, 120) })
-        }
+        return { file: scFile }
       }
-      return streamFile(res, req, scFile)
+    })()
+    // .catch до .finally: отклонённый pending иначе даёт необработанный rejection,
+    // и хаб падает целиком (проверено на exhale).
+    work.catch(() => {})
+    let outcome
+    try {
+      outcome = await Promise.race([work, guard])
+    } finally {
+      if (deadline) clearTimeout(deadline)
     }
+    if (outcome === '__timeout') {
+      return json(res, 504, { error: 'трек не успел за ' + budget + ' мс', warming: true })
+    }
+    if (outcome.error) return json(res, outcome.status || 502, { error: outcome.error })
+    if (outcome.file !== file) return streamFile(res, req, outcome.file)
   }
   let stat
   try { stat = fs.statSync(file) } catch { return json(res, 404, { error: 'нет файла' }) }
@@ -4349,10 +4615,21 @@ if (url.pathname === '/yt-audio') {
  * не нужен), не больше YT_WARM_MAX за раз и не больше YT_WARM_PARALLEL
  * одновременно — иначе yt-dlp съест процессор и сеть у самой волны.
  */
-const YT_WARM_MAX = 6
-const YT_WARM_PARALLEL = 2
-const ytWarmPending = (globalThis.__ytWarm ||= new Set())
-function warmYtUrls(list) {
+// Сколько первых треков волны греть сразу. 2 — потому что играет один, а
+// следующий нужен через минуты. Греем именно файлы и с низким приоритетом:
+// запрос на воспроизведение обгоняет прогрев в очереди.
+
+/**
+ * Фоновый прогрев ССЫЛОК следующих треков.
+ *
+ * Что было не так (замер 2026-12-05). Прогрев складывал в кэш прямые ссылки,
+ * а /yt-audio этот кэш не читал: он заново гонял поиск и yt-dlp. И грелось
+ * шесть треков в два потока — канал уходил у того трека, который человек уже
+ * слушает: холодный старт 6.3 с в тишине превращался в 21 с под прогревом.
+ * Теперь греем ровно то, что просит /yt-audio (файл), по одному и уступая
+ * дорогу реальному воспроизведению.
+ */
+function warmYtFiles(list) {
   const targets = (Array.isArray(list) ? list : [])
     .filter((it) => it && !it.songId && it.artist && it.title)
     .slice(0, YT_WARM_MAX)
@@ -4361,20 +4638,18 @@ function warmYtUrls(list) {
   const next = () => {
     if (idx >= targets.length) return
     if (running >= YT_WARM_PARALLEL) return
+    // Воспроизведение важнее прогрева: пока в полёте живой запрос — ждём.
+    if (ytDownloading.size > 0) { setTimeout(next, 1500).unref?.(); return }
     const it = targets[idx]
     idx += 1
     const key = (it.artist + '|' + it.title).toLowerCase()
     const hit = ytUrlCache.get(key)
     if (hit && Date.now() - hit.at < 3 * 3600 * 1000) { next(); return }
     if (ytWarmPending.has(key)) { next(); return }
-    ytWarmPending.add(key)
     running += 1
-    ytDirect(it.artist, it.title)
-      .then((u) => {
-        if (!u) return
-        if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
-        ytUrlCache.set(key, { url: u, at: Date.now() })
-      })
+    ytWarmPending.add(key)
+    // Только ссылка: файл появится сам, пока трек играет (прогрессивная отдача).
+    ytDirect(it.artist, it.title, YT_PRIO_WARM)
       .catch(() => { /* прогревать не вышло — обычный путь отработает */ })
       .finally(() => {
         ytWarmPending.delete(key)

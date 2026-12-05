@@ -896,6 +896,20 @@ export async function hubPrepare(artist: string, title: string): Promise<boolean
   } catch { return false }
 }
 
+/**
+ * Прогрев ФАЙЛА следующего трека.
+ *
+ * Замер 2026-12-05: прогрев ссылки не помогал — /yt-audio всё равно заново
+ * гонял yt-dlp (~4.6 с) и только потом качал. С готовым файлом клик по треку
+ * отдаётся за 0.19 с вместо ~6 с.
+ */
+export async function hubWarm(artist: string, title: string): Promise<boolean> {
+  try {
+    const j = JSON.parse(await hubCall('/yt-warm?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title)))
+    return !!(j.ready || j.queued)
+  } catch { return false }
+}
+
 /** Прямой аудио-URL с YouTube (yt-dlp на стороне хаба) — чтобы не зависеть от подписки Яндекса. */
 export async function hubYtUrl(artist: string, title: string): Promise<string> {
   try {

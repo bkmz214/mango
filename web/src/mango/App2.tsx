@@ -14,7 +14,7 @@ import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from 
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubSchema, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
-  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubPrepare, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
+  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubWarm, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
   type SourceProbe, type YmState,
 } from './../api'
@@ -705,11 +705,12 @@ export default function App2() {
   // прогреваем звук следующих треков, чтобы play не ждал yt-dlp
   useEffect(() => {
     if (!queue.length) return
-    // Готовим два трека вперёд: добываем ссылку и открываем коннект к CDN заранее.
+    // Готовим два трека вперёд — именно ФАЙЛЫ: прогрев ссылки не помогал,
+    // /yt-audio всё равно перезапускал yt-dlp на ~4.6 с.
     for (let i = idx + 1; i < Math.min(idx + 3, queue.length); i++) {
       const it = queue[i]
       if (it?.songId || !it?.title) continue
-      hubPrepare(it.artist || '', it.title).catch(() => {})
+      hubWarm(it.artist || '', it.title).catch(() => {})
     }
   }, [queue, idx])
 
