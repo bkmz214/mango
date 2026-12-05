@@ -34,7 +34,8 @@
       "../../navidrome-seed.db": "navidrome-seed.db",
       "../../seeds.txt": "seeds.txt",
       "../../embedder/requirements-torch.txt": "embedder/requirements-torch.txt",
-      "../../data/tempo.json": "tempo-seed.json"
+      "../../data/tempo.json": "tempo-seed.json",
+      "../../tools/yt-extract.py": "yt-extract.py"
     },
     "windows": {
       "nsis": {

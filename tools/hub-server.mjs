@@ -1819,7 +1819,15 @@ function extractor(prio = YT_PRIO_PLAY) {
   const lane = prio >= YT_PRIO_WARM ? 'warm' : 'play'
   const hit = ytExtractors.get(lane)
   if (hit) return hit
-  const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([a-z]:)/i, '$1'))
+  // В собранном exe (Node SEA) import.meta.url может быть недоступен, поэтому
+  // ищем скрипт в трёх местах: рядом с модулем, рядом с exe, в tools/ от cwd.
+  const here = (() => {
+    const cands = []
+    try { cands.push(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([a-z]:)/i, '$1'))) } catch { /* SEA */ }
+    cands.push(path.dirname(process.execPath))
+    cands.push(path.join(process.cwd(), 'tools'))
+    return cands.find((d) => { try { return fs.existsSync(path.join(d, 'yt-extract.py')) } catch { return false } }) || cands[0]
+  })()
   const ex = createExtractor({
     python: pyBin(),
     script: path.join(here, 'yt-extract.py'),
