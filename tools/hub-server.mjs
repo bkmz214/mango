@@ -609,26 +609,23 @@ async function handle(req, res) {
     // artist|title-алиасы (для матчинга событий) и векторы онлайн-треков (it:/yt:) —
     // без этого фильтра в выдачу попадали треки, которых нет в библиотеке,
     // и они играли только через yt-dlp. Плюс устаревшие songId удалённых файлов.
-    let onDisk = null
-    try {
-      const map = await navidromeSongMap()
-      if (map && map.size) {
-        onDisk = new Set()
-        for (const v of map.values()) { const id = normalizeSongId(v && v.songId); if (id) onDisk.add(id) }
-      }
-    } catch { onDisk = null }
+    let map = null
+    try { map = await navidromeSongMap() } catch { map = null }
     const index = {}
     for (const [key, e] of Object.entries(cache)) {
       if (!e || !Array.isArray(e.vec) || e.vec.length !== m.dim) continue
       if (key.startsWith('it:') || key.startsWith('yt:')) continue
       if (!e.artist || !e.title) continue
-      // Только реальные файлы: ключ-алиас трек не идентифицирует.
-      if (!SONG_ID_RE.test(key)) continue
-      if (onDisk && !onDisk.has(key)) continue
       const k = trackKey(e.artist, e.title)
       if (k === '|' || index[k]) continue
+      // Что реально есть на диске, решает ЖИВОЙ Navidrome по artist+title.
+      // Ключ кэша — songId на момент эмбеддинга, и он протухает при
+      // пересканировании: сверка по нему давала 0 совпадений из 151, и
+      // локальные треки не попадали в волну вообще.
+      const songId = navSongIdOf(e.artist, e.title, map)
+      if (!songId) continue
       const raw = Float32Array.from(e.vec)
-      index[k] = { key: k, artist: e.artist, title: e.title, songId: key, v: centerVector(m, raw) || raw }
+      index[k] = { key: k, artist: e.artist, title: e.title, songId, v: centerVector(m, raw) || raw }
     }
     return { db, m, cache, index, size: Object.keys(index).length }
   }
@@ -2269,6 +2266,29 @@ function cosV(a, b) {
 }
 
 // один трек из features.json -> элемент /wave и /station (songId и обложка из Navidrome-карты)
+/**
+ * songId файла в Navidrome по artist+title — по живому индексу, а не по кэшу.
+ *
+ * Ключ в library-vectors.json — это songId на момент эмбеддинга, и он НЕ
+ * переносим: Navidrome выдаёт новый id при пересканировании библиотеки
+ * (замер: 151 ключ кэша, 0 совпадений с текущей базой). Пока songId брался
+ * из ключа, волна не подмешивала ни одного локального трека, и всё играло
+ * 30-секундными превью вместо файлов с диска.
+ *
+ * Фолбэк по названию нужен потому, что Navidrome хранит только основного
+ * исполнителя, а в каталоге бывает «A, B feat. C».
+ */
+function navSongIdOf(artist, title, map) {
+  if (!map || !map.size) return ''
+  const hit = map.get(trackKey(artist, title))
+  if (hit) return (hit && hit.songId) || normalizeSongId(hit) || ''
+  const cand = ndTitle.get(normStr(title))
+  if (!cand) return ''
+  const a1 = normStr(String(cand.artist || '').split(',')[0])
+  const a2 = normStr(String(artist || '').split(',')[0])
+  if (!a1 || a1 !== a2) return ''
+  return normalizeSongId(cand.id) || ''
+}
 function localItem(row, map) {
   let hit = map && map.size ? map.get(trackKey(row.artist, row.title)) : null
   // фолбэк: то же название и тот же первый исполнитель (Navidrome хранит только основного)
@@ -3947,8 +3967,21 @@ if (url.pathname === '/wave') {
     }
     perf.record('wave', Date.now() - tWave)
     perf.record('wave:' + scope, Date.now() - tWave)
-    const results = applyTrackCovers(waveList.slice(0, limit))
+    let results = applyTrackCovers(waveList.slice(0, limit))
+    // Трек, который уже лежит на диске, должен играть файлом: без songId фронт
+    // идёт в YouTube за 7 секунд и падает на 30-секундное превью. Локальный
+    // стрим отдаёт 4.8 МБ за 0.05 с — разница видна сразу.
+    if (navMap && navMap.size) {
+      results = results.map((it) => {
+        if (it.songId) return it
+        const id = navSongIdOf(it.artist, it.title, navMap)
+        return id ? { ...it, songId: id } : it
+      })
+    }
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
+    // Ссылки на первые треки резолвим заранее: иначе каждый новый трек —
+    // 7 секунд yt-dlp, и всё это время играет превью.
+    try { warmYtUrls(results.slice(0, 8)) } catch { /* прогрев — не повод падать */ }
     return json(res, 200, {
       results,
       // null — обычная волна; иначе { step, label } для честной пометки в UI.
@@ -4298,6 +4331,54 @@ if (url.pathname === '/yt-audio') {
   return
 }
 
+/**
+ * Фоновый резолв прямых ссылок для первых треков выдачи.
+ *
+ * Зачем. Первый резолв трека — это yt-dlp, 7 секунд (замер). Пока фронт
+ * ждёт, играть нечего, и человек слышит либо тишину, либо 30-секундное
+ * превью. Повторный запрос того же трека — 0.2 с, потому что URL уже в кэше.
+ * Значит достаточно прогреть его, пока играет предыдущий трек: к моменту
+ * клика ссылка готова, и задержка не видна.
+ *
+ * Ограничения: только треки без songId (у остальных файл на диске и резолв
+ * не нужен), не больше YT_WARM_MAX за раз и не больше YT_WARM_PARALLEL
+ * одновременно — иначе yt-dlp съест процессор и сеть у самой волны.
+ */
+const YT_WARM_MAX = 6
+const YT_WARM_PARALLEL = 2
+const ytWarmPending = (globalThis.__ytWarm ||= new Set())
+function warmYtUrls(list) {
+  const targets = (Array.isArray(list) ? list : [])
+    .filter((it) => it && !it.songId && it.artist && it.title)
+    .slice(0, YT_WARM_MAX)
+  let running = 0
+  let idx = 0
+  const next = () => {
+    if (idx >= targets.length) return
+    if (running >= YT_WARM_PARALLEL) return
+    const it = targets[idx]
+    idx += 1
+    const key = (it.artist + '|' + it.title).toLowerCase()
+    const hit = ytUrlCache.get(key)
+    if (hit && Date.now() - hit.at < 3 * 3600 * 1000) { next(); return }
+    if (ytWarmPending.has(key)) { next(); return }
+    ytWarmPending.add(key)
+    running += 1
+    ytDirect(it.artist, it.title)
+      .then((u) => {
+        if (!u) return
+        if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
+        ytUrlCache.set(key, { url: u, at: Date.now() })
+      })
+      .catch(() => { /* прогревать не вышло — обычный путь отработает */ })
+      .finally(() => {
+        ytWarmPending.delete(key)
+        running -= 1
+        next()
+      })
+  }
+  next()
+}
 if (url.pathname === '/yt-url') {
   const artist = (url.searchParams.get('artist') || '').trim()
   const title = (url.searchParams.get('title') || '').trim()
