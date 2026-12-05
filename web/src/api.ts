@@ -560,6 +560,15 @@ export type ListenEvent = {
    * слушали. Обычная волна и библиотека это поле не заполняют.
    */
   station?: string
+  /**
+   * Играло 30-секундное превью, а не полный трек.
+   *
+   * Зачем флаг: превью длится 30 с, поэтому ratio = pos/dur = 1.0, и событие
+   * finish получало полный вес 1.0 — как за дослушанный четырёхминутный трек.
+   * Модель училась «обожаю» на обрывках, и вкус уезжал молча. Такие события
+   * остаются в журнале (видно, чего не нашлось), но вес у них 0.
+   */
+  preview?: boolean
 }
 
 /**
@@ -578,6 +587,9 @@ export function hubListen(e: ListenEvent): void {
     dur: e.dur === undefined ? undefined : Math.max(0, Math.round(e.dur)),
     src: e.src || 'web',
     station: e.station || undefined,
+    // Превью — не прослушивание: 30 с против 4 минут. Хаб сохранит событие,
+    // но вкус по нему не считается (см. eventWeight в tools/rank.mjs).
+    preview: e.preview || undefined,
   })
   try {
     const t = (window as any).__TAURI__

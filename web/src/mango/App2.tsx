@@ -778,6 +778,10 @@ export default function App2() {
   const failCountRef = useRef(0)
   const startRef = useRef<{ key: string; at: number }>({ key: '', at: 0 })
   const retryRef = useRef<{ key: string; n: number }>({ key: '', n: 0 })
+  /** Сейчас играет 30-секундное превью, а не полный трек. */
+  const previewRef = useRef(false)
+  /** Ключ трека, который играет файлом из кэша: стрим для него — запасной путь. */
+  const streamFallbackRef = useRef<string>('')
   const [reloadTick, setReloadTick] = useState(0)
   const stallRef = useRef<number | undefined>(undefined)
   const searchReqRef = useRef(0)
@@ -1015,6 +1019,7 @@ export default function App2() {
     setPos(0)
     setDur(0)
     srcKeyRef.current = ''
+    previewRef.current = false
     if (retryRef.current.key !== current.key) retryRef.current = { key: current.key, n: 0 }
     ;(async () => {
       try {
@@ -1029,16 +1034,25 @@ export default function App2() {
           try { url = await hubStreamUrl(current.ymId) } catch { url = '' }
           if (cancel) return
         }
-        // Стрим первым: файл /yt-audio качался целиком (5-7 с). Файл остаётся фолбэком.
+        // Файл из дискового кэша — раньше прямого стрима.
+        // Замер 2026-12-05: googlevideo отдаёт 29 КБ/с (режет провайдер), а yt-dlp
+        // качает тот же трек на 180 КБ/с. Стрим на 29 КБ/с не набирает буфер,
+        // зависает и падает на 30-секундное превью. Файл качается один раз и
+        // потом играет с диска мгновенно, а /yt-warm готовит следующие треки.
         if (!url && current.artist && current.title) {
-          const direct = await hubYtUrl(current.artist, current.title).catch(() => '')
-          if (cancel) return
-          url = direct ? 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(direct) : ''
-          if (!url) url = hubAudioUrl(current.artist, current.title, quality)
-          // Дисковый кэш пополняем в фоне: он же офлайн-копия.
-          fetch('http://127.0.0.1:4540/yt-warm?artist=' + encodeURIComponent(current.artist) + '&title=' + encodeURIComponent(current.title)).catch(() => {})
+          url = hubAudioUrl(current.artist, current.title, quality)
+          // Дальше — прямой стрим только как запасной путь: он быстрее отдаёт
+          // первые байты, но на медленном канале обрывается.
+          streamFallbackRef.current = current.key
         }
-        if (!url && current.preview) url = current.preview
+        if (!url && current.preview) {
+          url = current.preview
+          // Превью помечаем: 30 секунд против 4 минут — это не прослушивание.
+          // Раньше превью доигрывало до конца и писало finish с весом 1.0,
+          // то есть учило модель «обожаю», хотя человек слышал обрывок.
+          previewRef.current = true
+          setNote('Полный трек не нашёлся — играю превью')
+        }
         if (cancel || !url || !audio.current) return
         srcKeyRef.current = current.key
         // внешние потоки идём через хаб: без CORS Web Audio (эквалайзер) глушит звук
@@ -1285,6 +1299,9 @@ export default function App2() {
     hubListen({
       type, key: it.key, songId: it.songId, ymId: it.ymId, artist: it.artist, title: it.title, pos: at, dur: total,
       station: waveSeedRef.current?.kind === 'station' ? waveSeedRef.current.stationId : undefined,
+      // Превью не участвует во вкусе: 30 с дают ratio 1.0, и finish получал
+      // полный вес, как за дослушанный трек целиком.
+      preview: previewRef.current || undefined,
     })
   }
   /** start — один раз на включение: первый timeupdate>0 или onPlaying. */
@@ -2987,9 +3004,24 @@ export default function App2() {
           onError={() => {
             const a = audio.current
             if (!a) return
+            // Файл из кэша не открылся (502/сеть) — пробуем прямой стрим один раз.
+            // Обратный порядок нужен ровно на этот случай: стрим быстрее отдаёт
+            // первые байты, но на медленном канале обрывается, поэтому он второй.
+            if (current && current.artist && current.title && streamFallbackRef.current !== current.key + ':stream') {
+              streamFallbackRef.current = current.key + ':stream'
+              void (async () => {
+                const direct = await hubYtUrl(current.artist, current.title).catch(() => '')
+                if (!direct || !audio.current) return
+                audio.current.src = 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(direct)
+                audio.current.play().catch(() => {})
+                setNote('Файл не открылся — пробую поток')
+              })()
+              return
+            }
             if (current?.preview && a.src !== current.preview) {
               a.src = current.preview
               a.play().catch((e) => { if (e?.name !== 'AbortError') setPlaying(false) })
+              previewRef.current = true
               setNote('Поток не открылся — играю превью')
               return
             }
