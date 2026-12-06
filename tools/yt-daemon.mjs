@@ -125,6 +125,10 @@ export function createExtractor({ python, script, env = {}, idleMs = IDLE_MS } =
         pump()
       })
     },
+    /** Поднять процесс заранее: тогда первый запрос не ждёт импорта yt_dlp. */
+    warm() {
+      return start().then(() => true).catch(() => false)
+    },
     get busy() { return busy },
     get queued() { return queue.length },
     stop: cleanup,

@@ -433,6 +433,7 @@ const server = http.createServer((req, res) => {
 
 async function handle(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1:' + PORT)
+
   // --- отладочный лог запросов (HUB_DEBUG=1) ---
   if (process.env.HUB_DEBUG) {
     const t0 = Date.now()
@@ -1789,7 +1790,11 @@ if (!sslCertFile) {
 const YT_PY_PARALLEL = Number(process.env.YT_PY_PARALLEL || 2)
 const YT_PRIO_PLAY = 1
 const YT_PRIO_WARM = 5
-const ytLimiter = createLimiter({ parallel: YT_PY_PARALLEL })
+// ВАЖНО: весь этот блок лежит внутри handle(), то есть выполняется заново на
+// каждый запрос. Всё состояние обязано жить на globalThis — иначе очередь и пул
+// экстракторов создаются заново, и каждый запрос плодит свои python-процессы
+// (в замере доходило до шести живых процессов, и они душили друг друга).
+const ytLimiter = (globalThis.__ytLimiter ||= createLimiter({ parallel: YT_PY_PARALLEL }))
 
 // Сколько первых треков волны греть сразу и сколько прогревов одновременно.
 // 2 и 1: играет один трек, следующий нужен через минуты, а воспроизведение
@@ -1806,7 +1811,7 @@ const ytWarmPending = (globalThis.__ytWarm ||= new Set())
 
 // Живой python-процесс с yt_dlp. CLI стоит ~0.9 с на старт интерпретатора и
 // заново тянет player JS; один процесс отвечает за 1.3-1.6 с (замер 2026-12-05).
-const ytExtractors = new Map()
+const ytExtractors = (globalThis.__ytExtractors ||= new Map())
 /**
  * Экстрактор по приоритету: свой процесс на воспроизведение и свой на прогрев.
  *
@@ -1837,9 +1842,12 @@ function extractor(prio = YT_PRIO_PLAY) {
   return ex
 }
 
+
 // --- Резолв трека в конкретный ролик (кэш + выбор, без «первого попавшегося») ---
 const RESOLVE_FILE = path.join(path.dirname(FEATURES), 'yt-resolve.json')
-const resolveCache = loadResolveCache(RESOLVE_FILE)
+// Тоже на globalThis: иначе файл кэша читается с диска на каждый запрос, а
+// rememberResolve пишет в объект, который умирает вместе с запросом.
+const resolveCache = (globalThis.__resolveCache ||= loadResolveCache(RESOLVE_FILE))
 let resolveFlush = null
 function rememberResolve(artist, title, hit) {
   resolveCache[(artist + '|' + title).toLowerCase()] = { id: hit.id, dur: hit.duration, title: hit.title, at: Date.now() }
@@ -4101,6 +4109,17 @@ if (url.pathname === '/wave-playlist') {
 }
 
 if (url.pathname === '/wave') {
+  // Первый запрос приложения — волна. Поднимаем оба экстрактора здесь, пока
+  // человек смотрит список: иначе первый клик платит ещё и за импорт yt_dlp
+  // в новом python-процессе (~1-3 с). Флаг на globalThis, потому что тело
+  // handle выполняется заново на каждый запрос.
+  if (!globalThis.__ytBootWarm) {
+    globalThis.__ytBootWarm = 1
+    try {
+      extractor(YT_PRIO_PLAY).warm().then((ok) => console.log('[yt] экстрактор воспроизведения: ' + (ok ? 'готов' : 'не поднялся')))
+      extractor(YT_PRIO_WARM).warm().then((ok) => console.log('[yt] экстрактор прогрева: ' + (ok ? 'готов' : 'не поднялся')))
+    } catch { /* прогрев не критичен */ }
+  }
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
   // Догрузка волны: фронт перечисляет треки, которые уже в очереди.
   const excluded = excludeSetOfParams(url.searchParams)
@@ -4482,10 +4501,11 @@ if (url.pathname === '/yt-audio') {
     if (!pending && wantsFromStart && Number(process.env.YT_PROGRESSIVE ?? 1) === 1) {
       const cached = ytUrlCache.get((artist + '|' + title).toLowerCase())
       const fresh = cached && Date.now() - cached.at < 3 * 3600 * 1000 ? cached.url : ''
-      const resolved = fresh || await Promise.race([
-        ytDirect(artist, title, YT_PRIO_PLAY).catch(() => ''),
-        new Promise((r) => { const t = setTimeout(() => r(''), 6000); t.unref?.() }),
-      ])
+      // Только с готовой ссылкой. Гонка «получить ссылку за 6 с, иначе обычный
+      // путь» оказалась вредной: когда прогрев ещё не дошёл, эти 6 с тратились
+      // впустую и складывались с обычным путём (в приложении выходило 11 и 20 с
+      // вместо 4-6). Прогрев и так заполняет кэш на видимую волну.
+      const resolved = fresh
       if (resolved) {
         const prog = (async () => {
           let url = resolved
@@ -5174,6 +5194,9 @@ try {
   console.error('[schema]', schemaBlock)
 }
 server.listen(PORT, '127.0.0.1', () => console.log('hub on ' + PORT))
+
+// Поднимаем оба экстрактора сразу: иначе первый трек после запуска приложения
+// платит ещё и за импорт yt_dlp внутри нового python-процесса (~2-3 с).
 
 setTimeout(() => { pruneJobs(); pruneAudioCache() }, 5000).unref()
 setInterval(pruneJobs, 5 * 60 * 1000).unref()
