@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createExtractor } from './yt-daemon.mjs'
+import { createExtractor, timeoutFor, TIMEOUT_BY_MODE } from './yt-daemon.mjs'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-daemon-'))
 
@@ -89,4 +89,45 @@ test('запросы не выполняются параллельно внут
   assert.equal(ex.queued, 0)
   ex.stop()
   fs.rmSync(tmp, { recursive: true, force: true })
+})
+
+// --- таймауты по режиму (баг 2026-12-06: поиск висел 60 с) ---
+
+test('timeoutFor: поиск не ждёт минуту', () => {
+  // "search":110821 в логе: 60 с таймаута плюс очередь за зависшим запросом.
+  // Замеренная норма поиска — 1.3-2 с, поэтому 12 с это уже сбой.
+  const t = timeoutFor({ mode: 'search' })
+  assert.ok(t <= 15000, 'поиск не должен ждать дольше 15 с, получено ' + t)
+  assert.ok(t >= 5000, 'слишком мало: нормальный поиск иногда идёт 2 с, нужен запас')
+})
+
+test('timeoutFor: каталог YouTube Music ждёт меньше поиска', () => {
+  // Каталог отвечает за 0.6 с — если молчит 10 с, он недоступен.
+  assert.ok(timeoutFor({ mode: 'ytm' }) <= timeoutFor({ mode: 'search' }))
+})
+
+test('timeoutFor: извлечение ссылки получает больше времени', () => {
+  // yt_dlp тянет player JS: 1.3-1.6 с норма, но первый запуск дольше.
+  assert.ok(timeoutFor({ id: 'abc' }) > timeoutFor({ mode: 'search' }))
+})
+
+test('timeoutFor: неизвестный режим — общий таймаут', () => {
+  assert.equal(timeoutFor({ mode: 'что-то' }), TIMEOUT_BY_MODE.default)
+  assert.equal(timeoutFor({}), TIMEOUT_BY_MODE.default)
+  assert.equal(timeoutFor(null), TIMEOUT_BY_MODE.default)
+  assert.equal(timeoutFor(undefined), TIMEOUT_BY_MODE.default)
+})
+
+test('timeoutFor: все режимы меньше прежних 60 с', () => {
+  for (const [mode, ms] of Object.entries(TIMEOUT_BY_MODE)) {
+    assert.ok(ms < 60000, `режим ${mode} ждёт ${ms} мс — это снова минута тишины`)
+    assert.ok(ms >= 5000, `режим ${mode} ждёт ${ms} мс — слишком мало для реальной сети`)
+  }
+})
+
+test('timeoutFor: возвращает конечное число', () => {
+  for (const req of [{ mode: 'search' }, { mode: 'ytm' }, { id: 'x' }, {}]) {
+    const t = timeoutFor(req)
+    assert.ok(Number.isFinite(t) && t > 0, 'таймаут должен быть положительным числом')
+  }
 })

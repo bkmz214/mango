@@ -4755,7 +4755,16 @@ if (url.pathname === '/yt-audio') {
       const want = resolveCache[(artist + '|' + title).toLowerCase()]
       // Версия ранжировщика в паспорте: если правила выбора менялись, старый
       // файл мог быть скачан по неверному ролику — перекачиваем.
-      stale = !stamp || stamp.v !== RESOLVE_VERSION || Boolean(want && want.id && stamp.id !== want.id)
+      //
+      // Отсутствие версии — это НЕ «чужой ролик», а «паспорт писал не тот код».
+      // Замер 2026-12-06: скрипт дозаполнения громкости перезаписал паспорта
+      // без id и v, проверка сочла устаревшими 82 файла из 117, хаб снёс их
+      // и начал качать заново — приложение минуту молчало. Сверяем версию,
+      // только если она записана.
+      const versionKnown = stamp && stamp.v !== undefined && stamp.v !== null
+      stale = !stamp
+        || (versionKnown && stamp.v !== RESOLVE_VERSION)
+        || Boolean(want && want.id && stamp.id && stamp.id !== want.id)
     } catch {
       // Паспорта нет — файл скачан до этой правки. Не считаем его битым:
       // иначе первый же запуск сносит весь кэш и треки перестают влезать
@@ -4775,9 +4784,14 @@ if (url.pathname === '/yt-audio') {
       // Первый прогон: записываем паспорт по текущему выбору, чтобы дальше
       // расхождение ловилось. Сам файл считаем доверенным.
       const cur = resolveCache[(artist + '|' + title).toLowerCase()]
-      if (cur && cur.id) {
-        try { fs.writeFileSync(file + '.json', JSON.stringify({ id: cur.id, v: RESOLVE_VERSION, at: Date.now(), adopted: true })) } catch { /* ignore */ }
-      }
+      try {
+        // Сохраняем замер громкости, если он уже был: иначе потеряем его.
+        let prev = {}
+        try { prev = JSON.parse(fs.readFileSync(file + '.json', 'utf8')) } catch { prev = {} }
+        const stamp = { ...prev, v: RESOLVE_VERSION, adopted: true }
+        if (cur && cur.id) stamp.id = cur.id
+        fs.writeFileSync(file + '.json', JSON.stringify(stamp))
+      } catch { /* ignore */ }
     }
   }
   if (!cacheFileOk(file)) {

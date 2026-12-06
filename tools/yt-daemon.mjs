@@ -12,6 +12,30 @@ import readline from 'node:readline'
 
 const IDLE_MS = 10 * 60 * 1000
 
+/**
+ * Таймаут одного запроса к экстрактору, по режиму.
+ *
+ * Раньше был один на всё — 60 с, и поиск мог висеть минуту: экстрактор
+ * обрабатывает запросы по одному, поэтому зависший поиск ещё и держал очередь.
+ * Замер 2026-12-06: "search":110821 в логе, 34 трека из 102 стартовали дольше 10 с.
+ *
+ * Замеренные нормы: каталог 0.6 с, поиск 1.3-2 с, извлечение ссылки 1.3-1.6 с.
+ * Даём запас в 5-10 раз, но не минуту: дольше — это сбой, и лучше показать
+ * «не нашлось», чем держать человека в тишине.
+ */
+export const TIMEOUT_BY_MODE = {
+  search: 12000,
+  ytm: 10000,
+  default: 20000,
+}
+
+/** Таймаут для конкретного запроса. */
+export function timeoutFor(req) {
+  const mode = req && req.mode
+  if (mode && TIMEOUT_BY_MODE[mode]) return TIMEOUT_BY_MODE[mode]
+  return TIMEOUT_BY_MODE.default
+}
+
 export function createExtractor({ python, script, env = {}, idleMs = IDLE_MS } = {}) {
   let child = null
   let rl = null
@@ -92,14 +116,17 @@ export function createExtractor({ python, script, env = {}, idleMs = IDLE_MS } =
       .then(() => start())
       .then(() => new Promise((res) => {
         let done = false
+        const limit = timeoutFor(job.req)
         const timer = setTimeout(() => {
           if (done) return
           done = true
           const i = waiting.indexOf(onMsg)
           if (i >= 0) waiting.splice(i, 1)
+          // Процесс мог залипнуть внутри yt_dlp — перезапускаем. Очередь при
+          // этом не теряется: следующий запрос поднимет процесс заново.
           cleanup()
-          res({ ok: false, error: 'таймаут экстрактора' })
-        }, 60000)
+          res({ ok: false, error: 'таймаут экстрактора (' + limit + ' мс)' })
+        }, limit)
         const onMsg = (msg) => {
           if (done) return
           done = true
