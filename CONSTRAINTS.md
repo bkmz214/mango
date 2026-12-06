@@ -7,7 +7,7 @@
 Проверка перед каждым коммитом:
 
 ```bash
-node --test tools/*.test.mjs                  # сейчас 788, 0 fail
+node --test tools/*.test.mjs                  # сейчас 811, 0 fail
 cd embedder && ./.venv/Scripts/python.exe -m pytest test_server.py -q   # 15
 cd web && npm run build                       # tsc -b + vite
 node tools/wave-eval.mjs                      # медиана 57 из 4731

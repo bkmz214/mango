@@ -65,3 +65,53 @@ test('parseCandidates: разбирает вывод yt-dlp и терпит му
   assert.equal(list.length, 1);
   assert.deepEqual(list[0], { id: 'abc', duration: 238, title: 'Creep', channel: 'Radiohead' });
 });
+
+// --- Регрессия 2026-12-06: артист сравнивался подстрокой ---
+// Владелец услышал на станции «Для сна» обзор проектора звёздного неба вместо
+// трека FM STAR. «star» совпадал со «Starry» и «START», бонус за артиста +5
+// перекрывал правильный ролик.
+
+test('pickBest: артист не совпадает подстрокой (Starry ≠ STAR)', () => {
+  const c = [
+    C('review', 'Comauo Ocean & Galaxy Projector Review — Is the Starry Sky Next?', 194, 'myantispyware'),
+    C('music', '夜空を滑る雲の彼方', 222, 'FM STAR - Topic'),
+  ];
+  assert.equal(pickBest(c, 'FM STAR', 'Beyond the Clouds Sliding Across the Night Sky').id, 'music');
+});
+
+test('pickBest: артист не совпадает подстрокой (START ≠ STAR)', () => {
+  const c = [
+    C('tyla', 'Tyla - PUSH 2 START (Lyrics)', 156, 'Vibe Music'),
+    C('fm', 'Between Humidity and Time', 158, 'FM STAR - Topic'),
+  ];
+  assert.equal(pickBest(c, 'FM STAR', 'Between Humidity and Time').id, 'fm');
+});
+
+test('scoreCandidate: чужой артист не получает бонус за часть слова', () => {
+  const foreign = scoreCandidate(C('x', 'Starry Sky', 200, 'myantispyware'), 'FM STAR', 'Starry Sky');
+  const own = scoreCandidate(C('y', 'Starry Sky', 200, 'FM STAR - Topic'), 'FM STAR', 'Starry Sky');
+  assert.ok(own > foreign, `own=${own} foreign=${foreign}`);
+});
+
+test('scoreCandidate: маркер GOOD всё ещё работает подстрокой', () => {
+  // «lyrics» бывает частью длинного заголовка — подстрочное совпадение тут нужно.
+  const withLyrics = scoreCandidate(C('a', 'Creep (Lyrics)', 238, 'Chan'), 'Radiohead', 'Creep');
+  const plain = scoreCandidate(C('b', 'Creep', 238, 'Chan'), 'Radiohead', 'Creep');
+  assert.ok(withLyrics > plain, `lyrics=${withLyrics} plain=${plain}`);
+});
+
+test('pickBest: половины названия мало — нужен артист или почти полное совпадение', () => {
+  // Реальная выдача по «FM STAR — Between Humidity and Time»: все кандидаты про
+  // погоду. «The Gap Between Humidity and Comfort» совпал на 3 слова из 4.
+  const c = [
+    C('gap', 'The Gap Between Humidity and Comfort', 135, 'Energy Attic'),
+    C('nf', 'NF - Time', 244, 'NFrealmusic'),
+  ];
+  assert.equal(pickBest(c, 'FM STAR', 'Between Humidity and Time'), null);
+});
+
+test('pickBest: иероглифический заголовок проходит по каналу артиста', () => {
+  // Слова названия не совпадут никогда, единственный признак — канал.
+  const c = [C('jp', '夜空を滑る雲の彼方', 222, 'FM STAR - Topic')];
+  assert.equal(pickBest(c, 'FM STAR', 'Beyond the Clouds Sliding Across the Night Sky').id, 'jp');
+});

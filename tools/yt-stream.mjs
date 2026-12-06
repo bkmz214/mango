@@ -15,12 +15,34 @@ import fs from 'node:fs'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
 
-function open(url, headers, timeout) {
+function open(url, headers, timeout, headerTimeout = 0) {
   return new Promise((resolve, reject) => {
     const lib = /^https:/i.test(url) ? https : http
-    const req = lib.get(url, { headers: { 'User-Agent': UA, ...headers } }, (res) => resolve({ req, res }))
+    let settled = false
+    // Отдельный срок на ЗАГОЛОВКИ, а не только на сокет. Замер 2026-12-06:
+    // googlevideo на прогретой ссылке однажды держал ответ 9.9 с, и всё это
+    // время человек слушал тишину — req.setTimeout не сработал, сокет был жив.
+    // Дешевле бросить и переизвлечь ссылку (~1.3 с), чем ждать десять.
+    const timer = headerTimeout > 0
+      ? setTimeout(() => {
+          if (settled) return
+          settled = true
+          const err = new Error('CDN не ответил за ' + headerTimeout + ' мс')
+          try { req.destroy(err) } catch { /* уже закрыт */ }
+          reject(err)
+        }, headerTimeout)
+      : null
+    const req = lib.get(url, { headers: { 'User-Agent': UA, ...headers } }, (res) => {
+      settled = true
+      if (timer) clearTimeout(timer)
+      resolve({ req, res })
+    })
     req.setTimeout(timeout, () => req.destroy(new Error('таймаут соединения')))
-    req.on('error', reject)
+    req.on('error', (e) => {
+      settled = true
+      if (timer) clearTimeout(timer)
+      reject(e)
+    })
   })
 }
 
@@ -30,8 +52,8 @@ function open(url, headers, timeout) {
  * Возвращает { bytes, total, complete }. Если клиент отключился, загрузка
  * продолжается — файл всё равно нужен для кэша и для повторного клика.
  */
-export async function streamToResponse(url, file, res, { timeout = 30000 } = {}) {
-  const { req, res: up } = await open(url, { Range: 'bytes=0-' }, timeout)
+export async function streamToResponse(url, file, res, { timeout = 30000, headerTimeout = 3000, onFirstByte } = {}) {
+  const { req, res: up } = await open(url, { Range: 'bytes=0-' }, timeout, headerTimeout)
   const code = up.statusCode || 0
   if (code !== 200 && code !== 206) {
     up.resume()
@@ -54,6 +76,10 @@ export async function streamToResponse(url, file, res, { timeout = 30000 } = {})
     'Content-Length': String(total),
     'Cache-Control': 'no-store',
   })
+  // Клиент получает управление (и начинает играть) с этого момента, а не с
+  // первого чанка: без заголовков <audio> даже не начнёт запрос. Поэтому
+  // задержка до заголовков CDN — главная часть «тишины перед первым звуком».
+  if (onFirstByte) { try { onFirstByte() } catch { /* диагностика не критична */ } }
 
   const fh = await fs.promises.open(file, 'w')
   let pos = 0

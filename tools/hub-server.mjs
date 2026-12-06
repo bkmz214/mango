@@ -7,7 +7,8 @@ import path from 'node:path'
 import fs from 'node:fs'
 import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
-import { loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
+import { ytQueryVariants } from './yt-query.mjs'
+import { RESOLVE_VERSION, loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { parallelFetch } from './yt-fetch.mjs'
 import { createLimiter } from './yt-limiter.mjs'
 import { createExtractor } from './yt-daemon.mjs'
@@ -1794,7 +1795,27 @@ const YT_PRIO_WARM = 5
 // каждый запрос. Всё состояние обязано жить на globalThis — иначе очередь и пул
 // экстракторов создаются заново, и каждый запрос плодит свои python-процессы
 // (в замере доходило до шести живых процессов, и они душили друг друга).
-const ytLimiter = (globalThis.__ytLimiter ||= createLimiter({ parallel: YT_PY_PARALLEL }))
+// Два пула, а не один. Замер 2026-12-06: прогрев стартует вместе с волной и
+// занимает оба слота общего лимитера. Первый play приходит через 1-2 с и ждёт
+// освобождения слота — при восьми прогреваемых треках это давало 10+ с на
+// первом треке при мгновенных следующих. У воспроизведения и прогрева разные
+// python-процессы, и каждый всё равно обрабатывает по одному запросу, поэтому
+// раздельные пулы не увеличивают число процессов — они лишь перестают
+// ставить play в очередь за прогревом.
+const YT_WARM_PY = Number(process.env.YT_WARM_PY || 1)
+const ytPlayLimiter = (globalThis.__ytPlayLimiter ||= createLimiter({ parallel: YT_PY_PARALLEL }))
+const ytWarmLimiter = (globalThis.__ytWarmLimiter ||= createLimiter({ parallel: YT_WARM_PY }))
+const ytLimiter = {
+  run(fn, prio = YT_PRIO_WARM) {
+    return (prio >= YT_PRIO_WARM ? ytWarmLimiter : ytPlayLimiter).run(fn, prio)
+  },
+  yieldTo(prio, stepMs = 150) {
+    return ytPlayLimiter.yieldTo(prio, stepMs)
+  },
+  get stats() {
+    return { play: ytPlayLimiter.stats, warm: ytWarmLimiter.stats }
+  },
+}
 
 // Сколько первых треков волны греть сразу и сколько прогревов одновременно.
 // 2 и 1: играет один трек, следующий нужен через минуты, а воспроизведение
@@ -1850,7 +1871,9 @@ const RESOLVE_FILE = path.join(path.dirname(FEATURES), 'yt-resolve.json')
 const resolveCache = (globalThis.__resolveCache ||= loadResolveCache(RESOLVE_FILE))
 let resolveFlush = null
 function rememberResolve(artist, title, hit) {
-  resolveCache[(artist + '|' + title).toLowerCase()] = { id: hit.id, dur: hit.duration, title: hit.title, at: Date.now() }
+  // v — версия ранжирования. Старые записи без неё не загрузятся: выбор,
+  // сделанный сломанным сравнением артиста, иначе живёт в кэше 30 дней.
+  resolveCache[(artist + '|' + title).toLowerCase()] = { id: hit.id, dur: hit.duration, title: hit.title, at: Date.now(), v: RESOLVE_VERSION }
   if (!resolveFlush) {
     resolveFlush = setTimeout(() => { resolveFlush = null; saveResolveCache(RESOLVE_FILE, resolveCache) }, 2000)
   }
@@ -1859,23 +1882,62 @@ function rememberResolve(artist, title, hit) {
 // Мёртвые и геоблокированные ролики: запоминаем, чтобы не пробовать их снова.
 const deadVideos = (globalThis.__deadVideos ||= new Set())
 
+// Сколько помним, что трека нет на YouTube. Полчаса: за это время поиск у
+// YouTube может починиться, а повторять 78 секунд поиска на каждый клик нельзя.
+const MISS_TTL = 30 * 60 * 1000
+const NO_MATCH = 'ни один кандидат не подошёл под трек'
+
 function ytPick(artist, title, prio = YT_PRIO_PLAY) {
-  const cached = resolveCache[(artist + '|' + title).toLowerCase()]
+  const rkey = (artist + '|' + title).toLowerCase()
+  const cached = resolveCache[rkey]
   if (cached && cached.id) return Promise.resolve(cached)
+  // Уже искали и не нашли: не повторяем 78 секунд поиска.
+  if (cached && cached.miss && Date.now() - (cached.at || 0) < MISS_TTL) {
+    return Promise.reject(new Error(NO_MATCH))
+  }
   // Сначала живой процесс: он отдаёт весь список кандидатов за ~1.3 с, тогда как
   // CLI-поиск стоит 2.9 с и запускается на каждый трек заново.
   const viaDaemon = () => ytLimiter.run(async () => {
-    const r = await extractor(prio).extract({ mode: 'search', artist, title, n: 8 })
-    if (!r.ok) throw new Error(String(r.error || 'экстрактор: поиск не удался'))
-    const rows = (r.candidates || []).map((c) => ({
-      id: c.id,
-      duration: c.duration || 0,
-      title: c.title || '',
-      channel: c.channel || '',
-    }))
-    const usable = rows.filter((c) => !deadVideos.has(c.id))
-    const best = pickBest(usable, artist, title) || usable[0]
-    if (!best) throw new Error('yt-dlp: не нашёл живой ролик')
+    // Каскад запросов: «A, B — трек» целиком ytsearch не находит. Замер
+    // 2026-12-06: 9 треков из 40 (22%) не находились вообще, при этом по
+    // отдельности название находилось всегда. Порядок: как есть, первый
+    // артист, только название — от точного к широкому.
+    // Условие выхода — не «есть кандидаты», а «есть ПОДХОДЯЩИЙ кандидат»:
+    // иначе мусорная выдача по точной строке обрывала каскад, и мы играли
+    // случайный ролик, хотя по названию без артиста нашлось бы нужное.
+    let lastErr = ''
+    let tries = 0
+    let won = ''
+    let best = null
+    let usable = []
+    for (const q of ytQueryVariants(artist, title)) {
+      tries += 1
+      const r = await extractor(prio).extract({ mode: 'search', q, n: 8 })
+      if (!r.ok) { lastErr = String(r.error || ''); continue }
+      const rows = (r.candidates || []).map((c) => ({
+        id: c.id,
+        duration: c.duration || 0,
+        title: c.title || '',
+        channel: c.channel || '',
+      }))
+      usable = rows.filter((c) => !deadVideos.has(c.id))
+      best = pickBest(usable, artist, title)
+      if (best) { won = q; break }
+    }
+    // Каждый пустой поиск стоит ~0.9-1.9 с тишины. Если вариантов понадобилось
+    // больше одного, это надо видеть: иначе «10 секунд на первый трек» опять
+    // придётся разгадывать. Победивший запрос пишем тоже.
+    if (tries > 1) console.log('[yt] поиск: ' + tries + ' вариантов, победил «' + (won || 'никто') + '»')
+    // Ни один вариант не дал подходящего ролика — трек пропускаем. Раньше здесь
+    // брался usable[0], и на «Для сна» вместо музыки играл обзор проектора.
+    if (!best) {
+      // Запоминаем промах: трека нет на YouTube, повторный поиск бесполезен.
+      resolveCache[rkey] = { miss: true, at: Date.now() }
+      if (!resolveFlush) {
+        resolveFlush = setTimeout(() => { resolveFlush = null; saveResolveCache(RESOLVE_FILE, resolveCache) }, 2000)
+      }
+      throw new Error(NO_MATCH)
+    }
     const rest = usable.filter((c) => c.id !== best.id).map((c) => c.id)
     rememberResolve(artist, title, best)
     const key = (artist + '|' + title).toLowerCase()
@@ -1890,9 +1952,10 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY) {
       (err, stdout) => {
         if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
         const list = parseCandidates(stdout).filter((c) => !deadVideos.has(c.id))
-        // Лучший по оценке; если всё забраковано — первый живой: лучше сыграть, чем пропустить.
-        const best = pickBest(list, artist, title) || list[0]
-        if (!best) return reject(new Error('yt-dlp: не нашёл живой ролик'))
+        // Только подходящий ролик. «Лучше сыграть, чем пропустить» давало
+        // случайную песню вместо нужной — тишина честнее.
+        const best = pickBest(list, artist, title)
+        if (!best) return reject(new Error('yt-dlp: ни один кандидат не подошёл под трек'))
         const rest = list.filter((c) => c.id !== best.id).map((c) => c.id)
         rememberResolve(artist, title, best)
         // Альтернативы храним рядом: при отказе пробуем их, не повторяя поиск.
@@ -1935,6 +1998,9 @@ async function withFallback(artist, title, run, prio = YT_PRIO_PLAY) {
   try {
     return await tryIds([hit.id, ...(hit.alt || [])], run)
   } catch (e) {
+    // «Не нашлось» — не повод искать второй раз: результат будет тот же, а
+    // каждый круг стоит десятки секунд тишины.
+    if (String((e && e.message) || e) === NO_MATCH) throw e
     if (hit.alt && hit.alt.length) throw e
     delete resolveCache[(artist + '|' + title).toLowerCase()]
     const fresh = await ytPick(artist, title, prio)
@@ -2031,15 +2097,22 @@ function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY) {
  * yt-dlp остаётся фолбэком на случай протухшей ссылки или не-m4a формата.
  */
 function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
+  // Поиск ролика идёт ДО колбэка withFallback, поэтому раньше он вообще не
+  // попадал в трейс: «10 секунд» раскладывались на extract+fetch, которых
+  // было меньше. Теперь отсчёт от входа, а время поиска — отдельная стадия.
+  const tSearch = Date.now()
   return withFallback(artist, title, (id, done) => {
     const ckey = (artist + '|' + title).toLowerCase()
     const hit = ytUrlCache.get(ckey)
     const ready = hit && Date.now() - hit.at < 3 * 3600 * 1000 ? hit.url : ''
     // Стадии по отдельности: без них «10 секунд» не разложить на причины.
-    const t0 = Date.now()
-    const trace = { cache: 0, extract: 0, fetch: 0, ytdlp: 0, host: '', kb: 0, client: '' }
+    const t0 = tSearch
+    const trace = { search: Date.now() - tSearch, cache: 0, extract: 0, fetch: 0, ytdlp: 0, host: '', kb: 0, client: '' }
     const finish = () => {
       evictYtCache(path.dirname(out))
+      // Паспорт: какой ролик скачан. Без него чужой ролик под правильным именем
+      // живёт в кэше вечно — починка ранжирования такой файл не заменяет.
+      try { fs.writeFileSync(out + '.json', JSON.stringify({ id, v: RESOLVE_VERSION, at: Date.now() })) } catch { /* не критично */ }
       const total = Date.now() - t0
       if (total > 2500) console.log('[yt] ' + artist + ' - ' + title + ': ' + total + 'ms ' + JSON.stringify(trace))
       done(null, out)
@@ -2082,7 +2155,12 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
         return viaDirect()
       })
       .then((r) => { if (!r || !r.bytes) throw new Error('пустой файл'); finish() })
-      .catch((e) => { trace.err2 = String((e && e.message) || e).slice(0, 90); viaYtdlp() })
+      .catch((e) => {
+        trace.err2 = String((e && e.message) || e).slice(0, 90)
+        // Раньше сбой был невидим: finish() логировал только успех.
+        console.log('[yt] сбой скачивания: ' + artist + ' - ' + title + ': ' + trace.err2 + ' за ' + (Date.now() - t0) + 'ms')
+        viaYtdlp()
+      })
   }, prio)
 }
 
@@ -4486,6 +4564,40 @@ if (url.pathname === '/yt-audio') {
   fs.mkdirSync(audioDir, { recursive: true })
   const key = Buffer.from((artist + '|' + title).toLowerCase()).toString('base64url').slice(0, 60)
   const file = path.join(audioDir, key + '.m4a')
+  // Файл мог быть скачан по неверно выбранному ролику (см. паспорт в finish).
+  // Тогда под правильным именем лежит чужая песня, и отдавать её нельзя.
+  if (fs.existsSync(file)) {
+    let stale = false
+    try {
+      const stamp = JSON.parse(fs.readFileSync(file + '.json', 'utf8'))
+      const want = resolveCache[(artist + '|' + title).toLowerCase()]
+      // Версия ранжировщика в паспорте: если правила выбора менялись, старый
+      // файл мог быть скачан по неверному ролику — перекачиваем.
+      stale = !stamp || stamp.v !== RESOLVE_VERSION || Boolean(want && want.id && stamp.id !== want.id)
+    } catch {
+      // Паспорта нет — файл скачан до этой правки. Не считаем его битым:
+      // иначе первый же запуск сносит весь кэш и треки перестают влезать
+      // в бюджет. Просто поверим файлу и ниже запишем паспорт.
+      stale = false
+    }
+    if (stale) {
+      try { fs.rmSync(file, { force: true }); fs.rmSync(file + '.json', { force: true }) } catch { /* ignore */ }
+      console.log('[yt] кэш устарел: ' + artist + ' - ' + title)
+    }
+    // Паспорта нет — НЕ трогаем файл. Замер 2026-12-06: агрессивная проверка
+    // удалила весь кэш (353 МБ, 106 файлов), и половина треков перестала
+    // влезать в бюджет 14 с — пользователь получил 504 там, где раньше играло
+    // за 0.17 с. Отсутствие паспорта значит лишь «скачан до этой правки»,
+    // а не «скачан неправильно». Сверяем только когда паспорт есть.
+    if (stale === false && !fs.existsSync(file + '.json')) {
+      // Первый прогон: записываем паспорт по текущему выбору, чтобы дальше
+      // расхождение ловилось. Сам файл считаем доверенным.
+      const cur = resolveCache[(artist + '|' + title).toLowerCase()]
+      if (cur && cur.id) {
+        try { fs.writeFileSync(file + '.json', JSON.stringify({ id: cur.id, v: RESOLVE_VERSION, at: Date.now(), adopted: true })) } catch { /* ignore */ }
+      }
+    }
+  }
   if (!fs.existsSync(file)) {
     // Трек может уже качаться: прогревом (/yt-warm) или вторым запросом браузера.
     // Ждём тот же промис — второй yt-dlp не запускаем, но и не отвечаем 503:
@@ -4507,20 +4619,43 @@ if (url.pathname === '/yt-audio') {
       // вместо 4-6). Прогрев и так заполняет кэш на видимую волну.
       const resolved = fresh
       if (resolved) {
+        // Прогрессивная отдача — тот путь, которым играет приложение. Раньше он
+        // не логировался вообще (только ошибки), поэтому «10 секунд на первом
+        // треке» в логе не было видно: запись создавал лишь обычный путь.
+        const tProg = Date.now()
+        let firstByteAt = 0
         const prog = (async () => {
           let url = resolved
           let r
           try {
-            r = await streamToResponse(url, file, res, { timeout: 30000 })
+            r = await streamToResponse(url, file, res, { timeout: 30000, onFirstByte: () => { firstByteAt = Date.now() - tProg } })
           } catch (e) {
-            // 503 от CDN — ссылка протухла. Одна повторная выдача дешевле
-            // полного пути yt-dlp с поиском (1.4 с против 5-6 с).
+            // 503 от CDN или молчание дольше headerTimeout — ссылка протухла
+            // либо сервер тормозит. Одна повторная выдача дешевле полного пути
+            // yt-dlp с поиском (1.4 с против 5-6 с). Замер 2026-12-06: без
+            // срока на заголовки один такой трек стоил 9.9 с тишины.
             if (res.headersSent) throw e
+            const why = String((e && e.message) || e).slice(0, 80)
             ytUrlCache.delete((artist + '|' + title).toLowerCase())
+            // Молчание CDN — не протухшая ссылка, а медленный хост. Вторая
+            // такая же попытка с новой ссылкой снова повиснет и добавит ещё
+            // столько же: замер 2026-12-06 дал 4 + 4 с ожидания и 11.7 с на
+            // трек вместо 9.9. Поэтому при таймауте сразу уходим в обычный
+            // путь (параллельные Range-запросы), а переизвлекаем ссылку только
+            // когда CDN ответил ошибкой.
+            if (/не ответил за/.test(why)) throw e
+            const tRe = Date.now()
             url = await ytDirect(artist, title, YT_PRIO_PLAY)
-            r = await streamToResponse(url, file, res, { timeout: 30000 })
+            const reMs = Date.now() - tRe
+            r = await streamToResponse(url, file, res, { timeout: 30000, onFirstByte: () => { firstByteAt = Date.now() - tProg } })
+            const total = Date.now() - tProg
+            if (total > 2500 || firstByteAt > 1000) console.log('[yt] ' + artist + ' - ' + title + ': ' + total + 'ms ' + JSON.stringify({ mode: 'progressive-retry', why, firstByte: firstByteAt, reextract: reMs }))
+            evictYtCache(path.dirname(file))
+            return r
           }
           evictYtCache(path.dirname(file))
+          const total = Date.now() - tProg
+          if (total > 2500 || firstByteAt > 1000) console.log('[yt] ' + artist + ' - ' + title + ': ' + total + 'ms ' + JSON.stringify({ mode: 'progressive', firstByte: firstByteAt }))
           return r
         })()
         ytDownloading.set(key, prog)

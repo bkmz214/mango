@@ -50,11 +50,14 @@ def handle(req):
     if mode == 'search':
         artist = (req.get('artist') or '').strip()
         title = (req.get('title') or '').strip()
-        if not title:
+        # q — готовый запрос от хаба: он перебирает варианты (tools/yt-query.mjs),
+        # потому что «A, B — трек» целиком ytsearch не находит.
+        q = (req.get('q') or '').strip() or (artist + ' ' + title).strip()
+        if not q:
             return {'ok': False, 'error': 'нет title'}
         n = int(req.get('n') or 8)
         try:
-            info = ydl_flat.extract_info('ytsearch%d:%s' % (n, (artist + ' ' + title).strip()), download=False)
+            info = ydl_flat.extract_info('ytsearch%d:%s' % (n, q), download=False)
             entries = info.get('entries') or [] if info else []
             rows = []
             for e in entries:
