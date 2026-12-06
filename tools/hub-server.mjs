@@ -2070,8 +2070,11 @@ function evictYtCache(dir) {
 }
 
 // Сколько потоков на один трек. Замер 2026-12-05: один коннект 2.4 МБ/с,
-// четыре параллельных Range — 5.2 МБ/с.
-const YT_FETCH_PARALLEL = Number(process.env.YT_FETCH_PARALLEL || 4)
+// четыре параллельных Range — 5.2 МБ/с. Замер прошлого чата (трек 4.3 МБ):
+// 1 — 3.47, 4 — 6.40, 8 — 7.73, 16 — 8.43. Замер 2026-12-06 на этой сети:
+// 1 — 2.22, 4 — 3.20, 8 — 3.38, 16 — 3.29 (канал ~3 МБ/с, разница между
+// 4 и 8 в шуме). Восемь оставлены: на быстрой сети это +20%.
+const YT_FETCH_PARALLEL = Number(process.env.YT_FETCH_PARALLEL || 8)
 
 /** Старый путь: yt-dlp сам ищет ролик и качает одним потоком. Фолбэк. */
 function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY) {
@@ -2126,27 +2129,52 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
         finish()
       }, prio)
     }
-    const viaDirect = () => {
+    // Извлечь ссылку на аудио и запомнить её (живёт 3 часа: повторный клик,
+    // перемотка и возврат к треку больше не платят за извлечение).
+    const extractUrl = () => {
       const t = Date.now()
       return ytExtractUrl(id, ytFormat(quality), prio).then((x) => {
         trace.extract = Date.now() - t
-        // Ссылка живёт 3 часа: повторный клик, перемотка и возврат к треку
-        // больше не платят за извлечение.
         rememberUrl(artist, title, x.url)
         trace.client = x.client || ''
         trace.host = String(x.url).replace(/^https:\/\/([^/]+).*/, '$1')
         if (x.ext && x.ext !== 'm4a') throw new Error('не m4a: ' + x.ext)
-        const t2 = Date.now()
-        return parallelFetch(x.url, out, { parallel: YT_FETCH_PARALLEL, timeout: 30000 })
-          .then((r) => {
-            trace.fetch = Date.now() - t2
-            trace.kb = Math.round(r.bytes / 1024 / (Math.max(1, trace.fetch) / 1000))
-            return r
-          })
+        return x.url
       })
     }
+    // watchdog: рвать ли соединение, если нода отдаёт меньше 500 КБ за 2 с.
+    const fetchUrl = (url, watchdog) => {
+      const t2 = Date.now()
+      return parallelFetch(url, out, {
+        parallel: YT_FETCH_PARALLEL,
+        timeout: 30000,
+        // Переезд на другую ноду делает хаб (ниже, через новую ссылку), а не
+        // модуль: повтор по той же ссылке приходит на тот же rr-хост.
+        retries: 0,
+        // Сторож только на первой попытке. Если медленный весь канал, а не
+        // одна нода, рвать бессмысленно — второй попытке его уже не даём.
+        ...(watchdog ? {} : { stallMs: 0 }),
+      }).then((r) => {
+        trace.fetch = Date.now() - t2
+        trace.kb = Math.round(r.bytes / 1024 / (Math.max(1, trace.fetch) / 1000))
+        // Плохая нода: сколько раз пришлось переподключиться. Без этого
+        // в логе не видно, что детект вообще сработал.
+        if (r.restarts) trace.retry = r.restarts
+        return r
+      })
+    }
+    // Плохая нода. Повтор по той же ссылке ведёт на тот же rr-хост, поэтому
+    // просим НОВУЮ ссылку: извлечение стоит ~1.4 с против 30 с ожидания
+    // таймаута. Сработало ли — видно по trace.host и trace.retryExtract.
+    const viaDirect = () => extractUrl()
+      .then((url) => fetchUrl(url, true))
+      .catch((e) => {
+        if (!e || e.code !== 'ESLOWNODE') throw e
+        trace.retryExtract = 1
+        return extractUrl().then((url) => fetchUrl(url, false))
+      })
     const fromCache = ready
-      ? (() => { const t = Date.now(); return parallelFetch(ready, out, { parallel: YT_FETCH_PARALLEL, timeout: 30000 }).then((r) => { trace.cache = Date.now() - t; return r }) })()
+      ? (() => { const t = Date.now(); return parallelFetch(ready, out, { parallel: YT_FETCH_PARALLEL, timeout: 30000, retries: 0 }).then((r) => { trace.cache = Date.now() - t; if (r.restarts) trace.retry = r.restarts; return r }) })()
       : Promise.reject(new Error('ссылки в кэше нет'))
     fromCache
       .catch((e) => {
@@ -2158,7 +2186,9 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
       .catch((e) => {
         trace.err2 = String((e && e.message) || e).slice(0, 90)
         // Раньше сбой был невидим: finish() логировал только успех.
-        console.log('[yt] сбой скачивания: ' + artist + ' - ' + title + ': ' + trace.err2 + ' за ' + (Date.now() - t0) + 'ms')
+        // Трейс и на сбое: без него не видно, сработал ли детект плохой ноды и
+        // переезд на новую ссылку (retry, retryExtract, host).
+        console.log('[yt] сбой скачивания: ' + artist + ' - ' + title + ': ' + trace.err2 + ' за ' + (Date.now() - t0) + 'ms ' + JSON.stringify(trace))
         viaYtdlp()
       })
   }, prio)
