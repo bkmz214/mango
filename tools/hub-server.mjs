@@ -17,7 +17,8 @@ import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, buildWhy, RECENT_DAYS } from './rank.mjs'
 import { openCatalog, countTracks, countWithVectors, findByKey, findByDeezerId, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
-import { evictLru, cacheStats as dirCacheStats, capMbFromEnv } from './cache-lru.mjs'
+import { evictLru, cacheStats as dirCacheStats, capMbFromEnv, cacheFileOk, dropBadCacheFile, sharedCapBytes } from './cache-lru.mjs'
+import { measureLoudness, gainDbFor, gainFactorFor } from './loudness.mjs'
 import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
 // Вкус станции по жанрам. Вынесен из этого файла ради теста: функция уже один
@@ -130,6 +131,9 @@ function sniffImage(buf) {
 // состояние yt-кэша должно жить между запросами, а не создаваться на каждый
 const ytWarming = new Map() // key -> promise: /yt-audio ждёт прогрев, а не отвечает 503
 const ytDownloading = new Map()
+// Какие файлы кэша уже меряем на громкость: без этого каждый запрос /yt-gain
+// запускал бы свой ffmpeg на тот же трек.
+const ytGainMeasuring = new Map()
 let seq = 0
 let indexing = null
 
@@ -286,8 +290,31 @@ function ytCacheDir() {
   return path.join(audioCacheDir(), 'yt')
 }
 
+/** Сколько занято во втором каталоге кэша: yt и sc делят один потолок. */
+function otherCacheBytes(dir) {
+  const root = path.resolve(audioCacheDir())
+  const self = path.resolve(dir)
+  const other = self === path.join(root, 'yt') ? path.join(root, 'sc') : path.join(root, 'yt')
+  try { return dirCacheStats(other).bytes } catch { return 0 }
+}
+
+// Ниже этого не вытесняем, даже если второй каталог занял почти всё: кэш
+// на 30 МБ бесполезен, а трек весит в среднем 3 МБ.
+const MIN_CACHE_FLOOR = 64 * 1024 * 1024
+
+/**
+ * Вытеснение кэша yt-аудио с ОБЩИМ потолком на yt и sc.
+ *
+ * Объявлено на уровне модуля, а не внутри handle(): pruneAudioCache вызывается
+ * из таймера вне handle, и версия внутри handle давала ReferenceError —
+ * хаб падал через 5 секунд после старта.
+ */
+function evictYtCache(dir) {
+  evictLru(dir, sharedCapBytes(YT_CACHE_CAP, otherCacheBytes(dir), MIN_CACHE_FLOOR))
+}
+
 function pruneAudioCache() {
-  return evictLru(ytCacheDir(), YT_CACHE_CAP)
+  return evictYtCache(ytCacheDir())
 }
 
 /** Сколько сейчас занято и сколько разрешено — для /perf и настроек. */
@@ -2120,10 +2147,6 @@ function ytFormat(quality) {
 // Чистка после каждой загрузки — тот же объёмный LRU, что и по расписанию.
 // (Раньше здесь был второй, независимый потолок 4000 МБ — два правила на один
 // каталог конфликтовали: TTL 48 ч удалял то, что объёмное правило сохраняло.)
-function evictYtCache(dir) {
-  evictLru(dir, YT_CACHE_CAP)
-}
-
 // Сколько потоков на один трек. Замер 2026-12-05: один коннект 2.4 МБ/с,
 // четыре параллельных Range — 5.2 МБ/с. Замер прошлого чата (трек 4.3 МБ):
 // 1 — 3.47, 4 — 6.40, 8 — 7.73, 16 — 8.43. Замер 2026-12-06 на этой сети:
@@ -2168,14 +2191,33 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
     const trace = { search: Date.now() - tSearch, cache: 0, extract: 0, fetch: 0, ytdlp: 0, host: '', kb: 0, client: '' }
     // Откуда взят ролик: 'каталог' (YouTube Music) или 'видео' (каскад).
     trace.src = ytSearchSrc.get((artist + '|' + title).toLowerCase()) || ''
-    const finish = () => {
+    const finish = async () => {
+      // Тело в try: раньше хаб падал от необработанного reject в фоновой
+      // цепочке. Теперь функция асинхронная, и это стало бы легче повторить.
+      try {
       evictYtCache(path.dirname(out))
+      // Громкость меряем сразу при скачивании, а не при проигрывании.
+      // Замер 2026-12-06: медиана -7.7 LUFS при норме -14, разброс 11 дБ,
+      // поэтому без поправки каждый следующий трек играет громче предыдущего.
+      // 0.76 с на трек: на прогреве это бесплатно, на холодном пути заметно.
+      let loud = null
+      try { loud = await measureLoudness(out, { ffmpeg: C.paths.ffmpeg }) } catch { loud = null }
       // Паспорт: какой ролик скачан. Без него чужой ролик под правильным именем
       // живёт в кэше вечно — починка ранжирования такой файл не заменяет.
-      try { fs.writeFileSync(out + '.json', JSON.stringify({ id, v: RESOLVE_VERSION, at: Date.now() })) } catch { /* не критично */ }
+      try {
+        fs.writeFileSync(out + '.json', JSON.stringify({
+          id, v: RESOLVE_VERSION, at: Date.now(),
+          lufs: loud ? loud.lufs : null,
+          tp: loud ? loud.peakDbfs : null,
+        }))
+      } catch { /* не критично */ }
       const total = Date.now() - t0
       if (total > 2500) console.log('[yt] ' + artist + ' - ' + title + ': ' + total + 'ms ' + JSON.stringify(trace))
       done(null, out)
+      } catch (e) {
+        // Сбой замера или записи паспорта не должен отменять уже скачанный файл.
+        try { done(null, out) } catch { /* обработчик уже снят */ }
+      }
     }
     const viaYtdlp = () => {
       try { fs.rmSync(out, { force: true }) } catch { /* чистить нечего */ }
@@ -2183,7 +2225,7 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
       ytDownloadViaYtdlp(id, out, quality, (err) => {
         trace.ytdlp = Date.now() - t
         if (err) return done(err)
-        finish()
+        finish().catch(() => {})
       }, prio)
     }
     // Извлечь ссылку на аудио и запомнить её (живёт 3 часа: повторный клик,
@@ -2239,7 +2281,9 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
         if (ready) ytUrlCache.delete(ckey)
         return viaDirect()
       })
-      .then((r) => { if (!r || !r.bytes) throw new Error('пустой файл'); finish() })
+      // finish() не должен валить цепочку: ниже её .catch зовёт viaYtdlp()
+      // и перекачивал бы уже успешно скачанный файл из-за сбоя замера громкости.
+      .then((r) => { if (!r || !r.bytes) throw new Error('пустой файл'); return finish().catch(() => {}) })
       .catch((e) => {
         trace.err2 = String((e && e.message) || e).slice(0, 90)
         // Раньше сбой был невидим: finish() логировал только успех.
@@ -4460,12 +4504,59 @@ if (url.pathname === '/yt-warm') {
   fs.mkdirSync(audioDir, { recursive: true })
   const key = Buffer.from((artist + '|' + title).toLowerCase()).toString('base64url').slice(0, 60)
   const file = path.join(audioDir, key + '.m4a')
-  if (fs.existsSync(file)) return json(res, 200, { ready: true })
+  if (cacheFileOk(file)) return json(res, 200, { ready: true })
+  // Качается прямо сейчас — не трогаем файл: он ещё меньше порога, но живой.
   if (ytWarming.has(key) || ytDownloading.has(key)) return json(res, 200, { queued: true })
+  // Пустой файл от прошлого обрыва: убираем, иначе прогрев решит, что готово.
+  dropBadCacheFile(file)
   const warm = ytDownload(artist, title, file, url.searchParams.get('q') || 'high')
   ytWarming.set(key, warm)
   warm.catch(() => {}).finally(() => ytWarming.delete(key))
   return json(res, 200, { queued: true })
+}
+
+/**
+ * Поправка громкости для трека: сколько дБ добавить, чтобы он зазвучал на -14 LUFS.
+ *
+ * Отдаём множитель для GainNode. Данные берём из паспорта, который пишется при
+ * скачивании. Если трека в кэше нет или паспорт старый (без lufs), отвечаем
+ * factor 1 и меряем в фоне — плеер не должен ждать 0.76 с ради поправки.
+ */
+if (url.pathname === '/yt-gain') {
+  const artist = (url.searchParams.get('artist') || '').trim()
+  const title = (url.searchParams.get('title') || '').trim()
+  if (!title) return json(res, 400, { error: 'no title' })
+  const key = Buffer.from((artist + '|' + title).toLowerCase()).toString('base64url').slice(0, 60)
+  const file = path.join(audioCacheDir(), 'yt', key + '.m4a')
+  const none = { lufs: null, tp: null, db: 0, factor: 1 }
+  if (!cacheFileOk(file)) return json(res, 200, none)
+  let stamp = null
+  try { stamp = JSON.parse(fs.readFileSync(file + '.json', 'utf8')) } catch { stamp = null }
+  if (stamp && Number.isFinite(stamp.lufs)) {
+    const db = gainDbFor(stamp.lufs, Number.isFinite(stamp.tp) ? stamp.tp : null)
+    return json(res, 200, { lufs: stamp.lufs, tp: stamp.tp ?? null, db, factor: gainFactorFor(stamp.lufs, Number.isFinite(stamp.tp) ? stamp.tp : null) })
+  }
+  // Паспорта с громкостью нет: меряем в фоне и дописываем, чтобы следующий
+  // запрос (и следующее проигрывание) уже получили поправку.
+  if (!ytGainMeasuring.has(file)) {
+    const p = measureLoudness(file, { ffmpeg: C.paths.ffmpeg })
+      .then((loud) => {
+        if (!loud) return
+        try {
+          const cur = JSON.parse(fs.readFileSync(file + '.json', 'utf8'))
+          cur.lufs = loud.lufs
+          cur.tp = loud.peakDbfs
+          fs.writeFileSync(file + '.json', JSON.stringify(cur))
+        } catch {
+          // Паспорта нет — создаём минимальный, чтобы замер не потерялся.
+          try { fs.writeFileSync(file + '.json', JSON.stringify({ lufs: loud.lufs, tp: loud.peakDbfs, at: Date.now() })) } catch { /* ignore */ }
+        }
+      })
+      .catch(() => {})
+      .finally(() => ytGainMeasuring.delete(file))
+    ytGainMeasuring.set(file, p)
+  }
+  return json(res, 200, none)
 }
 
 if (url.pathname === '/yt-prepare') {
@@ -4653,7 +4744,11 @@ if (url.pathname === '/yt-audio') {
   const file = path.join(audioDir, key + '.m4a')
   // Файл мог быть скачан по неверно выбранному ролику (см. паспорт в finish).
   // Тогда под правильным именем лежит чужая песня, и отдавать её нельзя.
-  if (fs.existsSync(file)) {
+  // Качается прямо сейчас — файл не трогаем, даже если он ещё меньше порога.
+  const ytBusy = ytDownloading.has(key) || ytWarming.has(key)
+  if (!ytBusy && dropBadCacheFile(file)) {
+    // Пустой файл удалён — идём обычным путём, ниже сработает скачивание.
+  } else if (fs.existsSync(file)) {
     let stale = false
     try {
       const stamp = JSON.parse(fs.readFileSync(file + '.json', 'utf8'))
@@ -4685,7 +4780,7 @@ if (url.pathname === '/yt-audio') {
       }
     }
   }
-  if (!fs.existsSync(file)) {
+  if (!cacheFileOk(file)) {
     // Трек может уже качаться: прогревом (/yt-warm) или вторым запросом браузера.
     // Ждём тот же промис — второй yt-dlp не запускаем, но и не отвечаем 503:
     // на 503 <audio> кидает MEDIA_ERR_SRC_NOT_SUPPORTED и трек молча пропускается.

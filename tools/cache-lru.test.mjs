@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { evictLru, cacheStats, capMbFromEnv, pruneDir, DEFAULT_CAP_MB, MIN_CAP_MB } from './cache-lru.mjs'
+import { evictLru, cacheStats, capMbFromEnv, pruneDir, DEFAULT_CAP_MB, MIN_CAP_MB, MIN_CACHE_BYTES, cacheFileOk, dropBadCacheFile, sharedCapBytes } from './cache-lru.mjs'
 
 /** Временный каталог с файлами заданного размера и возраста. */
 function makeDir(specs) {
@@ -117,4 +117,144 @@ test('cacheStats: считает файлы и байты', () => {
   assert.equal(s.files, 2)
   assert.equal(s.bytes, 350)
   fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// --- годность файла кэша (баг 2026-12-06: пустой файл считался готовым треком) ---
+
+test('cacheFileOk: пустой файл — не годен', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ok-'))
+  const p = path.join(dir, 'empty.m4a')
+  fs.writeFileSync(p, '')
+  // Именно этот случай ломал воспроизведение: fs.existsSync давал true,
+  // хаб отдавал 0 байт, браузер не декодировал, играло превью.
+  assert.equal(cacheFileOk(p), false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('cacheFileOk: обрывок меньше порога — не годен', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ok-'))
+  const p = path.join(dir, 'short.m4a')
+  fs.writeFileSync(p, Buffer.alloc(MIN_CACHE_BYTES - 1, 1))
+  assert.equal(cacheFileOk(p), false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('cacheFileOk: файл на пороге и выше — годен', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ok-'))
+  const at = path.join(dir, 'at.m4a')
+  const above = path.join(dir, 'above.m4a')
+  fs.writeFileSync(at, Buffer.alloc(MIN_CACHE_BYTES, 1))
+  fs.writeFileSync(above, Buffer.alloc(MIN_CACHE_BYTES * 4, 1))
+  assert.equal(cacheFileOk(at), true)
+  assert.equal(cacheFileOk(above), true)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('cacheFileOk: нет файла — не годен, не бросает', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ok-'))
+  assert.equal(cacheFileOk(path.join(dir, 'nope.m4a')), false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('cacheFileOk: каталог вместо файла — не годен', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ok-'))
+  const sub = path.join(dir, 'sub.m4a')
+  fs.mkdirSync(sub)
+  assert.equal(cacheFileOk(sub), false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('cacheFileOk: свой порог перекрывает встроенный', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ok-'))
+  const p = path.join(dir, 'a.m4a')
+  fs.writeFileSync(p, Buffer.alloc(1000, 1))
+  assert.equal(cacheFileOk(p), false)
+  assert.equal(cacheFileOk(p, 500), true)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('dropBadCacheFile: удаляет пустой файл и его паспорт', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drop-'))
+  const p = path.join(dir, 'bad.m4a')
+  fs.writeFileSync(p, '')
+  fs.writeFileSync(p + '.json', JSON.stringify({ id: 'x' }))
+  assert.equal(dropBadCacheFile(p), true)
+  assert.equal(fs.existsSync(p), false)
+  // Паспорт без файла — мусор, который путает следующую сверку.
+  assert.equal(fs.existsSync(p + '.json'), false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('dropBadCacheFile: годный файл не трогает', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drop-'))
+  const p = path.join(dir, 'good.m4a')
+  fs.writeFileSync(p, Buffer.alloc(MIN_CACHE_BYTES * 2, 1))
+  fs.writeFileSync(p + '.json', JSON.stringify({ id: 'x' }))
+  assert.equal(dropBadCacheFile(p), false)
+  assert.equal(fs.existsSync(p), true)
+  assert.equal(fs.existsSync(p + '.json'), true)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('dropBadCacheFile: нет файла — false и без исключения', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drop-'))
+  assert.equal(dropBadCacheFile(path.join(dir, 'nope.m4a')), false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('dropBadCacheFile: не трогает файл, который ещё пишется (ниже порога)', () => {
+  // Вызывающий код обязан сам проверить «качается ли уже»: функция слепа.
+  // Тест фиксирует контракт — без этой проверки живой прогресс был бы снесён.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'drop-'))
+  const p = path.join(dir, 'growing.m4a')
+  fs.writeFileSync(p, Buffer.alloc(1024, 1))
+  assert.equal(cacheFileOk(p), false)
+  assert.equal(dropBadCacheFile(p), true)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// --- общий потолок на два каталога (yt и sc) ---
+
+test('sharedCapBytes: пустой второй каталог — весь потолок первому', () => {
+  const GB = 1024 * 1024 * 1024
+  assert.equal(sharedCapBytes(1.5 * GB, 0), 1.5 * GB)
+})
+
+test('sharedCapBytes: второй каталог вычитается', () => {
+  const MB = 1024 * 1024
+  // 1500 - 500 = 1000 МБ первому. Раньше каждый резался до полного потолка,
+  // и вдвоём они занимали два потолка — вдвое больше заявленного.
+  assert.equal(sharedCapBytes(1500 * MB, 500 * MB), 1000 * MB)
+})
+
+test('sharedCapBytes: второй каталог занял всё — работает нижняя граница', () => {
+  const MB = 1024 * 1024
+  // Без границы остался бы 0, и кэш первого каталога вычищался бы целиком.
+  assert.equal(sharedCapBytes(1500 * MB, 1500 * MB, 64 * MB), 64 * MB)
+  assert.equal(sharedCapBytes(1500 * MB, 2000 * MB, 64 * MB), 64 * MB)
+})
+
+test('sharedCapBytes: своя граница перекрывает встроенную', () => {
+  const MB = 1024 * 1024
+  assert.equal(sharedCapBytes(100 * MB, 100 * MB, 10 * MB), 10 * MB)
+})
+
+test('sharedCapBytes: мусор во втором значении считается нулём', () => {
+  const MB = 1024 * 1024
+  assert.equal(sharedCapBytes(1500 * MB, NaN), 1500 * MB)
+  assert.equal(sharedCapBytes(1500 * MB, -5), 1500 * MB)
+  assert.equal(sharedCapBytes(1500 * MB, undefined), 1500 * MB)
+})
+
+test('sharedCapBytes: нет потолка — 0, не бросает', () => {
+  assert.equal(sharedCapBytes(0, 100), 0)
+  assert.equal(sharedCapBytes(undefined, 100), 0)
+  assert.equal(sharedCapBytes(NaN, 100), 0)
+})
+
+test('дефолтный потолок — 1.5 ГБ, а не 3', () => {
+  // Замер 2026-12-06: медиана трека 3.1 МБ → 1500 МБ это ~480 треков,
+  // неделя обычного слушания. Приложение не должно весить как игра.
+  assert.equal(DEFAULT_CAP_MB, 1500)
+  assert.equal(capMbFromEnv({}), 1500)
 })

@@ -883,6 +883,31 @@ export function hubAudioUrl(artist: string, title: string, quality: 'high' | 'ec
   return HUB_BASE + '/yt-audio?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title) + '&q=' + quality
 }
 
+/**
+ * Поправка громкости трека.
+ *
+ * Замер 2026-12-06 по 236 трекам: медиана -7.7 LUFS при норме -14, разброс
+ * между треками 11 дБ, у 201 из 236 пик выше 0 dBFS. Без поправки каждый
+ * следующий трек играл громче предыдущего, и ручку крутили вручную.
+ *
+ * factor — множитель для GainNode. Если хаб ещё не мерил трек, вернётся 1:
+ * ждать 0.76 с ради поправки плеер не должен.
+ */
+export async function hubGain(artist: string, title: string): Promise<{ db: number; factor: number; lufs: number | null }> {
+  try {
+    const j = JSON.parse(await hubCall('/yt-gain?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title)))
+    const factor = Number(j.factor)
+    const db = Number(j.db)
+    return {
+      db: Number.isFinite(db) ? db : 0,
+      factor: Number.isFinite(factor) && factor > 0 ? factor : 1,
+      lufs: Number.isFinite(j.lufs) ? j.lufs : null,
+    }
+  } catch {
+    return { db: 0, factor: 1, lufs: null }
+  }
+}
+
 /** Готовый к проигрыванию URL: стрим через хаб с кэшем ссылок, без скачивания файла. */
 export function hubPlayUrl(artist: string, title: string): string {
   return HUB_BASE + '/yt-stream?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title)

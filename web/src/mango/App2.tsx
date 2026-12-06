@@ -14,7 +14,7 @@ import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from 
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubSchema, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
-  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubWarm, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
+  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubGain, hubWarm, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
   type SourceProbe, type YmState,
 } from './../api'
@@ -705,9 +705,12 @@ export default function App2() {
   // прогреваем звук следующих треков, чтобы play не ждал yt-dlp
   useEffect(() => {
     if (!queue.length) return
-    // Готовим два трека вперёд — именно ФАЙЛЫ: прогрев ссылки не помогал,
+    // Готовим ТРИ трека вперёд — именно ФАЙЛЫ: прогрев ссылки не помогал,
     // /yt-audio всё равно перезапускал yt-dlp на ~4.6 с.
-    for (let i = idx + 1; i < Math.min(idx + 3, queue.length); i++) {
+    // Три, а не восемь: при канале ~3 МБ/с докачка делит полосу с играющим
+    // треком. Три — это ~9 МБ, следующий трек нужен через минуты, и прогрев
+    // успевает. Восемь в чате №23 забирали полосу и первый трек ждал 10 с.
+    for (let i = idx + 1; i < Math.min(idx + 4, queue.length); i++) {
       const it = queue[i]
       if (it?.songId || !it?.title) continue
       hubWarm(it.artist || '', it.title).catch(() => {})
@@ -771,6 +774,11 @@ export default function App2() {
   const ctxRef = useRef<AudioContext | null>(null)
   const filtersRef = useRef<BiquadFilterNode[]>([])
   const gainRef = useRef<GainNode | null>(null)
+  // Поправка громкости текущего трека (1 = без поправки). Отдельно от `pre`:
+  // pre — ручка пользователя, она не должна сбрасываться при смене трека.
+  const normRef = useRef(1)
+  // true, когда играет волна или станция: там превью запрещено (см. onError).
+  const stationModeRef = useRef(false)
   const recentRef = useRef<string[]>([])
   recentRef.current = recent
   const queryRef = useRef('')
@@ -979,7 +987,7 @@ export default function App2() {
   useEffect(() => {
     if (eqOn) ensureGraph()
     filtersRef.current.forEach((f, i) => { f.gain.value = eqOn ? eq[i] : 0 })
-    if (gainRef.current) gainRef.current.gain.value = pre
+    if (gainRef.current) gainRef.current.gain.value = pre * normRef.current
   }, [eq, eqOn, pre])
 
   // настройки в localStorage + тема на корне
@@ -1025,6 +1033,18 @@ export default function App2() {
     ;(async () => {
       try {
         let url = ''
+        // Поправка громкости: спрашиваем ДО старта, а не после. Ответ локальный
+        // и дешёвый (паспорт файла), зато громкость не прыгнет через полсекунды
+        // после начала — прыжок слышен хуже, чем 20 мс ожидания.
+        normRef.current = 1
+        if (current.artist && current.title) {
+          const g = await hubGain(current.artist, current.title).catch(() => null)
+          if (cancel) return
+          if (g && Number.isFinite(g.factor) && g.factor > 0) {
+            normRef.current = g.factor
+            if (gainRef.current) gainRef.current.gain.value = pre * normRef.current
+          }
+        }
         if (current.songId) {
           url = streamUrl(current.songId)
         } else if (current.scUrl) {
@@ -1046,7 +1066,8 @@ export default function App2() {
           // первые байты, но на медленном канале обрывается.
           streamFallbackRef.current = current.key
         }
-        if (!url && current.preview) {
+        // В станции/волне превью не играем: там есть следующий трек.
+        if (!url && current.preview && !stationModeRef.current) {
           url = current.preview
           // Превью помечаем: 30 секунд против 4 минут — это не прослушивание.
           // Раньше превью доигрывало до конца и писало finish с весом 1.0,
@@ -1151,6 +1172,10 @@ export default function App2() {
   // Волна — это очередь, которую можно продолжать. Флаг нужен, чтобы догрузка
   // не подмешивала /wave в плейлист или в результаты поиска.
   const [waveQueue, setWaveQueue] = useState(false)
+  // Ставим ref синхронно вместе с состоянием. Через useEffect нельзя: эффект
+  // воспроизведения объявлен РАНЬШЕ и на первом треке станции успел бы
+  // отработать со старым значением — превью на первом треке проскочило бы.
+  const setStationMode = (v: boolean) => { stationModeRef.current = v; setWaveQueue(v) }
 
   // Ползунок новизны: 0 — строго по вкусу, 1 — исследовать. Переживает перезапуск.
   const [novelty, setNovelty] = useState<number>(() => waveNovelty())
@@ -1183,7 +1208,7 @@ export default function App2() {
       setQueue(fresh.length >= 8 ? fresh : items)
       waveDeadRef.current = false
       setWaveError('')
-      setWaveQueue(true)
+      setStationMode(true)
       setIdx(0); setPlaying(true); setTab('wave')
     } finally { setWaveLoading(false) }
   }
@@ -1203,7 +1228,7 @@ export default function App2() {
       // Волна по треку идёт своим путём — старая пометка деградации к ней не относится.
       setWaveDegraded(null)
       waveDeadRef.current = false
-      setWaveQueue(true)
+      setStationMode(true)
       setQueue(r.map(hubToItem)); setIdx(0); setPlaying(true); setTab('wave')
       setNote('')
     } catch { setNote('Не получилось собрать волну по треку') } finally { setWaveLoading(false) }
@@ -1335,7 +1360,7 @@ export default function App2() {
     if (current && list[i]?.key !== current.key) skipEarly(current)
     setQueue(list); setIdx(i); setPlaying(true)
     // Не волна: догрузка не должна подмешивать сюда треки из /wave.
-    setWaveQueue(false)
+    setStationMode(false)
   }
   function next(fromUser = false) {
     if (!queue.length) return
@@ -1439,7 +1464,7 @@ export default function App2() {
       const t = arr[i]; arr[i] = arr[j]; arr[j] = t
     }
     setShuffleOn(true)
-    setWaveQueue(false)
+    setStationMode(false)
     setQueue(arr); setIdx(0); setPlaying(true); setTab('library')
     setNote('Перемешано всё: ' + arr.length + ' треков')
   }
@@ -1481,9 +1506,12 @@ export default function App2() {
     if (stallRef.current) clearTimeout(stallRef.current)
     const key = current?.key || ''
     // поток каталога/волны может ещё готовиться на хабе (503 busy): до 3 переподключений
+    // В станции — одно: там 3 попытки дали бы 12 с тишины перед пропуском,
+    // а следующий трек уже готов. Превью мы убрали, значит ждать нечего.
+    const maxRetries = stationModeRef.current ? 1 : 3
     if (key && !current?.songId) {
       if (retryRef.current.key !== key) retryRef.current = { key, n: 0 }
-      if (retryRef.current.n < 3) {
+      if (retryRef.current.n < maxRetries) {
         retryRef.current.n++
         setNote(msg + ' — переподключаюсь')
         setPlaying(true)
@@ -1799,7 +1827,7 @@ export default function App2() {
         playlistId: p.id,
       })
       waveDeadRef.current = false
-      setWaveQueue(true)
+      setStationMode(true)
       setQueue(r.map(hubToItem)); setIdx(0); setPlaying(true); setTab('wave'); setSongOpen(null)
       // Тост не нужен: источник волны уже виден в кикере и в затравке рядом с кнопкой.
       setNote('')
@@ -2000,7 +2028,7 @@ export default function App2() {
     setWaveDegraded(null)
     setWaveSeed({ kind: 'station', artist: '', title: st.name, stationId: st.id })
     waveDeadRef.current = false
-    setWaveQueue(true)
+    setStationMode(true)
     setIdx(0); setPlaying(true)
     setNote('')
   }
@@ -3019,6 +3047,9 @@ export default function App2() {
               })()
               return
             }
+            // Станция: превью не играем, трек пропускается. failAudio ниже
+            // сделает одну попытку (хаб мог быть занят), потом next().
+            if (stationModeRef.current) { failAudio('Трек не открылся — дальше'); return }
             if (current?.preview && a.src !== current.preview) {
               a.src = current.preview
               a.play().catch((e) => { if (e?.name !== 'AbortError') setPlaying(false) })
