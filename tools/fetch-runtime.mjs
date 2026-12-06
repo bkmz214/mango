@@ -40,6 +40,7 @@ export const paths = (dir) => ({
   ffprobe: path.join(dir, WIN ? 'ffprobe.exe' : 'ffprobe'),
   python: path.join(dir, 'python', WIN ? 'python.exe' : 'bin/python3'),
   ytDlp: path.join(dir, 'python', 'Lib', 'site-packages', 'yt_dlp'),
+  ytMusic: path.join(dir, 'python', 'Lib', 'site-packages', 'ytmusicapi'),
   manifest: path.join(dir, '.runtime.json'),
 })
 
@@ -115,6 +116,9 @@ export function downloadPlan({ dir = null } = {}) {
   }
   // yt-dlp: качаем только вместе со своим Python — систему не трогаем никогда.
   if (st.missing.includes('ytdlp') && st.python.installed && !ytDlpVersion(paths(d).python)) plan.push('ytdlp')
+  // Каталог: нужен только там, где уже есть рабочий Python с yt-dlp.
+  const py = paths(d).python
+  if (st.python.installed && ytDlpVersion(py) && !isDir(paths(d).ytMusic)) plan.push('ytmusic')
   return { dir: d, plan, status: st }
 }
 
@@ -213,6 +217,29 @@ function ensureYtDlp(d, { force, log }) {
 }
 
 /**
+ * ytmusicapi: каталог YouTube Music. Необязателен — без него хаб ищет по
+ * видео, как раньше. Ставим отдельно от yt-dlp, чтобы уже установленное
+ * приложение получило пакет без перекачки всего Python.
+ */
+function ensureYtMusic(d, { force, log }) {
+  const p = paths(d)
+  if (!isFile(p.python)) throw new Error('нет Python — сначала он')
+  if (!force && isDir(p.ytMusic)) return 'уже есть'
+  const candidates = [
+    path.join(ROOT, 'embedder', '.venv', WIN ? 'Scripts/python.exe' : 'bin/python'),
+    process.env.PYTHON || '',
+    WIN ? 'C:\\Python313\\python.exe' : 'python3',
+  ].filter(Boolean)
+  const pip = candidates.find(isFile)
+  if (!pip) throw new Error('не нашёл Python с pip, чтобы поставить ytmusicapi')
+  log('ставлю ytmusicapi…')
+  execFileSync(pip, ['-m', 'pip', 'install', '--no-input', '--no-cache-dir', '--target', path.join(p.dir, 'python', 'Lib', 'site-packages'), '--upgrade', 'ytmusicapi'], { stdio: 'ignore', timeout: 600000 })
+  if (!isDir(p.ytMusic)) throw new Error('ytmusicapi не появился после установки')
+  writeManifest(d, { ytmusicapi: 'installed' })
+  return 'ytmusicapi'
+}
+
+/**
  * Докачать недостающее. Ничего не делает, если всё на месте (и не просили force).
  * Возвращает состояние после работы — тем же объектом, что runtimeStatus.
  */
@@ -225,6 +252,11 @@ export async function ensureRuntime({ dir = null, force = false, log = () => {} 
   if (need.includes('ffmpeg')) done.push(['ffmpeg', await ensureFfmpeg(d, { force, log })])
   if (need.includes('python')) done.push(['python', await ensurePython(d, { force, log })])
   if (need.includes('ytdlp')) done.push(['ytdlp', ensureYtDlp(d, { force, log })])
+  // Каталог необязателен: его отсутствие не должно валить установку.
+  if (need.includes('ytmusic')) {
+    try { done.push(['ytmusicapi', ensureYtMusic(d, { force, log })]) }
+    catch (e) { log('ytmusicapi не поставился: ' + String(e.message || e).slice(0, 120)) }
+  }
   log(done.map(([k, v]) => `${k}: ${v}`).join(' · '))
   return runtimeStatus({ dir: d })
 }

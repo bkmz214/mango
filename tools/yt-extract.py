@@ -29,6 +29,23 @@ ydl = yt_dlp.YoutubeDL(OPTS)
 FLAT = dict(OPTS, extract_flat='in_playlist')
 ydl_flat = yt_dlp.YoutubeDL(FLAT)
 
+# YouTube Music: поиск по каталогу. Отдельный путь, потому что каталог знает
+# артистов списком и находит то, чего нет в выдаче по видео. Замер 2026-12-06:
+# каталог отвечает за ~0.6 с против ~2.0 с у каскада по видео.
+#
+# Пакет необязателен. Если его нет (старая сборка, чужая машина), режим честно
+# отвечает ok:false, и хаб молча уходит на обычный поиск — воспроизведение
+# не ломается.
+YTM = None
+
+
+def ytm_client():
+    global YTM
+    if YTM is None:
+        from ytmusicapi import YTMusic  # импорт здесь: без пакета модуль работает
+        YTM = YTMusic()
+    return YTM
+
 def emit(obj):
     # Windows отдаёт stdout в cp1251, а в названиях роликов бывают эмодзи —
     # без этой строки ответ падал с UnicodeEncodeError и трек молча терялся.
@@ -47,6 +64,33 @@ def handle(req):
     # Поиск кандидатов: отдаём весь список, выбор делает hub (там правила
     # ранжирования и кэш мёртвых роликов). Иначе 8 кандидатов отдаются за
     # один процесс вместо одного CLI-вызова на каждую попытку.
+    if mode == 'ytm':
+        artist = (req.get('artist') or '').strip()
+        title = (req.get('title') or '').strip()
+        if not (artist or title):
+            return {'ok': False, 'error': 'нет artist/title'}
+        n = int(req.get('n') or 8)
+        try:
+            res = ytm_client().search((artist + ' ' + title).strip(), filter='songs', limit=n)
+            rows = []
+            for it in res or []:
+                if not it.get('videoId'):
+                    continue
+                arts = [a.get('name') if isinstance(a, dict) else str(a)
+                        for a in (it.get('artists') or [])]
+                rows.append({
+                    'id': it.get('videoId'),
+                    'duration': it.get('duration_seconds'),
+                    'title': it.get('title') or '',
+                    # Канал в ответе каталога — список артистов. Склеиваем в
+                    # строку: правила выбора (yt-resolve.mjs) работают со
+                    # строкой и одинаково судят оба источника.
+                    'channel': ', '.join([a for a in arts if a]),
+                })
+            return {'ok': True, 'candidates': rows, 'ms': int((time.time() - t0) * 1000)}
+        except Exception as e:  # noqa: BLE001 — нет пакета или сеть: это не смертельно
+            return {'ok': False, 'error': str(e)[:200], 'ms': int((time.time() - t0) * 1000)}
+
     if mode == 'search':
         artist = (req.get('artist') or '').strip()
         title = (req.get('title') or '').strip()

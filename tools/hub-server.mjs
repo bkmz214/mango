@@ -1885,6 +1885,40 @@ const deadVideos = (globalThis.__deadVideos ||= new Set())
 // Сколько помним, что трека нет на YouTube. Полчаса: за это время поиск у
 // YouTube может починиться, а повторять 78 секунд поиска на каждый клик нельзя.
 const MISS_TTL = 30 * 60 * 1000
+
+// Источник поиска. Замер 2026-12-06 (40 треков, две волны): каталог YouTube
+// Music попадает 32 раза, поиск по видео 30, а вместе — 39. Промахи разные,
+// поэтому сначала каталог (0.6 с против 2.0 с), при промахе — прежний каскад.
+// Каталог необязателен: нет пакета в bin/python — флаг падает, всё работает
+// по-старому, как до этой правки.
+const YT_SEARCH_SOURCE = process.env.YT_SEARCH_SOURCE || 'hybrid'
+// Каталог ответил «нет пакета/сеть» — второй раз не пробуем полчаса.
+const ytmState = (globalThis.__ytmState ||= { downUntil: 0 })
+// Кто нашёл ролик — каталог или поиск по видео. Нужно для лога: без этой
+// отметки не видно, работает ли гибрид вообще.
+const ytSearchSrc = (globalThis.__ytSearchSrc ||= new Map())
+
+// Кандидаты из каталога YouTube Music. Пустой массив — каталог недоступен:
+// воспроизведение не должно зависеть от необязательного пакета.
+function ytmCandidates(artist, title, prio) {
+  if (YT_SEARCH_SOURCE === 'video') return Promise.resolve([])
+  if (Date.now() < ytmState.downUntil) return Promise.resolve([])
+  return ytLimiter.run(async () => {
+    const r = await extractor(prio).extract({ mode: 'ytm', artist, title, n: 8 })
+    if (!r.ok) {
+      // Нет пакета или сеть отвалилась: не долбим каталог на каждом треке.
+      ytmState.downUntil = Date.now() + MISS_TTL
+      console.log('[yt] каталог недоступен, поиск по видео: ' + String(r.error || '').slice(0, 90))
+      return []
+    }
+    return (r.candidates || []).map((c) => ({
+      id: c.id,
+      duration: c.duration || 0,
+      title: c.title || '',
+      channel: c.channel || '',
+    }))
+  }, prio)
+}
 const NO_MATCH = 'ни один кандидат не подошёл под трек'
 
 function ytPick(artist, title, prio = YT_PRIO_PLAY) {
@@ -1898,6 +1932,23 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY) {
   // Сначала живой процесс: он отдаёт весь список кандидатов за ~1.3 с, тогда как
   // CLI-поиск стоит 2.9 с и запускается на каждый трек заново.
   const viaDaemon = () => ytLimiter.run(async () => {
+    // Первый заход — каталог YouTube Music. Он отвечает за ~0.6 с и знает
+    // артистов списком, поэтому на «A, B — трек» не спотыкается. Промахи у
+    // каталога и у поиска по видео РАЗНЫЕ: вместе 39 треков из 40 против
+    // 30-32 поодиночке, поэтому каскад ниже остаётся фолбэком.
+    if (YT_SEARCH_SOURCE !== 'video') {
+      const rows = (await ytmCandidates(artist, title, prio)).filter((c) => !deadVideos.has(c.id))
+      const best = rows.length ? pickBest(rows, artist, title) : null
+      if (best) {
+        if (ytSearchSrc.size > 500) ytSearchSrc.clear()
+        ytSearchSrc.set((artist + '|' + title).toLowerCase(), 'каталог')
+        const rest = rows.filter((c) => c.id !== best.id).map((c) => c.id)
+        rememberResolve(artist, title, best)
+        const key = (artist + '|' + title).toLowerCase()
+        if (resolveCache[key]) resolveCache[key].alt = rest
+        return { ...best, alt: rest }
+      }
+    }
     // Каскад запросов: «A, B — трек» целиком ytsearch не находит. Замер
     // 2026-12-06: 9 треков из 40 (22%) не находились вообще, при этом по
     // отдельности название находилось всегда. Порядок: как есть, первый
@@ -1928,6 +1979,10 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY) {
     // больше одного, это надо видеть: иначе «10 секунд на первый трек» опять
     // придётся разгадывать. Победивший запрос пишем тоже.
     if (tries > 1) console.log('[yt] поиск: ' + tries + ' вариантов, победил «' + (won || 'никто') + '»')
+    if (best) {
+      if (ytSearchSrc.size > 500) ytSearchSrc.clear()
+      ytSearchSrc.set((artist + '|' + title).toLowerCase(), 'видео')
+    }
     // Ни один вариант не дал подходящего ролика — трек пропускаем. Раньше здесь
     // брался usable[0], и на «Для сна» вместо музыки играл обзор проектора.
     if (!best) {
@@ -2111,6 +2166,8 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
     // Стадии по отдельности: без них «10 секунд» не разложить на причины.
     const t0 = tSearch
     const trace = { search: Date.now() - tSearch, cache: 0, extract: 0, fetch: 0, ytdlp: 0, host: '', kb: 0, client: '' }
+    // Откуда взят ролик: 'каталог' (YouTube Music) или 'видео' (каскад).
+    trace.src = ytSearchSrc.get((artist + '|' + title).toLowerCase()) || ''
     const finish = () => {
       evictYtCache(path.dirname(out))
       // Паспорт: какой ролик скачан. Без него чужой ролик под правильным именем
