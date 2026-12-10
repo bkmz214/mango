@@ -549,6 +549,9 @@ export default function App2() {
   const [searched, setSearched] = useState(false)
 
   const [lib, setLib] = useState<Song[]>([])
+  // Отдельное состояние сбоя: «библиотека пустая» и «библиотека не отдалась»
+  // не должны выглядеть одинаково (баг 2026-12-10: 0 треков без объяснения).
+  const [libError, setLibError] = useState('')
   const [albums, setAlbums] = useState<Album[]>([])
   const [pls, setPls] = useState<Playlist[]>([])
   const [plOpen, setPlOpen] = useState<Playlist | null>(null)
@@ -901,17 +904,28 @@ export default function App2() {
     setOnline(okPing)
     if (!okPing) return
     try {
-      const res = await Promise.allSettled([albumList('random', 18), playlists(), getAllSongs().catch(() => [] as Song[]), getStarred().catch(() => [] as Song[])])
+      // Без .catch(() => []): сбой не должен выглядеть как пустая библиотека.
+      // Раньше reject превращался в fulfilled [] → setLib([]) стирал список
+      // молча, и ни ошибки, ни «Повторить» не появлялось (баг 2026-12-10).
+      const res = await Promise.allSettled([albumList('random', 18), playlists(), getAllSongs(), getStarred()])
       if (!mountedRef.current) return
       const [a, p, songs, st] = res
       if (a.status === 'fulfilled') setAlbums(a.value)
       if (p.status === 'fulfilled') setPls(p.value)
-      if (songs.status === 'fulfilled') setLib(songs.value)
-      const starList = st.status === 'fulfilled' ? st.value : []
-      const map: Record<string, boolean> = {}
-      for (const s of starList) map[s.id] = true
-      setStars(map)
-      setLikedList(starList)
+      if (songs.status === 'fulfilled') {
+        setLib(songs.value)
+        setLibError('')
+      } else {
+        // Прежний список оставляем: показать «0 треков» при живом сервере — хуже ошибки.
+        setLibError('Библиотека не загрузилась: ' + (String((songs.reason && songs.reason.message) || songs.reason || 'сеть')))
+      }
+      if (st.status === 'fulfilled') {
+        const starList = st.value
+        const map: Record<string, boolean> = {}
+        for (const s of starList) map[s.id] = true
+        setStars(map)
+        setLikedList(starList)
+      }
       if (res.every((x) => x.status === 'rejected')) setNote('Navidrome не отдал библиотеку')
     } catch (e) { setNote(String(e)) }
   }
@@ -2700,6 +2714,12 @@ export default function App2() {
                   <b>Navidrome не отвечает.</b>
                   <span>Библиотека не удалена — сервер просто не запущен. Волна и поиск работают.</span>
                   <button className="btn" onClick={async () => { setNote('Проверяю Navidrome…'); await loadLibrary(); setNote('') }}>Повторить</button>
+                </div>
+              )}
+              {!!libError && (
+                <div className="net-err" role="alert">
+                  <span>{libError}</span>
+                  <button className="btn" onClick={() => { setLibError(''); void loadLibrary() }}>Повторить</button>
                 </div>
               )}
               <div className="rail-head"><div className="rail-title">Альбомы</div><div className="rail-more">{albums.length}</div></div>

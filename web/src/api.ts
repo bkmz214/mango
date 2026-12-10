@@ -330,11 +330,27 @@ export async function allSongs(size = 200): Promise<Song[]> {
   return r?.randomSongs?.song ?? []
 }
 
+/**
+ * Ответ Navidrome или заглушка «сбой». `nd()` отдаёт `{}`, когда пришёл не JSON
+ * (500 от прокси, HTML-страница ошибки), и `{ status: 'failed' }` при ошибке
+ * Subsonic. Настоящий ответ всегда несёт `status`, даже у пустой библиотеки.
+ * Без этой проверки сбой превращался в пустой список и стирал библиотеку молча.
+ */
+function assertNd(r: any, what: string) {
+  if (!r || typeof r !== 'object' || typeof r.status !== 'string') {
+    throw new Error('Navidrome не ответил: ' + what)
+  }
+  if (r.status === 'failed') {
+    throw new Error('Navidrome: ' + ((r.error && r.error.message) || what))
+  }
+  return r
+}
+
 /** Вся библиотека по альбомам: search3 в Navidrome бывает пуст, а getAlbumList2 работает всегда. */
 export async function getAllSongs(): Promise<Song[]> {
   const albums: Album[] = []
   for (let offset = 0; offset < 4000; offset += 500) {
-    const r = await nd('getAlbumList2', { type: 'alphabeticalByName', size: 500, offset })
+    const r = assertNd(await nd('getAlbumList2', { type: 'alphabeticalByName', size: 500, offset }), 'список альбомов')
     const part: Album[] = r?.albumList2?.album ?? []
     albums.push(...part)
     if (part.length < 500) break
@@ -770,7 +786,7 @@ export function featureKey(artist?: string, title?: string): string {
 }
 
 export async function getStarred(): Promise<Song[]> {
-  const r = await nd('getStarred2')
+  const r = assertNd(await nd('getStarred2'), 'избранное')
   return r?.starred2?.song ?? []
 }
 
