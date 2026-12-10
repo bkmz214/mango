@@ -5,6 +5,7 @@ import path from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { cfg } from './config.mjs'
+import { readYmToken, verifyBySound } from './track-verify.mjs'
 
 const run = promisify(execFile)
 // Пути и бинари — из настроек: data/config.json, env или автопоиск (tools/config.mjs).
@@ -665,12 +666,14 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
   }
   if (dlErr) throw dlErr
 
-  // Проверка «а то ли скачалось» ДО записи в библиотеку. Замер 2026-12-10:
-  // из 48 файлов 10 оказались чужими треками с верным названием в имени —
-  // например, «nashi - ENIGMA» весом 306 с против 102.6 с у источника.
-  // Название и обложка при этом совпадали, поэтому ничто не мешало подмене
-  // дойти до диска. Сверяем длительность с источником; расхождение больше
-  // допуска — это другой трек, и класть его в библиотеку нельзя.
+  // Проверка «а то ли скачалось» ДО записи в библиотеку.
+  //
+  // Две заслонки, и обе нужны. Первая — длительность: замер 2026-12-10, из 48
+  // файлов 10 оказались чужими (ENIGMA 306 с против 102.6 у источника).
+  // Вторая — звук: подделка с верным названием, артистом и длиной первую
+  // заслонку проходит (GoldZoro 183/183, NIGHTFXRCE 113/113 — и оба чужие).
+  // Метаданные такое не ловят, только огибающая. Замер: верные 0.95-0.998,
+  // подмены 0.33-0.50, порог 0.75. Подробности — docs/AUDIO-FINGERPRINT-MEASUREMENT.md.
   if (meta.duration) {
     const gotDur = await probeDuration(raw)
     const wantDur = Number(meta.duration)
@@ -679,6 +682,34 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
       fs.rmSync(raw, { force: true })
       throw new Error('скачалось не то: ' + gotDur.toFixed(1) + ' с вместо ' + wantDur.toFixed(1) + ' с (допуск ' + tol.toFixed(0) + ' с)')
     }
+  }
+
+  // Звук сверяем всегда, а не только при расхождении длительности: именно
+  // совпавшая длина и была дырой. Эталон — полный трек из Яндекса (не превью:
+  // у перкуссивной музыки превью не даёт разделения). Нет токена или эталона —
+  // проверка невозможна, и это честно помечается, а не выдаётся за успех.
+  if (meta.duration) {
+    const token = readYmToken(cfg())
+    const sound = await verifyBySound({
+      file: raw,
+      artist: cleanA,
+      title: cleanT,
+      token,
+      ffmpeg: FF,
+      workDir: path.join(STAGING, '.ref'),
+    })
+    if (sound.verdict === 'different') {
+      // Не удаляем молча: подмена переименовывается и остаётся для разбора.
+      const bad = path.join(LIBRARY, base + '.mp3.bad-' + new Date().toISOString().slice(0, 10).replace(/-/g, ''))
+      try {
+        fs.mkdirSync(LIBRARY, { recursive: true })
+        fs.copyFileSync(raw, bad)
+      } catch { /* копия не удалась — ниже всё равно отказ */ }
+      fs.rmSync(raw, { force: true })
+      throw new Error('скачался другой трек: ' + sound.reason + ' (копия: ' + path.basename(bad) + ')')
+    }
+    if (sound.verdict === 'same') onLog('звук совпал: ' + sound.score.toFixed(3))
+    else onLog('звук не проверен: ' + sound.reason)
   }
 
   const final = path.join(LIBRARY, base + '.mp3')

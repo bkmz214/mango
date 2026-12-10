@@ -6,7 +6,7 @@
 // то есть порог 0.70 стоит между ними с большим запасом.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { DUR_SUSPECT_SEC, AUDIO_MATCH_MIN, audioSimilarity, audit } from './library-audit.mjs'
+import { DUR_SUSPECT_SEC, AUDIO_MATCH_MIN, audioSimilarity, audit, ymFileUrl } from './library-audit.mjs'
 
 test('порог расхождения длительности — секунды, а не доли', () => {
   assert.ok(DUR_SUSPECT_SEC >= 1, 'слишком строго: slowed-версии дадут ложные подозрения')
@@ -23,3 +23,30 @@ test('функции экспортированы и вызываемы', () => 
   assert.equal(typeof audioSimilarity, 'function')
   assert.equal(typeof audit, 'function')
 })
+
+// --- сборка ссылки на файл из download-info ---
+// Баг 2026-12-10: здесь читался тег <p>, которого в XML нет. Подставлялось
+// "undefined", nginx отвечал 410, и это списали на троттлинг Яндекса. Инструмент
+// полдня не мог скачать ни один эталон, а выглядело как блокировка.
+
+test('ymFileUrl: собирает host/get-mp3/s/ts+path', () => {
+  const url = ymFileUrl({ host: 'mds.storage.yandex.net', s: 'abc', ts: '123', path: '/rmusic/X' })
+  assert.equal(url, 'https://mds.storage.yandex.net/get-mp3/abc/123/rmusic/X')
+});
+
+test('ymFileUrl: aac даёт get-aac', () => {
+  const url = ymFileUrl({ host: 'h', s: 's', ts: 't', path: '/p' }, 'aac')
+  assert.ok(url.includes('/get-aac/'), url)
+});
+
+test('ymFileUrl: нет path — пустая строка, а не "undefined" в URL', () => {
+  // Ровно этот случай и давал 410: тег <p> отсутствует, get('p') → undefined.
+  assert.equal(ymFileUrl({ host: 'h', s: 's', ts: 't' }), '')
+  assert.equal(ymFileUrl({ host: 'h', s: 's', ts: 't', path: '' }), '')
+});
+
+test('ymFileUrl: пустые части — отказ, а не битая ссылка', () => {
+  assert.equal(ymFileUrl({}), '')
+  assert.equal(ymFileUrl(null), '')
+  assert.equal(ymFileUrl({ host: 'h', s: '', ts: 't', path: '/p' }), '')
+});

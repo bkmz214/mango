@@ -62,6 +62,29 @@ async function ymSearch(text, token) {
   return (j.result?.tracks?.results || [])[0] || null
 }
 
+/**
+ * Собирает ссылку на файл из XML download-info.
+ *
+ * Формат: `<host>/get-mp3/<s>/<ts><path>`. Именно `<path>`, а не `<p>`:
+ * тега `<p>` в ответе нет вовсе, и подстановка пустого значения давала URL с
+ * "undefined" на конце — nginx отвечал 410, и это выглядело как троттлинг
+ * Яндекса. Замер 2026-12-10: с `<path>` приходит 4.1 МБ mp3, статус 200.
+ * Тот же формат используется в ym-import.mjs, где скачивание работало всегда.
+ *
+ * @param {{host?: string, s?: string, ts?: string, path?: string}} parts
+ * @param {string} ext  mp3 или aac
+ * @returns {string} пустая строка, если части не собрались
+ */
+export function ymFileUrl(parts, ext = 'mp3') {
+  const host = parts && parts.host
+  const s = parts && parts.s
+  const ts = parts && parts.ts
+  const p = parts && parts.path
+  // Любая пустая часть — битый URL; лучше явный отказ, чем запрос в никуда.
+  if (!host || !s || !ts || !p) return ''
+  return `https://${host}/get-${ext}/${s}/${ts}${p}`
+}
+
 async function ymDownload(trackId, albumId, out, token, attempts = 4) {
   for (let a = 0; a < attempts; a += 1) {
     try {
@@ -76,9 +99,9 @@ async function ymDownload(trackId, albumId, out, token, attempts = 4) {
       const xml = await (await fetch(chosen.downloadInfoUrl)).text()
       const get = (t) => (xml.match(new RegExp('<' + t + '>([^<]+)</' + t + '>')) || [])[1]
       const ext = chosen.codec === 'mp3' ? 'mp3' : 'aac'
-      const url = `https://${get('host')}/get-${ext}/${get('s')}/${get('ts')}${get('p')}`
-      const res = await fetch(url)
-      // 410 — троттлинг Яндекса после серии запросов. Лечится паузой и повтором.
+      const url = ymFileUrl({ host: get('host'), s: get('s'), ts: get('ts'), path: get('path') }, ext)
+      if (!url) throw new Error('download-info без host/s/ts/path')
+      const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } })
       if (!res.ok) throw new Error('download ' + res.status)
       fs.writeFileSync(out, Buffer.from(await res.arrayBuffer()))
       return true
