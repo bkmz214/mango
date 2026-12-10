@@ -131,7 +131,43 @@ export async function pickVideo(query, wantTitle, wantArtists, wantDur) {
   }
   if (!cands.length) return null
   cands.sort((a, b) => scoreCandidate(b, wantTitle, wantArtists, wantDur) - scoreCandidate(a, wantTitle, wantArtists, wantDur))
-  return cands[0]
+  return candidateConfident(cands[0], wantTitle, wantArtists, wantDur) ? cands[0] : null
+}
+
+/**
+ * Есть ли уверенность, что кандидат — это тот самый трек.
+ *
+ * Зачем порог. Раньше pickVideo возвращал cands[0] без проверки: если все шесть
+ * кандидатов чужие, в библиотеку ложился «наименее далёкий из плохих». Так
+ * появились файлы с верным названием и чужой музыкой — замер 2026-12-10, 10 из
+ * 48. Имя и обложка подмену не выдают, поэтому решать должно совпадение слов.
+ *
+ * Правила намеренно мягкие: у slowed-версий и ремастеров название бывает
+ * переставлено. Отсекаем только заведомо чужое.
+ */
+export function candidateConfident(cand, wantTitle, wantArtists, wantDur) {
+  if (!cand) return false
+  const ct = tokens(cand.title)
+  const tt = tokens(wantTitle)
+  const titleHits = tt.length ? tt.filter((w) => ct.includes(w)).length / tt.length : 1
+  let artistHits = 0
+  for (const a of wantArtists || []) {
+    const at = tokens(a)
+    if (at.length && at.every((w) => ct.includes(w))) artistHits += 1
+  }
+  // Название не совпало ни одним словом — это не тот трек, что бы там ни было
+  // с темпом и длительностью.
+  if (tt.length && titleHits === 0) return false
+  // Длительность мимо допуска — это другая версия или другой трек. Допуск 15%
+  // и не меньше 15 с: у slowed-версий длина отличается законно, но источник
+  // уже описывает именно ту версию, которую просят, поэтому сверять есть с чем.
+  // Замер: NBA x MYLANCORE — 164.6 с против 130.9 с (26%), ENIGMA — 306 против
+  // 102.6 (198%). Порог 35% пропускал первое.
+  const durOff = wantDur && cand.duration ? Math.abs(cand.duration - wantDur) : 0
+  if (wantDur && cand.duration && durOff > Math.max(15, wantDur * 0.15)) return false
+  // Ни артиста, ни большей части названия — уверенности нет.
+  if (!artistHits && titleHits < 0.6) return false
+  return true
 }
 
 export let currentChild = null
@@ -541,6 +577,19 @@ export function downloadTrack(meta, onLog = () => {}, onProgress = () => {}) {
   return withDownloadLock(() => downloadTrackInner(meta, onLog, onProgress))
 }
 
+/**
+ * Длительность файла в секундах через ffprobe. 0 — не прочитать.
+ * Нужна, чтобы отличить «скачался нужный трек» от «скачался чужой с тем же
+ * названием»: имя и обложка подмену не выдают, а длина выдаёт.
+ */
+async function probeDuration(file) {
+  const ffprobe = FF ? FF.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1') : 'ffprobe'
+  try {
+    const { stdout } = await run(ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { timeout: 30000 })
+    return Number(String(stdout).trim()) || 0
+  } catch { return 0 }
+}
+
 async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {}) {
   fs.mkdirSync(STAGING, { recursive: true })
   fs.mkdirSync(LIBRARY, { recursive: true })
@@ -558,12 +607,24 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
     ].filter((x, i, arr) => x.length > 1 && arr.indexOf(x) === i)
     for (const q of tries) {
       try {
-        const pick = await pickVideo(q + ' audio', title, parts, meta.duration)
+        // БЕЗ суффикса « audio». Это не стилистика: замер 2026-12-10 показал,
+        // что «nashi ENIGMA audio» возвращает с YouTube «COSMO» и «KALYPSO»,
+        // а «nashi ENIGMA» — правильные ENIGMA/slowed/super slowed. На запрос
+        // «SXLSH panamera x hoodtrap audio» не приходит вообще ничего.
+        // Именно из-за этого суффикса в библиотеку попадали чужие треки:
+        // pickVideo честно выбирал лучшего из мусора.
+        const pick = await pickVideo(q, title, parts, meta.duration)
         if (pick && pick.id) { target = 'https://www.youtube.com/watch?v=' + pick.id; break }
       } catch { /* next */ }
     }
   }
-  const query = target || ('ytsearch1:' + meta.title + ' audio')
+  // Раньше здесь стоял фолбэк `ytsearch1:` — первый результат вслепую. Именно он
+  // и заносил в библиотеку чужие треки: искать «хоть что-нибудь» хуже, чем
+  // честно сказать «не нашёл». Пусть человек решит сам, а не получит подмену.
+  if (!target) {
+    throw new Error('не нашёл подходящий ролик для «' + cleanArtist(meta.artist) + ' — ' + String(meta.title || '') + '»: ни один кандидат не совпал по названию')
+  }
+  const query = target
 
   const cleanA = cleanArtist(meta.artist)
   const cleanT = String(meta.title || '').replace(/^\s*Topic\s*-\s*/i, '').trim()
@@ -603,6 +664,22 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
     }
   }
   if (dlErr) throw dlErr
+
+  // Проверка «а то ли скачалось» ДО записи в библиотеку. Замер 2026-12-10:
+  // из 48 файлов 10 оказались чужими треками с верным названием в имени —
+  // например, «nashi - ENIGMA» весом 306 с против 102.6 с у источника.
+  // Название и обложка при этом совпадали, поэтому ничто не мешало подмене
+  // дойти до диска. Сверяем длительность с источником; расхождение больше
+  // допуска — это другой трек, и класть его в библиотеку нельзя.
+  if (meta.duration) {
+    const gotDur = await probeDuration(raw)
+    const wantDur = Number(meta.duration)
+    const tol = Math.max(10, wantDur * 0.12)
+    if (gotDur && Math.abs(gotDur - wantDur) > tol) {
+      fs.rmSync(raw, { force: true })
+      throw new Error('скачалось не то: ' + gotDur.toFixed(1) + ' с вместо ' + wantDur.toFixed(1) + ' с (допуск ' + tol.toFixed(0) + ' с)')
+    }
+  }
 
   const final = path.join(LIBRARY, base + '.mp3')
   await run(FF, [
