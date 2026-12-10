@@ -23,6 +23,18 @@ export const SHARE_POW = 0.7
 export const TEMPO_BONUS_MAX = 0.15
 
 /**
+ * Насколько далеко по темпу может быть трек в станции-занятии, с октавной
+ * поправкой. 35 bpm — замер 2026-12-06: в жанрах «Для тренировки» 69% каталога
+ * лежит в пределах 30 bpm от цели 150, поэтому фильтр оставляет ~1500 треков
+ * и станция не пустеет.
+ *
+ * Это НЕ замена TEMPO_BONUS_MAX. Бонус отвечает на «который из подходящих
+ * ближе», фильтр — на «этот вообще для этой станции?». Потолок бонуса остаётся
+ * 0.15: поднимать его нельзя, иначе станция теряет вкус.
+ */
+export const TEMPO_FILTER_BPM = Number(process.env.TEMPO_FILTER_BPM ?? 35)
+
+/**
  * Какая доля фактического разброса оценок уходит в температуру softmax при
  * новизне 1.
  *
@@ -429,7 +441,7 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false }) {
+export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false }) {
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -465,7 +477,7 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
       // влиял ни на что. Примешиваем его к каждому направлению, а не к общему
       // центроиду: так направления остаются раздельными и не сходятся в «среднее».
       const pv = prior && prior.vec ? blendProfiles(prior, p) : p;
-      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, affinity, affinityBoost, banArtists, seedCentered });
+      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, affinity, affinityBoost, banArtists, seedCentered });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -541,7 +553,34 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
   const banOk = banArtists && banArtists.size
     ? (row) => !banArtists.has(artistKeyOf(row && row.artist))
     : null
-  const ok = (row) => (!genreOk || genreOk(row)) && (!langOk || langOk(row)) && (!eraOk || eraOk(row)) && (!banOk || banOk(row))
+  // Фильтр темпа: только у станций-занятий, которым важно «быстрее / медленнее».
+  //
+  // Отличие от бонуса: бонус говорит «этот трек чуть ближе к цели», фильтр —
+  // «этот трек не для этой станции вовсе». Замер 2026-12-06: в «Для тренировки»
+  // (цель 150) из 18 треков 7 были на 88-123 bpm, потому что бонус при d=54
+  // даёт +0.015 и медленный трек проходит чистым вкусом.
+  //
+  // Октавная неоднозначность учитывается так же, как в бонусе: 74 bpm — это и
+  // 74, и 148. Берём ближайшее кратное, иначе быстрый хардкор 161 bpm после
+  // свёртки выглядел бы медленным и выпадал из станции.
+  //
+  // Треки без замера темпа (2% каталога) не отбрасываем: неизвестность — не
+  // повод молчать. Они просто не получают бонуса.
+  const tempoLimit = Number(tempoRange) || 0
+  const tempoOk = tempoLimit > 0 && tempoMults && tempoMults.size
+    ? (row) => {
+        const bpm = tempoMults.get(trackKey(row && row.artist, row && row.title)) ?? tempoMults.get(row && row.id)
+        if (!(bpm > 0)) return true
+        const target = Number(tempoMults.target) || 120
+        let d = Infinity
+        for (const k of [0.5, 1, 2]) {
+          const cand = Math.abs(bpm * k - target)
+          if (cand < d) d = cand
+        }
+        return d <= tempoLimit
+      }
+    : null
+  const ok = (row) => (!genreOk || genreOk(row)) && (!langOk || langOk(row)) && (!eraOk || eraOk(row)) && (!banOk || banOk(row)) && (!tempoOk || tempoOk(row))
 
   if (!profile) {
     // Без профиля порядка нет: отдаём детерминированную выборку, а не «популярность»,
@@ -575,7 +614,7 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
   const softRand = Number(salt) ? seededRnd(Number(salt) * 104729 + 7) : Math.random
   for (let i = 0; i < n; i += 1) {
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
-    if ((genreOk || langOk || eraOk) && !ok(m.meta[i])) { base[i] = Infinity; continue }
+    if ((genreOk || langOk || eraOk || tempoOk) && !ok(m.meta[i])) { base[i] = Infinity; continue }
     base[i] = cosineAt(m, i, profileVec)
     const signals = { cos: base[i], trend: 0, lang: '', langLabel: '', affinity: 0, year: 0, decade: 0 }
     // Язык: только подъём, никогда не штраф. Считаем добавкой, а не множителем:

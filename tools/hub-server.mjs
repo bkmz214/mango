@@ -27,7 +27,7 @@ import { eventsForGenres, catalogGenrePool } from './station-taste.mjs'
 // Ось «спокойное ↔ энергичное» из эмбеддингов: станции занятий отбирают по
 // звуку, а не по названию жанра — жанры в каталоге отражают источник, не звук.
 import { calmAxis, heavyAxis, negateAxis, orthogonalAxis, rankedByAxis, rankedByEnergy, blendAxis } from './energy-axis.mjs'
-import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, blendProfiles, cosine, READY_EVIDENCE, sessionRows } from './wave-catalog.mjs'
+import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, blendProfiles, cosine, READY_EVIDENCE, sessionRows, TEMPO_FILTER_BPM } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { createListenStore } from './listen-store.mjs'
 import { createDebouncedSave } from './debounced-save.mjs'
@@ -1851,6 +1851,9 @@ const ytLimiter = {
 // страница: ссылка стоит ~1.4 с и ноль трафика, а первый клик после этого
 // упирается только в рукопожатие с CDN.
 const YT_WARM_MAX = Number(process.env.YT_WARM_MAX ?? 8)
+// Сколько ждать один прогрев. Замер: холодный трек при VPN — 4-6 с, то есть
+// 90 с с большим запасом. Дольше значит «зависло», и слот надо отпускать.
+const YT_WARM_TIMEOUT_MS = Number(process.env.YT_WARM_TIMEOUT_MS ?? 90000)
 const YT_WARM_PARALLEL = Number(process.env.YT_WARM_PARALLEL ?? 4)
 // Состояние прогрева объявляем ЗДЕСЬ: const не поднимается, и обращение из
 // warmYtFiles падало с «Cannot access before initialization». Из-за этого
@@ -3975,6 +3978,10 @@ function catalogWave(events, limit, seedParam, opts = {}) {
       m.target = Number(opts.tempoTarget) || 120
       return m
     })() : null,
+    // Станциям-занятиям темп нужен фильтром, а не только бонусом: замер
+    // 2026-12-06 показал 7 медленных треков из 18 в «Для тренировки».
+    // TEMPO_BONUS_MAX не меняется — это отдельный механизм, как жанры и эры.
+    tempoRange: opts.tempoTarget ? TEMPO_FILTER_BPM : 0,
     // Язык — фильтр только у станции, в обычной волне его нет.
     langs: opts.langs || null,
     // Год выпуска — фильтр только у станции эр; в волне его нет вообще,
@@ -4992,6 +4999,9 @@ function warmYtFiles(list) {
   const targets = (Array.isArray(list) ? list : [])
     .filter((it) => it && !it.songId && it.artist && it.title)
     .slice(0, YT_WARM_MAX)
+  if (!targets.length) return
+  const audioDir = path.join(audioCacheDir(), 'yt')
+  fs.mkdirSync(audioDir, { recursive: true })
   let running = 0
   let idx = 0
   const next = () => {
@@ -5002,15 +5012,34 @@ function warmYtFiles(list) {
     const it = targets[idx]
     idx += 1
     const key = (it.artist + '|' + it.title).toLowerCase()
-    const hit = ytUrlCache.get(key)
-    if (hit && Date.now() - hit.at < 3 * 3600 * 1000) { next(); return }
+    // Файл уже готов — прогревать нечего.
+    const file = path.join(audioDir, Buffer.from(key).toString('base64url').slice(0, 60) + '.m4a')
+    if (cacheFileOk(file)) { next(); return }
     if (ytWarmPending.has(key)) { next(); return }
     running += 1
     ytWarmPending.add(key)
-    // Только ссылка: файл появится сам, пока трек играет (прогрессивная отдача).
-    ytDirect(it.artist, it.title, YT_PRIO_WARM)
+    // Именно ФАЙЛ. Раньше здесь стоял ytDirect(), который добывал только
+    // ссылку: файла не было, и холодный старт оставался 5 с на каждом треке.
+    // Замер 2026-12-06: волна из 8 треков, 2.5 минуты прогрева — 4 готовых
+    // файла, и все те, что успели послушать.
+    // Срок на прогрев: без него зависшая задача держала слот навсегда,
+    // running упирался в YT_WARM_PARALLEL, и прогрев тихо останавливался.
+    // Замер 2026-12-06: 5 файлов из 8, остальные три потом играли нормально.
+    const warmJob = ytDownload(it.artist, it.title, file, 'high', YT_PRIO_WARM)
+    let warmTimer = null
+    const warmGuard = new Promise((resolve) => {
+      warmTimer = setTimeout(() => resolve('__warmtimeout'), YT_WARM_TIMEOUT_MS)
+      warmTimer.unref?.()
+    })
+    Promise.race([warmJob.catch(() => null), warmGuard])
+      .then((r) => {
+        if (r === '__warmtimeout') {
+          console.log('[yt] прогрев не успел за ' + YT_WARM_TIMEOUT_MS + ' мс: ' + it.artist + ' - ' + it.title)
+        }
+      })
       .catch(() => { /* прогревать не вышло — обычный путь отработает */ })
       .finally(() => {
+        if (warmTimer) clearTimeout(warmTimer)
         ytWarmPending.delete(key)
         running -= 1
         next()

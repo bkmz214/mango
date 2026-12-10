@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs'
-import { rankCatalog, TEMPO_BONUS_MAX } from './wave-catalog.mjs'
+import { rankCatalog, TEMPO_BONUS_MAX, TEMPO_FILTER_BPM } from './wave-catalog.mjs'
 
 /**
  * Темп как сигнал станции.
@@ -115,4 +115,95 @@ test('потолок добавки невелик: сигнал уточняе�
   // «Для тренировки» уже теряет вкус (замер: пересечение падало).
   assert.ok(TEMPO_BONUS_MAX <= 0.15, 'потолок выше 0.15 перебивает вкус')
   assert.ok(TEMPO_BONUS_MAX >= 0.05, 'потолок ниже 0.05 не сдвигает ничего')
+})
+
+// --- фильтр темпа: медленное в станцию-занятие не попадает ---
+//
+// Замер 2026-12-06, из-за которого это появилось: в «Для тренировки» (цель 150)
+// 7 треков из 18 были на 88-123 bpm. Бонус при таком удалении даёт +0.015,
+// то есть медленный трек проходит чистым вкусом. TEMPO_BONUS_MAX при этом
+// остаётся 0.15 — фильтр это отдельный механизм, как жанры и эры.
+
+test('tempoRange: медленные треки не попадают в выдачу', () => {
+  const { db, dir, ids } = makeCatalog()
+  try {
+    const tempo = new Map()
+    tempo.target = 150
+    // Первая половина — ровно цель, вторая — 90 bpm (медленно вдвое).
+    for (const id of ids.slice(0, 30)) tempo.set(id, 150)
+    for (const id of ids.slice(30)) tempo.set(id, 90)
+    const res = rankCatalog(db, { profile: PROFILE, limit: 60, novelty: 0, perArtist: 99, tempoMults: tempo, tempoRange: 35 })
+    // Все, кто остался, должны быть близки к цели.
+    for (const r of res) {
+      const bpm = tempo.get(r.id)
+      if (bpm > 0) {
+        const d = Math.min(Math.abs(bpm * 0.5 - 150), Math.abs(bpm - 150), Math.abs(bpm * 2 - 150))
+        assert.ok(d <= 35, `трек на ${bpm} bpm попал в выдачу при допуске 35`)
+      }
+    }
+    assert.ok(res.length > 0, 'фильтр не должен опустошать выдачу целиком')
+  } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('tempoRange: без диапазона фильтр не работает', () => {
+  const { db, dir, ids } = makeCatalog()
+  try {
+    const tempo = new Map()
+    tempo.target = 150
+    for (const id of ids.slice(0, 30)) tempo.set(id, 150)
+    for (const id of ids.slice(30)) tempo.set(id, 90)
+    const noFilter = rankCatalog(db, { profile: PROFILE, limit: 60, novelty: 0, perArtist: 99, tempoMults: tempo })
+    const withFilter = rankCatalog(db, { profile: PROFILE, limit: 60, novelty: 0, perArtist: 99, tempoMults: tempo, tempoRange: 35 })
+    assert.ok(withFilter.length <= noFilter.length, 'фильтр может только уменьшать выдачу')
+  } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('tempoRange: трек без замера темпа не отбрасывается', () => {
+  const { db, dir, ids } = makeCatalog()
+  try {
+    const tempo = new Map()
+    tempo.target = 150
+    // Только у части треков есть темп — остальные «неизвестны».
+    for (const id of ids.slice(0, 5)) tempo.set(id, 150)
+    const res = rankCatalog(db, { profile: PROFILE, limit: 20, novelty: 0, perArtist: 99, tempoMults: tempo, tempoRange: 35 })
+    // Неизвестность — не повод молчать: треки без темпа проходят.
+    const unknown = res.filter((r) => !tempo.has(r.id))
+    assert.ok(unknown.length > 0, 'треки без замера темпа должны проходить фильтр')
+  } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('tempoRange: октава учитывается — 74 bpm это и 148', () => {
+  const { db, dir, ids } = makeCatalog()
+  try {
+    const tempo = new Map()
+    tempo.target = 150
+    // 74 bpm вдвое медленнее цели, но 74*2 = 148 — почти точно.
+    for (const id of ids) tempo.set(id, 74)
+    const res = rankCatalog(db, { profile: PROFILE, limit: 10, novelty: 0, perArtist: 99, tempoMults: tempo, tempoRange: 10 })
+    // Без октавной поправки всё бы отфильтровалось и выдача опустела.
+    assert.ok(res.length > 0, 'октавная поправка должна сохранить 74 bpm при цели 150')
+  } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('tempoRange: пустая карта темпа не ломает выдачу', () => {
+  const { db, dir } = makeCatalog()
+  try {
+    const empty = new Map()
+    empty.target = 150
+    const res = rankCatalog(db, { profile: PROFILE, limit: 10, novelty: 0, tempoMults: empty, tempoRange: 35 })
+    assert.equal(res.length, 10, 'без данных о темпе фильтр не должен ничего отбрасывать')
+  } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('TEMPO_FILTER_BPM: разумный диапазон', () => {
+  // Меньше 10 — станция начнёт пустеть: темп меряется с ошибкой.
+  // Больше 60 — фильтр перестаёт отличать тренировку от сна.
+  assert.ok(TEMPO_FILTER_BPM >= 10, 'слишком узкий допуск: станция опустеет')
+  assert.ok(TEMPO_FILTER_BPM <= 60, 'слишком широкий допуск: фильтр бесполезен')
+})
+
+test('TEMPO_BONUS_MAX не тронут фильтром', () => {
+  // CONSTRAINTS: выше 0.15 станция теряет вкус. Фильтр добавлен отдельно
+  // именно для того, чтобы этот потолок не пришлось поднимать.
+  assert.equal(TEMPO_BONUS_MAX, 0.15)
 })
