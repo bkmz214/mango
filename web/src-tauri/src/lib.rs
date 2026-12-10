@@ -300,6 +300,57 @@ fn service_log(name: &str) -> Option<std::fs::File> {
         .ok()
 }
 
+/// Отвечает ли на порту именно тот сервис, которого мы ждём.
+///
+/// `port_up` возвращает true для любого слушателя. Из-за этого чужой процесс
+/// на нашем порту выглядел как «уже запущено», и приложение молча подключалось
+/// к чужой программе вместо своей.
+///
+/// `accept_status` — для Navidrome: на /rest он отвечает 401 при неверном
+/// пароле, и это всё равно он.
+fn probe_service(port: u16, path: &str, needle: &str, accept_status: bool) -> bool {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_millis(800))
+        .timeout(Duration::from_millis(2000))
+        .build();
+    let url = format!("http://127.0.0.1:{port}{path}");
+    match agent.get(&url).call() {
+        Ok(r) => r.into_string().map(|s| s.contains(needle)).unwrap_or(false),
+        Err(ureq::Error::Status(_, r)) => {
+            let body = r.into_string().unwrap_or_default();
+            body.contains(needle) || accept_status
+        }
+        Err(_) => false,
+    }
+}
+
+/// Состояние сервисов для человека, а не только для лога.
+///
+/// Файл читает хаб и отдаёт в /health, фронт показывает баннером. Без него
+/// «Navidrome не запустился» оставалось строкой в логе, а пользователь видел
+/// пустую библиотеку и не понимал, что случилось.
+fn service_state(name: &str, state: &str, detail: &str) {
+    if let Some(data) = data_dir() {
+        let file = data.join("services.json");
+        let mut map: serde_json::Value = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        if !map.is_object() {
+            map = serde_json::json!({});
+        }
+        map[name] = serde_json::json!({ "state": state, "detail": detail });
+        if let Ok(text) = serde_json::to_string_pretty(&map) {
+            let _ = std::fs::write(&file, text);
+        }
+    }
+    if detail.is_empty() {
+        log(&format!("{name}: {state}"));
+    } else {
+        log(&format!("{name}: {state} ({detail})"));
+    }
+}
+
 fn wait_port(port: u16, secs: u64) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_secs(secs);
     while std::time::Instant::now() < deadline {
@@ -335,6 +386,7 @@ where
                 log(&format!("{name}: spawned pid {pid} (try {attempt})"));
                 if wait_port(port, 15) {
                     log(&format!("{name}: up on {port}"));
+                    service_state(name, "ok", "");
                     return;
                 }
                 match child.try_wait() {
@@ -353,12 +405,18 @@ where
         }
     }
     log(&format!("{name}: FAILED to start on port {port}"));
+    service_state(name, "failed", &format!("не поднялся на порту {port}"));
 }
 
 /// Navidrome: поднимаем, если 4533 закрыт.
 fn ensure_server() {
     if port_up(4533) {
-        log("server: already running");
+        // Порт занят — но чей он? Раньше любой слушатель считался своим.
+        if probe_service(4533, "/rest/ping.view?u=&p=&v=1.16.1&c=Mango&f=json", "subsonic-response", true) {
+            service_state("navidrome", "ok", "уже запущен");
+        } else {
+            service_state("navidrome", "foreign", "порт 4533 занят другой программой");
+        }
         return;
     }
     let Some(dir) = project_dir() else {
@@ -379,6 +437,7 @@ fn ensure_server() {
     let exe = runtime.join("navidrome.exe");
     if !exe.is_file() {
         log("server: navidrome.exe missing");
+        service_state("navidrome", "missing", "в поставке нет navidrome.exe");
         return;
     }
     let Some((cfg, password)) = ensure_navidrome_toml(&dir, &data) else {
@@ -396,6 +455,43 @@ fn ensure_server() {
             cmd
         });
     });
+}
+
+/// Папка библиотеки по умолчанию — те же два места, что выбирает хаб.
+///
+/// Хаб пишет свой выбор в config.json, но Navidrome поднимается раньше хаба,
+/// поэтому при первом запуске решать приходится здесь. Порядок обязан совпадать
+/// с config.mjs:defaultLibrary(), иначе Navidrome будет сканировать одну папку,
+/// а скачивать приложение — в другую.
+fn default_library_dir() -> PathBuf {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+    let first = PathBuf::from(&home).join("Music").join("MangoLibrary");
+    if std::fs::create_dir_all(&first).is_ok() {
+        return first;
+    }
+    let local = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(&home).join("AppData").join("Local"));
+    let second = local.join("MangoMusic").join("library");
+    if std::fs::create_dir_all(&second).is_ok() {
+        return second;
+    }
+    first
+}
+
+/// Папка библиотеки: из config.json, иначе значение по умолчанию.
+fn library_dir(data: &std::path::Path) -> PathBuf {
+    std::fs::read_to_string(data.join("config.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| {
+            v.pointer("/paths/library")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(default_library_dir)
 }
 
 /// Конфиг Navidrome. У друга путей разработчика нет, поэтому файл создаётся сам.
@@ -433,11 +529,14 @@ fn ensure_navidrome_toml(root: &std::path::Path, data: &std::path::Path) -> Opti
             .map(str::to_string)
     };
 
-    let music = pick("/paths/library").unwrap_or_else(|| {
-        std::env::var("USERPROFILE")
-            .map(|p| format!("{p}\\Music"))
-            .unwrap_or_else(|_| ".".into())
-    });
+    // Путь библиотеки решает приложение, а не Navidrome: иначе он просканирует
+    // %USERPROFILE%\Music, пока приложение качает в свою папку, и скачанное
+    // не появится в библиотеке.
+    let music_path = pick("/paths/library")
+        .map(PathBuf::from)
+        .unwrap_or_else(default_library_dir);
+    let _ = std::fs::create_dir_all(&music_path);
+    let music = music_path.display().to_string();
     let (password, generated) = match pick("/navidrome/password") {
         Some(p) => (p, false),
         None => (random_password(), true),
@@ -458,17 +557,22 @@ fn ensure_navidrome_toml(root: &std::path::Path, data: &std::path::Path) -> Opti
     }
     log(&format!("server: navidrome.toml создан (library {music})"));
 
+    // Пароль и путь библиотеки нужны и приложению, и хабу. Пишем всегда:
+    // пароль — чтобы /rest не отвечал 401, путь — чтобы хаб качал в ту же
+    // папку, которую сканирует Navidrome. Чужие поля сохраняются как были.
+    let mut next = cfg.clone();
+    if !next.is_object() {
+        next = serde_json::json!({});
+    }
     if generated {
-        // Пароль нужен и приложению: без него /rest отвечает 401.
-        let mut next = cfg.clone();
-        if !next.is_object() {
-            next = serde_json::json!({});
-        }
         next["navidrome"]["password"] = serde_json::Value::String(password.clone());
-        let _ = std::fs::create_dir_all(data);
-        if let Ok(s) = serde_json::to_string_pretty(&next) {
-            let _ = std::fs::write(&cfg_file, s);
-        }
+    }
+    if next.pointer("/paths/library").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).is_none() {
+        next["paths"]["library"] = serde_json::Value::String(music.clone());
+    }
+    let _ = std::fs::create_dir_all(data);
+    if let Ok(text) = serde_json::to_string_pretty(&next) {
+        let _ = std::fs::write(&cfg_file, text);
     }
     Some((toml, password))
 }
@@ -528,7 +632,11 @@ fn random_password() -> String {
 /// без сборки), падаем обратно на `node tools/hub-server.mjs`.
 fn ensure_hub() {
     if port_up(4540) {
-        log("hub: already running");
+        if probe_service(4540, "/health", "schemaVersion", false) {
+            service_state("hub", "ok", "уже запущен");
+        } else {
+            service_state("hub", "foreign", "порт 4540 занят другой программой");
+        }
         return;
     }
     let Some(dir) = project_dir() else { return };
@@ -536,6 +644,7 @@ fn ensure_hub() {
     let script = dir.join("tools").join("hub-server.mjs");
     if bundled.is_none() && !script.is_file() {
         log("hub: ни бандла, ни скрипта");
+        service_state("hub", "missing", "в поставке нет mango-hub.exe");
         return;
     }
     std::thread::spawn(move || {
@@ -583,7 +692,11 @@ fn hub_bin(dir: &std::path::Path) -> Option<PathBuf> {
 /// иначе — uvicorn из embedder/.venv, как в дереве разработчика.
 fn ensure_embedder() {
     if port_up(8090) {
-        log("embedder: already running");
+        if probe_service(8090, "/healthz", "state", false) {
+            service_state("embedder", "ok", "уже запущен");
+        } else {
+            service_state("embedder", "foreign", "порт 8090 занят другой программой");
+        }
         return;
     }
     let Some(dir) = project_dir() else {
@@ -594,6 +707,7 @@ fn ensure_embedder() {
     let py = dir.join("embedder").join(".venv").join("Scripts").join("python.exe");
     if bundled.is_none() && !py.is_file() {
         log("embedder: ни бандла, ни python.exe");
+        service_state("embedder", "missing", "в поставке нет эмбеддера");
         return;
     }
     std::thread::spawn(move || {
@@ -742,13 +856,12 @@ fn save_audio(name: String, data: String) -> Result<String, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(payload)
         .map_err(|e| e.to_string())?;
-    let Some(dir) = project_dir() else { return Err("project dir not found".into()) };
-    let target_dir = std::path::PathBuf::from("D:/Music/library/Import");
+    let Some(data) = data_dir() else { return Err("data dir not found".into()) };
+    let target_dir = library_dir(&data).join("Import");
     std::fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
     let safe_name = name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
     let path = target_dir.join(safe_name);
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-    let _ = dir;
     Ok(path.to_string_lossy().to_string())
 }
 

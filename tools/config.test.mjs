@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, readConfigFile, ensureConfigFile, findExecutable, resetConfig, applyConfigPatch, checkConfigField } from './config.mjs';
+import { loadConfig, readConfigFile, ensureConfigFile, findExecutable, resetConfig, applyConfigPatch, checkConfigField, insideLibrary, hasAudioFiles } from './config.mjs';
 
 function tmpDir() {
   return mkdtempSync(join(tmpdir(), 'mango-config-'));
@@ -213,4 +213,63 @@ test('checkConfigField: minTracks должен быть положительны
   assert.equal(checkConfigField('catalog', 'minTracks', 50).ok, true);
   assert.equal(checkConfigField('catalog', 'minTracks', 0).ok, false);
   assert.equal(checkConfigField('catalog', 'minTracks', 'abc').ok, false);
+});
+
+// --- путь библиотеки: он у каждого свой, поэтому не литерал ---
+
+test('insideLibrary: файл внутри библиотеки — можно', () => {
+  assert.equal(insideLibrary('D:/Music/library/Import/a.mp3', 'D:/Music/library'), true);
+  assert.equal(insideLibrary('D:\\Music\\library\\a.mp3', 'D:/Music/library'), true);
+});
+
+test('insideLibrary: соседняя папка с тем же префиксом — нельзя', () => {
+  // Без разделителя C:\\Music2 прошёл бы как «внутри C:\\Music».
+  assert.equal(insideLibrary('D:/Music2/library/a.mp3', 'D:/Music/library'), false);
+  assert.equal(insideLibrary('D:/Music/library2/a.mp3', 'D:/Music/library'), false);
+});
+
+test('insideLibrary: выход через .. — нельзя', () => {
+  assert.equal(insideLibrary('D:/Music/library/../../Windows/a.mp3', 'D:/Music/library'), false);
+});
+
+test('insideLibrary: пустые аргументы — нельзя', () => {
+  assert.equal(insideLibrary('', 'D:/Music/library'), false);
+  assert.equal(insideLibrary('D:/Music/library/a.mp3', ''), false);
+});
+
+test('hasAudioFiles: пустая папка — false, с mp3 — true', () => {
+  const dir = tmpDir();
+  assert.equal(hasAudioFiles(dir), false);
+  mkdirSync(join(dir, 'sub'), { recursive: true });
+  writeFileSync(join(dir, 'sub', 'трек.mp3'), 'x');
+  assert.equal(hasAudioFiles(dir), true);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('suggest: папка есть, но музыки в ней нет — подсказываем, но не запираем', () => {
+  const dir = tmpDir();
+  const lib = join(dir, 'library');
+  mkdirSync(lib, { recursive: true });
+  const file = join(dir, 'config.json');
+  writeFileSync(file, JSON.stringify({ navidrome: { password: 'p' }, paths: { library: lib } }));
+  const c = loadConfig({ configFile: file, detect: false });
+  // Мастер показываем: иначе указать другую папку негде.
+  assert.ok(c.suggest.includes('paths.libraryEmpty'), 'ожидали suggest, получили ' + JSON.stringify(c.suggest));
+  // Но блокером это не считается: у нового человека музыки ещё нет, он её будет
+  // скачивать, и запирать его на экране настройки нельзя.
+  assert.equal(c.missing.includes('paths.libraryEmpty'), false, 'libraryEmpty не должен блокировать: ' + JSON.stringify(c.missing));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('missing и suggest: папка с музыкой — просить нечего', () => {
+  const dir = tmpDir();
+  const lib = join(dir, 'library');
+  mkdirSync(lib, { recursive: true });
+  writeFileSync(join(lib, 'трек.mp3'), 'x');
+  const file = join(dir, 'config.json');
+  writeFileSync(file, JSON.stringify({ navidrome: { password: 'p' }, paths: { library: lib, ffmpeg: 'x', python: 'y' } }));
+  const c = loadConfig({ configFile: file, detect: false });
+  assert.deepEqual(c.missing, []);
+  assert.deepEqual(c.suggest, []);
+  rmSync(dir, { recursive: true, force: true });
 });

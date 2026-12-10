@@ -29,7 +29,9 @@ const FIELDS: Field[] = [
   {
     key: 'library', section: 'paths', dir: true,
     label: 'Папка с музыкой',
-    hint: 'Сюда складывается скачанное, отсюда читает Navidrome. Можно оставить как есть.',
+    // Когда папка по умолчанию уже создана, но пуста, «можно оставить как есть»
+    // вводит в заблуждение: человеку нужно указать, где у него лежит музыка.
+    hint: 'Сюда складывается скачанное, отсюда читает Navidrome. Если музыка уже есть в другом месте — укажи её папку.',
     placeholder: 'C:\\Users\\Имя\\Music\\MangoLibrary',
   },
   // Пароль Navidrome генерируется при первом старте (lib.rs, ensure_navidrome_toml)
@@ -62,6 +64,7 @@ const MISSING_LABEL: Record<string, string> = {
   'paths.ffmpeg': 'ffmpeg',
   'paths.python': 'Python',
   'paths.library': 'папка с музыкой',
+  'paths.libraryEmpty': 'папка с музыкой (текущая пустая)',
 }
 
 type Props = { onDone: () => void }
@@ -213,11 +216,14 @@ export default function Setup({ onDone }: Props) {
       return
     }
     const left = res.missing ?? []
+    const hints = res.suggest ?? []
     if (left.length) {
-      setCfg((c) => (c ? { ...c, missing: left } : c))
+      setCfg((c) => (c ? { ...c, missing: left, suggest: hints } : c))
       setError('осталось заполнить: ' + left.map((m) => MISSING_LABEL[m] || m).join(', '))
       return
     }
+    // suggest блокером не считается: у нового человека музыки ещё нет — он её
+    // будет скачивать. Запирать его на этом экране нельзя.
     setNote(res.navidrome?.ok ? 'Navidrome на связи — готово' : 'Настройки сохранены, но Navidrome не ответил')
     // Даём увидеть результат перед закрытием.
     setTimeout(onDone, res.navidrome?.ok ? 600 : 1400)

@@ -13,7 +13,7 @@ import type { LucideIcon } from 'lucide-react'
 import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from './../api'
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
-  hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubSchema, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
+  hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubSchema, hubServices, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubGain, hubWarm, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
   type SourceProbe, type YmState,
@@ -86,6 +86,29 @@ const ACCENTS: { id: string; name: string; color: string }[] = [
 const DEFAULT_ACCENT = '#ff7a3d'
 
 /** Ключ дизлайка: artist|title в нижнем регистре — как на хабе. */
+/**
+ * Превращает состояние сервисов в одну строку для человека.
+ *
+ * Раньше «Navidrome не запустился» было только строкой в логе: окно
+ * открывалось, библиотека была пустой, и отличить «нет музыки» от «сервис
+ * упал» было нельзя. Пустой объект = приложение ещё не отчиталось, молчим.
+ */
+const SERVICE_LABELS: Record<string, string> = {
+  navidrome: 'Navidrome',
+  hub: 'хаб',
+  embedder: 'эмбеддер',
+}
+
+function describeServiceProblem(sv: Record<string, { state: string; detail?: string }>): string {
+  const bad = Object.entries(sv || {}).filter(([, v]) => v && v.state && v.state !== 'ok')
+  if (!bad.length) return ''
+  const parts = bad.map(([k, v]) => {
+    const name = SERVICE_LABELS[k] || k
+    return v.detail ? `${name}: ${v.detail}` : name
+  })
+  return 'Не запустилось — ' + parts.join('; ') + '. Библиотека может быть неполной.'
+}
+
 function dislikeKeyOf(artist?: string, title?: string) {
   return (String(artist || '') + '|' + String(title || '')).toLowerCase().trim()
 }
@@ -520,6 +543,7 @@ export default function App2() {
   // Профиль новее приложения: хаб отвечает, но данные не трогает. Это не «хаб
   // упал», и человеку нужен другой текст — «поставь новую версию».
   const [schemaError, setSchemaError] = useState('')
+  const [serviceProblem, setServiceProblem] = useState('')
   const [note, setNote] = useState('')
   // Честная пометка деградации волны: какой ступенью пришлось расширить выдачу.
   // null — обычная волна, и тогда в полосе настроек ничего не добавляется.
@@ -939,6 +963,9 @@ export default function App2() {
       setHubOk(ok)
       const sc = await hubSchema()
       if (alive) setSchemaError(sc.error)
+      // Сервис мог не подняться: тогда библиотека пустая не потому, что пустая.
+      const sv = await hubServices()
+      if (alive) setServiceProblem(describeServiceProblem(sv))
     }
     tick(); const id = setInterval(tick, 12000)
     return () => { alive = false; clearInterval(id) }
@@ -1256,7 +1283,14 @@ export default function App2() {
   // Мастер первого запуска: показываем, только если хабу не хватает настроек.
   // Hub недоступен — молчим: это не повод требовать пароль.
   useEffect(() => {
-    hubSetupConfig().then((c) => { if (c && Array.isArray(c.missing) && c.missing.length) setSetupDone(false) }).catch(() => {})
+    // suggest — не блокер, но повод показать мастер: папка есть, а музыки в ней
+    // нет, и указать другую иначе было бы негде.
+    hubSetupConfig().then((c) => {
+      if (!c) return
+      const blocking = Array.isArray(c.missing) ? c.missing.length : 0
+      const hints = Array.isArray(c.suggest) ? c.suggest.length : 0
+      if (blocking || hints) setSetupDone(false)
+    }).catch(() => {})
   }, [])
 
   // Популярное: список стран берём один раз, чарт — при открытии вкладки и смене страны.
@@ -2314,6 +2348,7 @@ export default function App2() {
           {/* Профиль из будущей версии: не «хаб упал», а «данные новее сборки».
               Показываем постоянной строкой — само это не пройдёт. */}
           {schemaError && <div className="schema-block">{schemaError}</div>}
+          {serviceProblem && <div className="schema-block">{serviceProblem}</div>}
           {note && <div className="badge-pill" style={{ display: 'inline-block', marginBottom: 14 }}>{note}</div>}
 
           {songOpen ? (

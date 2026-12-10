@@ -1077,3 +1077,41 @@ button.now-cover[disabled] { cursor: default; }
 .ver-badge.k-mylancore { background: rgba(90,220,200,.16); color: #8fe7d9; }
 .ver-badge.k-hoodtrap { background: rgba(200,200,120,.16); color: #e0e0a0; }
 .ver-badge.k-funk { background: rgba(255,190,60,.18); color: #ffd98a; }
+
+/* Экран ошибки рендера. Раньше исключение в React оставляло пустое окно. */
+.crash-screen {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  max-width: 640px;
+  margin: 15vh auto 0;
+  padding: 0 24px;
+  color: var(--txt);
+}
+.crash-title { font-size: 22px; font-weight: 600; margin: 0; }
+.crash-text { font-size: 14px; line-height: 1.5; color: var(--txt-dim); margin: 0; }
+.crash-msg {
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 200px;
+  overflow: auto;
+  width: 100%;
+}
+.crash-hint { font-size: 12px; line-height: 1.5; color: var(--txt-dim); margin: 0; }
+.crash-btn {
+  font-size: 13px;
+  padding: 9px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--txt);
+  cursor: pointer;
+}
+.crash-btn:hover { background: var(--bg-3); }

@@ -661,6 +661,23 @@ export async function hubHealth(): Promise<boolean> {
   }
 }
 
+/**
+ * Состояние трёх сервисов, как его записало приложение (lib.rs, service_state).
+ *
+ * Пустой объект — не «всё хорошо», а «приложение ещё не писало». Поэтому
+ * вызывающий код обязан отличать эти случаи сам.
+ */
+export type ServiceState = { state: string; detail?: string }
+
+export async function hubServices(): Promise<Record<string, ServiceState>> {
+  try {
+    const j = JSON.parse(await hubCall('/health'))
+    return (j && j.services) || {}
+  } catch {
+    return {}
+  }
+}
+
 /** Версия формата данных и причина отказа (пустая строка — всё в порядке). */
 export async function hubSchema(): Promise<{ version: number; supported: number; error: string }> {
   try {
@@ -1037,6 +1054,8 @@ export type SetupConfig = {
   navidrome: { base: string; user: string; password: string; client: string; version: string }
   paths: { library: string; ffmpeg: string; ffprobe: string; python: string }
   missing: string[]
+  /** Не блокеры, а уточнения: мастер показываем, закрыть даём. */
+  suggest?: string[]
   library: string
 }
 
@@ -1045,6 +1064,7 @@ export type SetupSaveResult = {
   error?: string
   field?: string
   missing?: string[]
+  suggest?: string[]
   navidrome?: { ok: boolean; error?: string }
 }
 

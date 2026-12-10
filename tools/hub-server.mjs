@@ -42,7 +42,7 @@ import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { coldStartPrior, libraryProfile } from './library-seed.mjs'
 import { matchLibraryFiles } from './library-seed.mjs'
-import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT, migrateLegacyDataDir, ensureSeedFile } from './config.mjs'
+import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT, migrateLegacyDataDir, ensureSeedFile, insideLibrary } from './config.mjs'
 import { hardwareReport, optionsFor, detectHardware, gpuDir, OPTIONS } from './hardware.mjs'
 import { pipHost, ensurePip, ensureWeights, hasWeights } from './py-bootstrap.mjs'
 import { migrate, readSchemaVersion, SchemaTooNewError, SCHEMA_VERSION } from './schema.mjs'
@@ -1338,11 +1338,16 @@ async function ndRestJson(base, auth, q) {
   }
 
   if (url.pathname === '/health') {
+    // Состояние трёх сервисов пишет приложение (lib.rs, service_state): без него
+    // «Navidrome не поднялся» видно только в логе, а человек видит пустую библиотеку.
+    let services = {}
+    try { services = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'services.json'), 'utf8')) } catch { /* приложение ещё не писало */ }
     return json(res, 200, {
       ok: !schemaBlock,
       schemaVersion: schemaVersionNow,
       schemaSupported: SCHEMA_VERSION,
       error: schemaBlock,
+      services,
     })
   }
 
@@ -4050,7 +4055,7 @@ if (url.pathname === '/config' && req.method === 'POST') {
   } catch (e) {
     navidrome = { ok: false, error: String((e && e.message) || e).slice(0, 160) }
   }
-  return json(res, 200, { ok: true, written: applied.written, missing: C.missing, navidrome })
+  return json(res, 200, { ok: true, written: applied.written, missing: C.missing, suggest: C.suggest, navidrome })
 }
 
 if (url.pathname === '/config') {
@@ -4064,6 +4069,8 @@ if (url.pathname === '/config') {
     },
     // Чего не хватает для полноценной работы — мастер первого запуска.
     missing: C.missing,
+    // Что стоит уточнить, но что не мешает закрыть мастер (папка пустая).
+    suggest: C.suggest,
     library: C.paths.library,
     // Уже найденные пути: мастер показывает их в полях, а не заставляет вбивать руками.
     paths: {
@@ -4494,7 +4501,8 @@ if (url.pathname === '/delete-file') {
   if (req.method !== 'POST') return json(res, 405, { error: 'только POST' })
   const p = url.searchParams.get('path') || ''
   const abs = path.resolve(p)
-  if (!/^[a-z]:[\\/]music[\\/]library[\\/]/i.test(abs)) return json(res, 400, { error: 'вне библиотеки' })
+  // Путь библиотеки у каждого свой: сравниваем с настройкой, а не с литералом.
+  if (!insideLibrary(abs, C.paths.library)) return json(res, 400, { error: 'вне библиотеки' })
   try {
     fs.rmSync(abs, { force: true })
     return json(res, 200, { ok: true, path: abs })
@@ -5517,6 +5525,13 @@ if (url.pathname === '/yt-url') {
 }
 
 server.on('error', (e) => {
+  // Порт занят — не умираем молча: приложение показывает эту строку человеку.
+  // Уходить на соседний порт нельзя: его ждут Rust (lib.rs) и фронт, и они
+  // будут искать хаб на 4540, пока он живёт на 4541.
+  if (e && e.code === 'EADDRINUSE') {
+    console.error(`hub: порт ${PORT} занят другой программой — закрой её и запусти Mango снова`)
+    process.exit(2)
+  }
   console.error('hub: ' + (e && e.message ? e.message : String(e)))
   process.exit(1)
 })

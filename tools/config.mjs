@@ -399,6 +399,8 @@ export function loadConfig({ configFile = CONFIG_FILE, detect = true } = {}) {
     catalog,
     /** Чего не хватает для полноценной работы — для мастера первого запуска. */
     missing: missingBits(navidrome, paths),
+    /** Что стоит уточнить, но что не мешает закрыть мастер. */
+    suggest: suggestBits(paths),
   }
 }
 
@@ -411,12 +413,74 @@ function defaultYmToken() {
   return path.join(DATA_DIR, 'ym-token.json')
 }
 
+const AUDIO_EXT = new Set(['.mp3', '.m4a', '.flac', '.wav', '.ogg', '.opus', '.aac', '.wma', '.aiff', '.webm'])
+
+/**
+ * Есть ли в папке хоть один аудиофайл. Обход ограничен: на большой библиотеке
+ * (тысячи файлов) полный проход при каждом чтении конфига был бы дороже пользы.
+ */
+export function hasAudioFiles(dir, { maxEntries = 500, depth = 3 } = {}) {
+  if (!dirExists(dir)) return false
+  const stack = [[dir, 0]]
+  let seen = 0
+  while (stack.length && seen < maxEntries) {
+    const [cur, d] = stack.pop()
+    let entries
+    try { entries = fs.readdirSync(cur, { withFileTypes: true }) } catch { continue }
+    for (const e of entries) {
+      if (++seen > maxEntries) break
+      if (e.isDirectory()) {
+        if (d < depth && !e.name.startsWith('.')) stack.push([path.join(cur, e.name), d + 1])
+      } else if (AUDIO_EXT.has(path.extname(e.name).toLowerCase())) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * Файл внутри папки библиотеки? Нужен, чтобы удаление не вышло за её пределы.
+ *
+ * Сравниваем разрешённые пути и приводим регистр: Windows не различает
+ * `C:\Music` и `c:\music`, а наивный `startsWith` — различает.
+ */
+export function insideLibrary(file, libraryDir) {
+  if (!file || !libraryDir) return false
+  let abs, root
+  try {
+    abs = path.resolve(file)
+    root = path.resolve(libraryDir)
+  } catch { return false }
+  const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p)
+  const a = norm(abs)
+  const r = norm(root)
+  if (a === r) return true
+  // Разделитель обязателен: иначе C:\Music2 пройдёт как «внутри C:\Music».
+  const prefix = r.endsWith(path.sep) ? r : r + path.sep
+  return a.startsWith(prefix)
+}
+
 function missingBits(navidrome, paths) {
   const out = []
   if (!navidrome.password) out.push('navidrome.password')
   if (!paths.ffmpeg) out.push('paths.ffmpeg')
   if (!paths.python) out.push('paths.python')
   if (!dirExists(paths.library)) out.push('paths.library')
+  return out
+}
+
+/**
+ * Чего не хватает, но что не мешает работать.
+ *
+ * Папка есть, а музыки в ней нет: у нового человека это норма — он ещё
+ * ничего не скачал. Но и молчать нельзя: если музыка уже лежит в другом
+ * месте, указать её можно только в мастере. Поэтому мастер показываем,
+ * а закрыть даём: блокером это не считается.
+ */
+function suggestBits(paths) {
+  const out = []
+  if (dirExists(paths.library) && !hasAudioFiles(paths.library)) out.push('paths.libraryEmpty')
   return out
 }
 
