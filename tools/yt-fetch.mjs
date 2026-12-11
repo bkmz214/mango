@@ -217,7 +217,14 @@ export async function parallelFetch(url, out, {
       return { bytes: r.got, parallel: r.parallel, restarts }
     } catch (e) {
       const retryable = Boolean(e && (e.code === 'ESLOWNODE' || e.code === 'ENOHEADERS'))
-      if (!retryable || last) throw e
+      if (!retryable || last) {
+        // Недокачанный файл НЕЛЬЗЯ оставлять на диске. Проверка годности кэша
+        // (cacheFileOk) смотрит только на размер: обрывок в 2 МБ от 4 МБ
+        // считается готовым треком и отдаётся обрезанным навсегда, блокируя
+        // перекачку. Поэтому неудача убирает за собой.
+        try { await fs.promises.rm(out, { force: true }) } catch { /* уже нет */ }
+        throw e
+      }
       restarts++
       done = 0
       if (onProgress) onProgress(0, size)

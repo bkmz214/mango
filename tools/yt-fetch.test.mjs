@@ -93,6 +93,17 @@ test('обрыв соединения — ошибка, а не молчалив
   s.close()
 })
 
+test('после сбоя недокачанный файл убран, а не выдан за готовый', async () => {
+  // Обрывок в 2 МБ от 3 МБ проходит проверку размера (порог 32 КБ), поэтому
+  // без удаления он считался бы готовым треком и играл бы обрезанным навсегда.
+  const s = await serve(BODY, { hang: true })
+  const file = out('partial.bin')
+  fs.writeFileSync(file, Buffer.alloc(2 * 1024 * 1024)) // как будто уже качали
+  await assert.rejects(parallelFetch(`http://127.0.0.1:${s.address().port}/a`, file, { parallel: 2, timeout: 300, retries: 0 }))
+  assert.equal(fs.existsSync(file), false, 'обрывок остался на диске — его примут за готовый трек')
+  s.close()
+})
+
 
 // --- Плохая нода: детект и переезд (чат №25, шаг 1) ---
 
