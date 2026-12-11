@@ -2315,6 +2315,9 @@ const YT_FETCH_PARALLEL = Number(process.env.YT_FETCH_PARALLEL || 8)
 // «не нашлось» превращалось в 504 «грею». 4 с хватает на scsearch8: замер
 // 2026-12-12 — ответ 1.5-2.5 с, а если дольше, то трека там всё равно нет.
 const SC_FALLBACK_BUDGET_MS = Number(process.env.SC_FALLBACK_BUDGET_MS || 4000)
+// Пауза перед повторным извлечением после 403 от CDN: короткая блокировка за
+// частые запросы проходит за секунды, а полный путь через yt-dlp стоит 5-10 с.
+const YT_403_PAUSE_MS = Number(process.env.YT_403_PAUSE_MS || 1200)
 
 /** Старый путь: yt-dlp сам ищет ролик и качает одним потоком. Фолбэк. */
 function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY) {
@@ -2450,12 +2453,16 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
         }
         return fetchUrl(url, true)
       })
-      .catch((e) => {
+      .catch(async (e) => {
         // EBADLINK — CDN не принял ссылку (403/410): она протухла или её выдал
         // не тот клиент. Повтор по той же ссылке даст тот же отказ, поэтому
         // просим новую — это ~1.5 с против 5-10 с у yt-dlp.
         if (!e || (e.code !== 'ESLOWNODE' && e.code !== 'EBADLINK')) throw e
         trace.retryExtract = 1
+        // 403 бывает и кратковременной блокировкой за частые запросы (замер
+        // 2026-12-12: серия холодных треков подряд даёт 403 на все, через
+        // минуту проходит). Одна пауза дешевле, чем сразу yt-dlp на 5 с.
+        if (e.code === 'EBADLINK') await new Promise((r) => setTimeout(r, YT_403_PAUSE_MS))
         return extractUrl().then((url) => fetchUrl(url, false))
       })
     // Ссылки в кэше нет — это обычный холодный старт, а не сбой. Раньше здесь
