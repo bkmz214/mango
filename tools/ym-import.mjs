@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { cfg } from './config.mjs'
+import { verifyBySound } from './track-verify.mjs'
+import { checkDownloaded } from './import-gate.mjs'
 
 const CLIENT_ID = '23cabbbdc6cd418abb4b39c32c41195d'
 const CLIENT_SECRET = '53bc75238f0c4d08a118e51fe9203300'
@@ -11,8 +13,10 @@ const OAUTH = 'https://oauth.yandex.ru'
 const API = 'https://api.music.yandex.net'
 const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\//, ''))
 const TOKEN_FILE = path.join(HERE, '.ym-token.json')
-const LIBRARY = cfg().paths.library
 const STAGING = cfg().paths.staging
+// Библиотека здесь не пишется: импорт кладёт проверенные файлы в staging, а в
+// библиотеку их переносит человек (см. последнюю строку importPlaylist). Гейт
+// поэтому стоит ДО staging — иначе непроверенный файл просто ждал бы переноса.
 
 const UA = 'MangoMusic/0.1 (Windows)'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -123,6 +127,48 @@ function safeName(s) {
     .slice(0, 120)
 }
 
+/** Длительность файла. 0 — если ffprobe нет или файл битый. */
+function probeDuration(file) {
+  const fp = cfg().paths.ffprobe
+  if (!fp) return 0
+  try {
+    const out = execFileSync(fp, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8' })
+    return Number(String(out).trim()) || 0
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Проверка «тот ли трек скачался» ДО того, как файл попадёт в библиотеку.
+ *
+ * Раньше этот путь не проверял ничего: байты из download-info писались в
+ * staging и уезжали в библиотеку как есть. Совпавшая длительность подделку не
+ * ловит — её ловит только звук (docs/AUDIO-FINGERPRINT-MEASUREMENT.md), поэтому
+ * сверяются обе заслонки. Сама логика — в tools/import-gate.mjs, одна на все
+ * три пути записи. Возвращает false, если файл надо выбросить.
+ */
+async function checkTrack({ file, artist, title, token, wantDur }) {
+  const gate = await checkDownloaded({
+    file,
+    artist,
+    title,
+    token,
+    ffmpeg: cfg().paths.ffmpeg,
+    workDir: path.join(STAGING, '.ref'),
+    wantDur,
+    probeDuration,
+    verifyBySound,
+  })
+  if (!gate.ok) {
+    console.log('  ОТКЛОНЕНО: ' + gate.reason)
+    return false
+  }
+  if (gate.sound && gate.sound.verdict === 'same') console.log('  звук совпал: ' + gate.sound.score.toFixed(3))
+  else if (gate.sound) console.log('  звук не проверен: ' + gate.sound.reason)
+  return true
+}
+
 async function importPlaylist(token, uid, kind, limit) {
   const tracks = await playlistTracks(token, uid, kind)
   fs.mkdirSync(STAGING, { recursive: true })
@@ -145,6 +191,11 @@ async function importPlaylist(token, uid, kind, limit) {
       const base = `${artist} - ${title}`
       const raw = path.join(STAGING, base + '.' + (dl.codec === 'mp3' ? 'mp3' : 'aac'))
       fs.writeFileSync(raw, buf)
+      const wantDur = Math.round((meta.durationMs || 0) / 1000)
+      if (!await checkTrack({ file: raw, artist, title, token, wantDur })) {
+        fs.rmSync(raw, { force: true })
+        throw new Error('проверка не пройдена')
+      }
       console.log(`[${i + 1}/${slice.length}] ${base} (${Math.round(buf.length / 1024)} КБ)`)
       ok++
     } catch (e) {
@@ -170,7 +221,14 @@ async function main() {
   console.log('команды: login | playlists | import <kind> [limit]')
 }
 
-main().catch((e) => {
-  console.error('ОШИБКА: ' + e.message)
-  process.exit(1)
-})
+// Запуск только при прямом вызове файла, а не при импорте из теста:
+// иначе `node --test` на импорте этого модуля начинал бы качать плейлист.
+const invokedDirectly = process.argv[1] && /ym-import\.mjs$/.test(process.argv[1].replace(/\\/g, '/'))
+if (invokedDirectly) {
+  main().catch((e) => {
+    console.error('ОШИБКА: ' + e.message)
+    process.exit(1)
+  })
+}
+
+export { checkTrack, probeDuration, downloadUrl, safeName, importPlaylist }

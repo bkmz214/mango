@@ -6,6 +6,7 @@ import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { cfg } from './config.mjs'
 import { readYmToken, verifyBySound } from './track-verify.mjs'
+import { checkDownloaded } from './import-gate.mjs'
 
 const run = promisify(execFile)
 // Пути и бинари — из настроек: data/config.json, env или автопоиск (tools/config.mjs).
@@ -39,6 +40,14 @@ function recentPush(key, ids) {
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-zа-я0-9]+/gi, ' ').trim()
 const tokens = (s) => norm(s).split(' ').filter((w) => w.length > 1)
 const safe = (s) => String(s || '').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 100)
+
+/**
+ * Метка для отклонённого файла: дата И время.
+ *
+ * С одной датой два отказа одного трека за день перезаписывали друг друга, и
+ * первая копия — единственное доказательство подмены — терялась.
+ */
+const badStamp = () => new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')
 
 export function artistParts(name) {
   return String(name || '')
@@ -674,42 +683,34 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
   // заслонку проходит (GoldZoro 183/183, NIGHTFXRCE 113/113 — и оба чужие).
   // Метаданные такое не ловят, только огибающая. Замер: верные 0.95-0.998,
   // подмены 0.33-0.50, порог 0.75. Подробности — docs/AUDIO-FINGERPRINT-MEASUREMENT.md.
-  if (meta.duration) {
-    const gotDur = await probeDuration(raw)
-    const wantDur = Number(meta.duration)
-    const tol = Math.max(10, wantDur * 0.12)
-    if (gotDur && Math.abs(gotDur - wantDur) > tol) {
-      fs.rmSync(raw, { force: true })
-      throw new Error('скачалось не то: ' + gotDur.toFixed(1) + ' с вместо ' + wantDur.toFixed(1) + ' с (допуск ' + tol.toFixed(0) + ' с)')
-    }
-  }
-
-  // Звук сверяем всегда, а не только при расхождении длительности: именно
-  // совпавшая длина и была дырой. Эталон — полный трек из Яндекса (не превью:
-  // у перкуссивной музыки превью не даёт разделения). Нет токена или эталона —
-  // проверка невозможна, и это честно помечается, а не выдаётся за успех.
-  if (meta.duration) {
-    const token = readYmToken(cfg())
-    const sound = await verifyBySound({
+  // Две заслонки в одном месте (tools/import-gate.mjs): длительность и звук.
+  // Звук сверяется ВСЕГДА, даже когда длительности нет: именно совпавшая
+  // длина и была дырой (GoldZoro 183/183 — подмена). Эталон — полный трек из
+  // Яндекса, не превью: у перкуссивной музыки превью не даёт разделения.
+  {
+    const gate = await checkDownloaded({
       file: raw,
       artist: cleanA,
       title: cleanT,
-      token,
+      token: readYmToken(cfg()),
       ffmpeg: FF,
       workDir: path.join(STAGING, '.ref'),
+      wantDur: meta.duration,
+      probeDuration,
+      verifyBySound,
     })
-    if (sound.verdict === 'different') {
+    if (!gate.ok) {
       // Не удаляем молча: подмена переименовывается и остаётся для разбора.
-      const bad = path.join(LIBRARY, base + '.mp3.bad-' + new Date().toISOString().slice(0, 10).replace(/-/g, ''))
+      const bad = path.join(LIBRARY, base + '.mp3.bad-' + badStamp())
       try {
         fs.mkdirSync(LIBRARY, { recursive: true })
         fs.copyFileSync(raw, bad)
       } catch { /* копия не удалась — ниже всё равно отказ */ }
       fs.rmSync(raw, { force: true })
-      throw new Error('скачался другой трек: ' + sound.reason + ' (копия: ' + path.basename(bad) + ')')
+      throw new Error(gate.reason + ' (копия: ' + path.basename(bad) + ')')
     }
-    if (sound.verdict === 'same') onLog('звук совпал: ' + sound.score.toFixed(3))
-    else onLog('звук не проверен: ' + sound.reason)
+    if (gate.sound && gate.sound.verdict === 'same') onLog('звук совпал: ' + gate.sound.score.toFixed(3))
+    else if (gate.sound) onLog('звук не проверен: ' + gate.sound.reason)
   }
 
   const final = path.join(LIBRARY, base + '.mp3')
@@ -775,7 +776,8 @@ async function ymDownloadInner(meta, onLog = () => {}, onProgress = () => {}) {
   const ext = best.codec === 'mp3' ? 'mp3' : 'aac'
   const url = 'https://' + get('host') + '/get-' + ext + '/' + get('s') + '/' + get('ts') + get('path')
   const bytes = Buffer.from(await (await fetch(url)).arrayBuffer())
-  onProgress(100)
+  // 100% ставим ПОСЛЕ проверки: иначе полоса стоит на 100%, пока качается
+  // эталон и считается отпечаток (десятки секунд), а при отказе остаётся 100%.
   fs.mkdirSync(STAGING, { recursive: true })
   fs.mkdirSync(LIBRARY, { recursive: true })
   const base = safe(meta.artist + ' - ' + meta.title)
@@ -784,6 +786,41 @@ async function ymDownloadInner(meta, onLog = () => {}, onProgress = () => {}) {
   const cleanT = String(meta.title || '').replace(/^\s*Topic\s*-\s*/i, '').trim()
   const raw = path.join(STAGING, stag + '.' + ext)
   fs.writeFileSync(raw, bytes)
+
+  // Проверка «тот ли файл» ДО записи в библиотеку.
+  //
+  // Раньше Яндекс-путь не проверял НИЧЕГО: байты писались и сразу тегировались.
+  // Именно так в библиотеку попали подмены, которые потом вылавливал аудит
+  // (docs/audit-library-20261210.md). Заслонки те же, что у YouTube-пути, и по
+  // той же причине: совпавшая длительность подделку не ловит, её ловит только
+  // звук. Эталон — Яндекс, поэтому совпадение здесь ожидается высокое; ловится
+  // не «чужой источник», а «download-info отдал не тот трек».
+  {
+    const gate = await checkDownloaded({
+      file: raw,
+      artist: cleanA,
+      title: cleanT,
+      token,
+      ffmpeg: FF,
+      workDir: path.join(STAGING, '.ref'),
+      wantDur: meta.duration,
+      probeDuration,
+      verifyBySound,
+    })
+    if (!gate.ok) {
+      // Не удаляем молча: подмена остаётся рядом для разбора.
+      const bad = path.join(LIBRARY, base + '.' + ext + '.bad-' + badStamp())
+      try {
+        fs.copyFileSync(raw, bad)
+      } catch { /* копия не удалась — ниже всё равно отказ */ }
+      fs.rmSync(raw, { force: true })
+      throw new Error(gate.reason + ' (копия: ' + path.basename(bad) + ')')
+    }
+    if (gate.sound && gate.sound.verdict === 'same') onLog('звук совпал: ' + gate.sound.score.toFixed(3))
+    else if (gate.sound) onLog('звук не проверен: ' + gate.sound.reason)
+  }
+  onProgress(100)
+
   const final = path.join(LIBRARY, base + (ext === 'mp3' ? '.mp3' : '.m4a'))
   const tagArgs = ['-y', '-v', 'error', '-i', raw, '-c', 'copy',
     '-metadata', 'title=' + cleanT,
