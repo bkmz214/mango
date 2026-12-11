@@ -78,3 +78,91 @@ test('cacheFileOk и dropBadCacheFile приходят из cache-lru, а не �
   assert.doesNotMatch(SRC, /^function cacheFileOk\s*\(/m)
   assert.doesNotMatch(SRC, /^function dropBadCacheFile\s*\(/m)
 })
+
+// --- Состояние, которое обязано жить дольше одного запроса ---
+//
+// Это тот же класс бага, что evictYtCache, только тише: локальная переменная не
+// падает, а просто не работает. Кнопка «Стоп» ставила флаг в области своего
+// запроса, а цикл импорта читал флаг в области другого — остановить импорт было
+// нельзя. Кэш Navidrome с TTL 10 минут начинал каждый запрос с пустого и заново
+// обходил весь Navidrome. Проверяем именно отсутствие локальных объявлений.
+const MUST_BE_GLOBAL = [
+  { name: 'ndCache', re: /^const ndCache = \(globalThis\.__ndCache \|\|= /m },
+  { name: 'ndTitle', re: /^const ndTitle = \(globalThis\.__ndTitle \|\|= /m },
+  { name: 'YM (флаг Стоп, код входа)', re: /^const YM = \(globalThis\.__ymBox \|\|= /m },
+  { name: 'libWarming', re: /const libWarming = \(globalThis\.__libWarming \|\|= / },
+  { name: 'trackWarming', re: /const trackWarming = \(globalThis\.__trackWarming \|\|= / },
+  { name: 'sourceProbe', re: /^const sourceProbe = \(globalThis\.__sourceProbe \|\|= /m },
+  { name: 'TEMPO_BOX', re: /^const TEMPO_BOX = \(globalThis\.__tempoBox \|\|= /m },
+  { name: 'libVectorsSave', re: /const libVectorsSave = \(globalThis\.__libVectorsSave \|\|= / },
+  { name: 'интервал паузы эмбеддера', re: /globalThis\.__embedderPauseTimer = setInterval/ },
+  { name: 'путь к certifi', re: /globalThis\.__sslCertFile = found/ },
+  { name: 'таймер seed-векторов', re: /globalThis\.__seedFlush = setTimeout/ },
+  { name: 'таймер кэша резолва', re: /globalThis\.__resolveFlush = setTimeout/ },
+]
+
+for (const { name, re } of MUST_BE_GLOBAL) {
+  test(`состояние «${name}» живёт на globalThis, а не в одном запросе`, () => {
+    assert.match(SRC, re, `${name} больше не на globalThis — вернулся баг «состояние умирает с запросом»`)
+  })
+}
+
+test('локальных объявлений этого состояния не осталось', () => {
+  // `let` внутри handle — ровно та форма, из которой выросли три бага.
+  for (const decl of [
+    /^\s*let ymCancel =/m,
+    /^\s*let ymCode =/m,
+    /^\s*let ymUrl =/m,
+    /^\s*let ymPolling =/m,
+    /^\s*let seedFlush =/m,
+    /^\s*let resolveFlush =/m,
+    /^\s*const ndCache = \{/m,
+    /^\s*const ndTitle = new Map\(\)/m,
+    /^\s*const sourceProbe = createProbeCache\(\)/m,
+    /^\s*const TEMPO_BOX = \{/m,
+    /^\s*const libWarming = new Set\(\)/m,
+    /^\s*const trackWarming = new Set\(\)/m,
+  ]) {
+    assert.doesNotMatch(SRC, decl, 'вернулось локальное объявление: ' + decl)
+  }
+})
+
+test('readJsonBody не оставляет промис висеть при обрыве клиента', () => {
+  // Без 'aborted'/'error' промис не резолвился и не реджектился: замыкание
+  // запроса не освобождалось, таймаута на ожидание не было.
+  const i = SRC.indexOf('function readJsonBody')
+  assert.ok(i > 0, 'readJsonBody не найдена')
+  const body = SRC.slice(i, i + 1200)
+  assert.match(body, /req\.on\('aborted'/, 'нет обработчика обрыва клиента')
+  assert.match(body, /req\.on\('error'/, 'нет обработчика ошибки запроса')
+})
+
+test('JSON-файлы пишутся атомарно, а не поверх', () => {
+  // writeFileSync поверх файла при обрыве оставлял обрезанный JSON, а чтение
+  // молча возвращало [] — история и дизлайки стирались без следа.
+  assert.match(SRC, /function writeJsonAtomic\(/, 'нет атомарной записи')
+  assert.match(SRC, /renameSync\(tmp, file\)/, 'атомарная запись должна идти через rename')
+  for (const fn of ['writeDislikes', 'writeSearches', 'writeHistory']) {
+    const i = SRC.indexOf('function ' + fn + '(')
+    assert.ok(i > 0, fn + ' не найдена')
+    const body = SRC.slice(i, SRC.indexOf('\n', i))
+    assert.match(body, /writeJsonAtomic\(/, fn + ' пишет не атомарно')
+  }
+})
+
+test('GET /config не отдаёт пароль чужому Origin', () => {
+  // Ответ уходит с Access-Control-Allow-Origin: *, поэтому без проверки пароль
+  // Navidrome читала любая открытая страница, дёрнув 127.0.0.1:4540/config.
+  // При этом сам роут НЕ блокируем: иначе мастер первого запуска зависел бы от
+  // того, какой Origin пришлёт webview.
+  assert.doesNotMatch(
+    SRC,
+    /MUTATING_GET = new Set\(\[[^\]]*'\/config'/,
+    '/config нельзя целиком блокировать по Origin — сломается мастер первого запуска'
+  )
+  const i = SRC.indexOf("if (url.pathname === '/config') {")
+  assert.ok(i > 0, 'GET /config не найден')
+  const body = SRC.slice(i, i + 900)
+  assert.match(body, /originAllowed\(req, url\)/, 'GET /config не проверяет Origin')
+  assert.match(body, /password: ownOrigin \? C\.navidrome\.password : ''/, 'пароль отдаётся без проверки Origin')
+})

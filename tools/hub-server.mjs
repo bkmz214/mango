@@ -17,7 +17,7 @@ import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, buildWhy, RECENT_DAYS } from './rank.mjs'
 import { openCatalog, countTracks, countWithVectors, findByKey, findByDeezerId, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
-import { evictLru, cacheStats as dirCacheStats, capMbFromEnv, cacheFileOk, dropBadCacheFile, sharedCapBytes } from './cache-lru.mjs'
+import { evictLru, cacheStats as dirCacheStats, capMbFromEnv, cacheFileOk, dropBadCacheFile, sharedCapBytes, ytCacheKey } from './cache-lru.mjs'
 import { measureLoudness, gainDbFor, gainFactorFor } from './loudness.mjs'
 import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
@@ -47,9 +47,9 @@ import { hardwareReport, optionsFor, detectHardware, gpuDir, OPTIONS } from './h
 import { pipHost, ensurePip, ensureWeights, hasWeights } from './py-bootstrap.mjs'
 import { migrate, readSchemaVersion, SchemaTooNewError, SCHEMA_VERSION } from './schema.mjs'
 import { runtimeStatus, downloadPlan, ensureRuntime } from './fetch-runtime.mjs'
-import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed, SEED_FIRST, SEED_USABLE } from './first-run-seed.mjs'
-import { searchSeeds } from './catalog-seed.mjs'
-import { embedMissing } from './catalog-embed.mjs'
+import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed, SEED_FIRST, SEED_USABLE } from './first-run-seed.mjs'
+import { searchSeeds } from './catalog-seed.mjs'
+import { embedMissing } from './catalog-embed.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
 import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
 import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang } from './lang.mjs'
@@ -138,22 +138,22 @@ let seq = 0
 let indexing = null
 
 // Статус установки в том виде, в каком его видит фронт: без внутренних полей.
-/** Сколько мегабайт уже лежит в папке установки: это и есть прогресс. */
-function dirSizeMb(dir) {
-  if (!dir) return 0
-  let total = 0
-  const walk = (p) => {
-    let entries = []
-    try { entries = fs.readdirSync(p, { withFileTypes: true }) } catch { return }
-    for (const e of entries) {
-      const full = path.join(p, e.name)
-      if (e.isDirectory()) walk(full)
-      else { try { total += fs.statSync(full).size } catch { /* файл исчез — не беда */ } }
-    }
-  }
-  walk(dir)
-  return Math.round(total / 1048576)
-}
+/** Сколько мегабайт уже лежит в папке установки: это и есть прогресс. */
+function dirSizeMb(dir) {
+  if (!dir) return 0
+  let total = 0
+  const walk = (p) => {
+    let entries = []
+    try { entries = fs.readdirSync(p, { withFileTypes: true }) } catch { return }
+    for (const e of entries) {
+      const full = path.join(p, e.name)
+      if (e.isDirectory()) walk(full)
+      else { try { total += fs.statSync(full).size } catch { /* файл исчез — не беда */ } }
+    }
+  }
+  walk(dir)
+  return Math.round(total / 1048576)
+}
 
 // Состояние докачки комплекта (ffmpeg/Python/yt-dlp). Одно на процесс: гонки
 // двух одновременных загрузок в одну папку не нужны.
@@ -225,16 +225,30 @@ function publicInstall() {
     verified: Boolean(i.verified),
     // Последние строки pip: по ним видно, что процесс жив, а не завис.
     tail: (i.lines || []).slice(-6),
-    // Настоящий прогресс: pip не даёт процент, зато даёт байты на диске.
-    sizeMb: dirSizeMb(i.dir || ""),
-    expectedMb: i.expectedMb || 0,
+    // Настоящий прогресс: pip не даёт процент, зато даёт байты на диске.
+    sizeMb: dirSizeMb(i.dir || ""),
+    expectedMb: i.expectedMb || 0,
   }
 }
 function readJsonBody(req, max = 32768) {
   return new Promise((resolve, reject) => {
     let raw = ''
-    req.on('data', (c) => { raw += c; if (raw.length > max) { req.destroy(); reject(new Error('тело слишком большое')) } })
-    req.on('end', () => { try { resolve(JSON.parse(raw || '{}')) } catch (e) { reject(e) } })
+    let done = false
+    // Один исход на запрос: иначе обрыв клиента и последующий 'end' давали два
+    // вызова, а 'aborted'/'error' не давали вовсе — промис висел вечно, и
+    // замыкание запроса не освобождалось (таймаута у ожидания не было).
+    const fail = (e) => { if (done) return; done = true; reject(e) }
+    const ok = (v) => { if (done) return; done = true; resolve(v) }
+    req.on('data', (c) => {
+      if (done) return
+      raw += c
+      if (raw.length > max) { req.destroy(); fail(new Error('тело слишком большое')) }
+    })
+    req.on('end', () => { try { ok(JSON.parse(raw || '{}')) } catch (e) { fail(e) } })
+    // Клиент ушёл посреди тела (закрыл вкладку, оборвалась сеть) — не ждём
+    // конца, которого не будет.
+    req.on('aborted', () => fail(new Error('клиент оборвал запрос')))
+    req.on('error', (e) => fail(e))
   })
 }
 
@@ -242,6 +256,28 @@ function json(res, code, obj) {
   const body = JSON.stringify(obj)
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' })
   res.end(body)
+}
+
+/**
+ * Запись JSON через временный файл и rename.
+ *
+ * Почему не writeFileSync напрямую: обрыв питания или падение посреди записи
+ * оставляли обрезанный JSON, а чтение при битом файле молча возвращает [] —
+ * то есть история прослушиваний и дизлайки стирались без единой строки в логе.
+ * rename в пределах одной папки атомарен, поэтому файл всегда либо старый, либо
+ * новый, но не половинчатый.
+ */
+function writeJsonAtomic(file, value) {
+  try {
+    const tmp = file + '.tmp'
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(tmp, JSON.stringify(value))
+    fs.renameSync(tmp, file)
+    return true
+  } catch (e) {
+    console.error('json save ' + path.basename(file) + ':', String((e && e.message) || e))
+    return false
+  }
 }
 
 // --- защита мутирующих эндпоинтов ---
@@ -257,6 +293,12 @@ function originAllowed(req, url) {
   if (HUB_TOKEN && (req.headers['x-hub-token'] === HUB_TOKEN || url.searchParams.get('token') === HUB_TOKEN)) return true
   return false
 }
+// GET-роуты, которые обязаны проходить проверку Origin, хотя ничего не меняют.
+//
+// /config сюда НЕ входит намеренно: блокировать его целиком — значит рисковать
+// мастером первого запуска, если Origin собранного webview окажется не тем,
+// что в списке. Вместо этого /config не отдаёт пароль чужому Origin (см. ниже):
+// утечка закрыта, а настройки читаются откуда угодно.
 const MUTATING_GET = new Set(['/open', '/index', '/yt-warm'])
 
 // --- TTL завершённых job: /jobs не должен расти бесконечно ---
@@ -614,18 +656,25 @@ async function handle(req, res) {
    * дописывается на выходе процесса, так что векторы не теряются.
    */
   const LIB_SAVE_DEBOUNCE_MS = 3000
-  const libVectorsSave = createDebouncedSave(() => {
+  // На globalThis: иначе каждый запрос создавал свой дебаунсер, свой таймер
+  // и по три слушателя process.on — дедупликация записи работала только
+  // внутри одного запроса, а с ~11-го запроса сыпался
+  // MaxListenersExceededWarning и рос массив слушателей без границы.
+  const libVectorsSave = (globalThis.__libVectorsSave ||= createDebouncedSave(() => {
     try {
       fs.mkdirSync(path.dirname(LIB_VECTORS_FILE), { recursive: true })
       const tmp = LIB_VECTORS_FILE + '.tmp'
       fs.writeFileSync(tmp, JSON.stringify(loadLibVectors()))
       fs.renameSync(tmp, LIB_VECTORS_FILE)
     } catch (e) { console.error('library-vectors save:', String((e && e.message) || e)) }
-  }, { ms: LIB_SAVE_DEBOUNCE_MS })
+  }, { ms: LIB_SAVE_DEBOUNCE_MS }))
   const saveLibVectors = () => libVectorsSave.schedule()
-  process.on('exit', () => { libVectorsSave.flush() })
-  for (const sig of ['SIGINT', 'SIGTERM']) {
-    process.on(sig, () => { libVectorsSave.flush(); process.exit(0) })
+  if (!globalThis.__libVectorsHooked) {
+    globalThis.__libVectorsHooked = true
+    process.on('exit', () => { libVectorsSave.flush() })
+    for (const sig of ['SIGINT', 'SIGTERM']) {
+      process.on(sig, () => { libVectorsSave.flush(); process.exit(0) })
+    }
   }
   /**
    * Микс дня: пул — только файлы с диска (у них есть 512-мерный вектор в library-vectors),
@@ -958,7 +1007,7 @@ async function handle(req, res) {
    * Досчёт вектора локального трека в фоне: прослушал файл из PC-загрузки/импорта Яндекса —
    * эмбеддинг кладётся в кэш, и следующие волны уже учитывают это прослушивание.
    */
-  const libWarming = new Set()
+  const libWarming = (globalThis.__libWarming ||= new Set())
   async function warmLibraryVector(songId, artist, title) {
     const id = String(songId || '').trim()
     if (!id) return
@@ -984,7 +1033,7 @@ async function handle(req, res) {
    * Кладём в тот же кэш по ключу artist|title — collectEvents ищет именно так.
    * Без этого лайки и дизлайки интернет-треков терялись: у них нет songId.
    */
-  const trackWarming = new Set()
+  const trackWarming = (globalThis.__trackWarming ||= new Set())
   async function warmTrackVector(artist, title) {
     const a = String(artist || '').trim()
     const t = String(title || '').trim()
@@ -1400,8 +1449,8 @@ async function ndRestJson(base, auth, q) {
     INST.error = ''
     INST.needsRestart = false
     INST.verified = false
-    INST.dir = staging
-    INST.expectedMb = OPTIONS.torch.installedMb
+    INST.dir = staging
+    INST.expectedMb = OPTIONS.torch.installedMb
     // Кэш /hardware помнит «torch не установлен» — после установки он обязан
     // пересчитаться, иначе человек 10 минут видит старое состояние.
     globalThis.__hwCache = null
@@ -1416,6 +1465,21 @@ async function ndRestJson(base, auth, q) {
       : ['-m', 'pip', 'install', '--no-input', '--target', staging, 'torch', 'torchaudio',
         '--index-url', 'https://download.pytorch.org/whl/cu128']
     const child = spawn(py, args, { cwd: ROOT, windowsHide: true })
+    // Срок на весь pip. Без него зависший процесс (заблокированный индекс,
+    // ожидание ввода, мёртвая сеть) оставлял INST.running=true навсегда, и
+    // повторная установка блокировалась 409 до перезапуска приложения.
+    const PIP_TIMEOUT_MS = 30 * 60 * 1000
+    const pipTimer = setTimeout(() => {
+      try { child.kill('SIGKILL') } catch { /* уже завершился */ }
+      // Запоминаем причину ДО close: убитый ребёнок пришлёт close с code=null,
+      // и обработчик ниже иначе затрёт её сообщением «код null».
+      globalThis.__pipTimedOut = true
+      INST.error = 'pip не уложился в 30 минут — установка прервана'
+      INST.running = false
+      INST.done = true
+      globalThis.__hwCache = null
+    }, PIP_TIMEOUT_MS)
+    pipTimer.unref?.()
     const push = (chunk) => {
       for (const raw of String(chunk).split(/\r?\n/)) {
         const line = raw.trim()
@@ -1427,6 +1491,7 @@ async function ndRestJson(base, auth, q) {
     child.stdout.on('data', push)
     child.stderr.on('data', push)
     const fail = (msg) => {
+      clearTimeout(pipTimer)
       INST.error = String(msg).slice(0, 300)
       INST.running = false
       INST.done = true
@@ -1434,16 +1499,33 @@ async function ndRestJson(base, auth, q) {
       try { fs.rmSync(staging, { recursive: true, force: true }) } catch { /* не смогли — не страшно */ }
     }
     child.on('error', (e) => fail(String((e && e.message) || e)))
-    child.on('close', (code) => {
+    child.on('close', async (code) => {
+      clearTimeout(pipTimer)
+      // Убитый по сроку процесс приходит с code=null: не выдаём это за причину,
+      // она уже записана таймером, и staging не сносим — там недокачанный torch,
+      // его всё равно удалит следующая попытка.
+      if (globalThis.__pipTimedOut) {
+        globalThis.__pipTimedOut = false
+        INST.running = false
+        INST.done = true
+        return
+      }
       if (code !== 0) return fail('pip завершился с кодом ' + code)
       // Проверяем тем же Python и тем же способом, каким его увидит эмбеддер:
       // папка в конце sys.path. Импорт не прошёл — установки не было.
+      //
+      // Асинхронно, а не execFileSync: torch грузится десятки секунд, и
+      // синхронный вызов блокировал event loop — хаб не отвечал ни на один
+      // запрос всё это время.
       let ok = false
       let detail = ''
       try {
         const probe = 'import sys; sys.path.append(r"' + staging + '")' +
           '; import torch; print(torch.__version__, torch.cuda.is_available())'
-        const out = execFileSync(py, ['-c', probe], { timeout: 180000, windowsHide: true, encoding: 'utf8' })
+        const out = await new Promise((resolve, reject) => {
+          execFile(py, ['-c', probe], { timeout: 180000, windowsHide: true, encoding: 'utf8' },
+            (err, stdout) => (err ? reject(err) : resolve(stdout)))
+        })
         detail = String(out || '').trim()
         ok = true
       } catch (e) {
@@ -1466,60 +1548,60 @@ async function ndRestJson(base, auth, q) {
     return json(res, 202, { ok: true, started: true, backend, downloadMb: opt.downloadMb })
   }
 
-// --- засев каталога на первом запуске ---
-// Друг получал 150 треков за сутки (/grow: GROW_CAP=150 раз в 24 часа) и до 2000
-// доходил за 13 дней. Волне на 150 треках не из чего строить цепочки, поэтому
-// на первом запуске засеиваем жанровый каталог из seeds.txt и считаем векторы.
-if (url.pathname === '/seed' && req.method === 'POST') {
-  const db = getCatalog()
-  if (!db) return json(res, 503, { ok: false, error: 'каталог недоступен' })
-  const st = publicSeed()
-  if (st.running) return json(res, 200, { ok: true, already: true, ...st })
-  const queries = readSeedQueries({ limit: 500 })
-  if (!queries.length) return json(res, 400, { ok: false, error: 'нет seeds.txt' })
-  json(res, 202, { ok: true, started: true, queries: queries.length })
-  // В фоне: 40 запросов к iTunes и тысячи векторов идут минутами.
-  runFirstRunSeed({
-    db,
-    queries,
+// --- засев каталога на первом запуске ---
+// Друг получал 150 треков за сутки (/grow: GROW_CAP=150 раз в 24 часа) и до 2000
+// доходил за 13 дней. Волне на 150 треках не из чего строить цепочки, поэтому
+// на первом запуске засеиваем жанровый каталог из seeds.txt и считаем векторы.
+if (url.pathname === '/seed' && req.method === 'POST') {
+  const db = getCatalog()
+  if (!db) return json(res, 503, { ok: false, error: 'каталог недоступен' })
+  const st = publicSeed()
+  if (st.running) return json(res, 200, { ok: true, already: true, ...st })
+  const queries = readSeedQueries({ limit: 500 })
+  if (!queries.length) return json(res, 400, { ok: false, error: 'нет seeds.txt' })
+  json(res, 202, { ok: true, started: true, queries: queries.length })
+  // В фоне: 40 запросов к iTunes и тысячи векторов идут минутами.
+  runFirstRunSeed({
+    db,
+    queries,
     // Первый проход режется по времени на этом железе, а не по константе:
     // на четырёх потоках 200 треков — это 40 минут ожидания.
     firstPass: Math.max(SEED_USABLE, Number(hardwareReport().recommendation?.firstPassTracks) || SEED_FIRST),
-    seed: (d, o) => searchSeeds(d, o),
+    seed: (d, o) => searchSeeds(d, o),
     // Снимаем паузу: засев — фоновая работа, и ждать, пока человек перестанет
     // слушать, нельзя (на паузе он висел бы бесконечно).
     embed: async (d, o) => {
       try { await fetch(EMBED_URL + '/resume', { method: 'POST', signal: AbortSignal.timeout(4000) }) } catch { /* эмбеддер не поднят */ }
       return embedMissing(d, { ...o, serviceUrl: EMBED_URL })
-    },
-    log: (m) => console.log('[seed]', m),
-  }).catch((e) => console.error('[seed]', e && e.message))
-  return
-}
+    },
+    log: (m) => console.log('[seed]', m),
+  }).catch((e) => console.error('[seed]', e && e.message))
+  return
+}
 if (url.pathname === '/seed') {
   const db = getCatalog()
   // needed решает фронт: на полном каталоге засев не нужен, и мастер не должен
   // дёргать /seed сам — иначе другу зальёт лишнее поверх готового каталога.
   return json(res, 200, { ...publicSeed(), needed: Boolean(db && needsSeed(countTracks(db))) })
-}
-
-  // --- удаление быстрого режима ---
-  // Человек поставил и передумал — должен уметь вернуть. Удаляем ТОЛЬКО свою
-  // папку .venv-gpu: рабочий venv и уже посчитанные векторы остаются как были.
-  if (url.pathname === '/hardware/install' && req.method === 'DELETE') {
-    const INST = (globalThis.__hwInstall ||= {})
-    if (INST.running) return json(res, 409, { ok: false, error: 'установка ещё идёт — дождись или перезапусти приложение' })
-    const dir = gpuDir()
-    if (!fs.existsSync(dir)) return json(res, 200, { ok: true, already: true, removedMb: 0 })
-    const before = dirSizeMb(dir)
-    try { fs.rmSync(dir, { recursive: true, force: true }) }
-    catch (e) { return json(res, 500, { ok: false, error: 'не смог удалить: ' + String((e && e.message) || e).slice(0, 160) }) }
-    Object.assign(INST, { done: false, verified: false, needsRestart: true, dir: '', error: '' })
-    // Кэш /hardware помнил «torch установлен» — после удаления он обязан пересчитаться.
-    globalThis.__hwCache = null
-    return json(res, 200, { ok: true, removed: true, removedMb: before, needsRestart: true })
-  }
-
+}
+
+  // --- удаление быстрого режима ---
+  // Человек поставил и передумал — должен уметь вернуть. Удаляем ТОЛЬКО свою
+  // папку .venv-gpu: рабочий venv и уже посчитанные векторы остаются как были.
+  if (url.pathname === '/hardware/install' && req.method === 'DELETE') {
+    const INST = (globalThis.__hwInstall ||= {})
+    if (INST.running) return json(res, 409, { ok: false, error: 'установка ещё идёт — дождись или перезапусти приложение' })
+    const dir = gpuDir()
+    if (!fs.existsSync(dir)) return json(res, 200, { ok: true, already: true, removedMb: 0 })
+    const before = dirSizeMb(dir)
+    try { fs.rmSync(dir, { recursive: true, force: true }) }
+    catch (e) { return json(res, 500, { ok: false, error: 'не смог удалить: ' + String((e && e.message) || e).slice(0, 160) }) }
+    Object.assign(INST, { done: false, verified: false, needsRestart: true, dir: '', error: '' })
+    // Кэш /hardware помнил «torch установлен» — после удаления он обязан пересчитаться.
+    globalThis.__hwCache = null
+    return json(res, 200, { ok: true, removed: true, removedMb: before, needsRestart: true })
+  }
+
   // --- комплект: ffmpeg, Python, yt-dlp ---
 // Ничего не качается, пока в системе есть пригодное: своя копия нужна только
 // когда брать нечего. Ставим в LOCALAPPDATA, чтобы обновление приложения
@@ -1572,28 +1654,30 @@ if (url.pathname === '/hardware/install') return json(res, 200, publicInstall())
   }
 
 
-let ymCancel = false
-let ymCode = ''
-let ymUrl = 'https://ya.ru/device'
-let ymPolling = false
+// Состояние входа и флага «Стоп» обязано быть общим для всех запросов:
+// /ym-stop ставит флаг в области СВОЕГО запроса, а цикл импорта живёт в
+// замыкании другого — кнопка «Стоп» физически не могла остановить импорт.
+// По той же причине /ym-status всегда отдавал пустой code, а /ym-login
+// на каждый вызов запускал ещё одну цепочку опроса.
+const YM = (globalThis.__ymBox ||= { cancel: false, code: '', url: 'https://ya.ru/device', polling: false })
 
 if (url.pathname === '/ym-login' && req.method === 'POST') {
   if (ymToken()) return json(res, 200, { ok: true, already: true })
   const start = await ymLoginStart().catch((e) => ({ error: e.message }))
   if (start.error) return json(res, 500, { error: start.error })
-  ymCode = start.userCode
-  ymUrl = start.url
-  if (!ymPolling) {
-    ymPolling = true
+  YM.code = start.userCode
+  YM.url = start.url
+  if (!YM.polling) {
+    YM.polling = true
     const tick = async () => {
-      if (!ymCode) { ymPolling = false; return }
+      if (!YM.code) { YM.polling = false; return }
       const r = await ymLoginPoll(start.deviceCode).catch(() => ({ ok: false, pending: true }))
-      if (r.ok) { ymCode = ''; ymPolling = false; return }
+      if (r.ok) { YM.code = ''; YM.polling = false; return }
       setTimeout(tick, start.interval || 5000)
     }
     setTimeout(tick, start.interval || 5000)
   }
-  return json(res, 200, { code: ymCode, url: ymUrl })
+  return json(res, 200, { code: YM.code, url: YM.url })
 }
 
 
@@ -1688,13 +1772,13 @@ if (url.pathname === '/audio') {
 if (url.pathname === '/ym-status') {
   // state: none | ok | expired | unknown — фронт показывает это точкой в сайдбаре.
   const auth = ymAuthState()
-  return json(res, 200, { authed: !!ymToken(), state: auth.state, reason: auth.reason, code: ymCode, url: ymUrl })
+  return json(res, 200, { authed: !!ymToken(), state: auth.state, reason: auth.reason, code: YM.code, url: YM.url })
 }
 
 if (url.pathname === '/ym-stop' && req.method === 'POST') {
   // Отмена импорта. Клиент (api.ts:ymStop) звал этот адрес, а роута не было:
-  // кнопка «Стоп» молча ничего не делала. Флаг ymCancel цикл импорта читает сам.
-  ymCancel = true
+  // кнопка «Стоп» молча ничего не делала. Флаг YM.cancel цикл импорта читает сам.
+  YM.cancel = true
   return json(res, 200, { ok: true })
 }
 
@@ -1714,7 +1798,7 @@ if (url.pathname === '/ym-import' && req.method === 'POST') {
       const have = await libraryTitles()
       const limit = Number(body.limit || 0)
       if (limit > 0) { pl.tracks = pl.tracks.slice(0, limit); pl.count = pl.tracks.length }
-      ymCancel = false
+      YM.cancel = false
       pruneJobs()
       const id = 'ymjob' + ++seq
       jobs.set(id, { status: 'running', progress: 0, total: pl.count, done: 0, skipped: 0, downloaded: [], log: 'плейлист: ' + pl.title + ' (' + pl.count + ')', title: pl.title })
@@ -1723,7 +1807,7 @@ if (url.pathname === '/ym-import' && req.method === 'POST') {
         let done = 0
         for (const track of pl.tracks) {
           const j = jobs.get(id)
-          if (!j || ymCancel) return
+          if (!j || YM.cancel) return
           j.log = '[' + (done + 1) + '/' + pl.count + '] ' + track.artist + ' — ' + track.title
           try {
             const normT = String(track.title || '').toLowerCase().replace(/[^a-zа-я0-9]+/gi, ' ').trim()
@@ -1783,10 +1867,16 @@ const SEED_VEC_FILE = path.join(DATA_DIR, 'seed-vectors.json')
 const seedVecs = (globalThis.__seedVectors ||= (() => {
   try { return JSON.parse(fs.readFileSync(SEED_VEC_FILE, 'utf8')) } catch { return {} }
 })())
-let seedFlush = null
 function rememberSeedVec(key, vec, model, source) {
   seedVecs[key] = { vec, model, source, at: Date.now() }
-  if (!seedFlush) seedFlush = setTimeout(() => { seedFlush = null; try { fs.writeFileSync(SEED_VEC_FILE, JSON.stringify(seedVecs)) } catch { /* не критично */ } }, 2000)
+  // Таймер общий на процесс: локальная переменная жила один запрос, поэтому
+  // антидубль не срабатывал и каждый запрос планировал свою запись файла.
+  if (!globalThis.__seedFlush) {
+    globalThis.__seedFlush = setTimeout(() => {
+      globalThis.__seedFlush = null
+      try { fs.writeFileSync(SEED_VEC_FILE, JSON.stringify(seedVecs)) } catch { /* не критично */ }
+    }, 2000)
+  }
 }
 const perf = (globalThis.__perf ||= makeTimings(300))
 function timeIt(name, fn) {
@@ -1807,13 +1897,26 @@ async function syncEmbedderPause() {
     await fetch('http://127.0.0.1:8090/' + (shouldPause ? 'pause' : 'resume'), { method: 'POST', signal: AbortSignal.timeout(4000) })
   } catch { /* эмбеддер не запущен — не наша печаль */ }
 }
-setInterval(syncEmbedderPause, 20000).unref?.()
-let sslCertFile = process.env.SSL_CERT_FILE || ''
+// Один таймер на процесс, а не один на запрос: тело handle выполняется
+// заново на каждый запрос, и раньше после N запросов работали N интервалов,
+// каждый дёргал эмбеддер по сети каждые 20 с.
+if (!globalThis.__embedderPauseTimer) {
+  globalThis.__embedderPauseTimer = setInterval(syncEmbedderPause, 20000)
+  globalThis.__embedderPauseTimer.unref?.()
+}
+// Синхронно: асинхронный вариант оставлял пустой SSL_CERT_FILE первому запросу,
+// и yt-dlp падал на TLS ("Command failed") — воспроизводилось сразу после рестарта хаба.
+//
+// Но искать заново на КАЖДЫЙ запрос нельзя: это синхронный спавн python,
+// который блокирует event loop до 20 с. Путь к certifi между запросами не
+// меняется, поэтому успешный результат кэшируется на globalThis. Пустой
+// результат НЕ кэшируется: python могли поставить позже, и тогда поиск
+// должен повториться.
+let sslCertFile = globalThis.__sslCertFile || process.env.SSL_CERT_FILE || ''
 if (!sslCertFile) {
-  // Синхронно: асинхронный вариант оставлял пустой SSL_CERT_FILE первому запросу,
-  // и yt-dlp падал на TLS ("Command failed") — воспроизводилось сразу после рестарта хаба.
   try {
-    sslCertFile = String(execFileSync(pyBin(), ['-c', 'import certifi;print(certifi.where())'], { timeout: 20000, windowsHide: true }) || '').trim()
+    const found = String(execFileSync(pyBin(), ['-c', 'import certifi;print(certifi.where())'], { timeout: 20000, windowsHide: true }) || '').trim()
+    if (found) { sslCertFile = found; globalThis.__sslCertFile = found }
   } catch { sslCertFile = '' }
 }
 
@@ -1904,13 +2007,16 @@ const RESOLVE_FILE = path.join(path.dirname(FEATURES), 'yt-resolve.json')
 // Тоже на globalThis: иначе файл кэша читается с диска на каждый запрос, а
 // rememberResolve пишет в объект, который умирает вместе с запросом.
 const resolveCache = (globalThis.__resolveCache ||= loadResolveCache(RESOLVE_FILE))
-let resolveFlush = null
+// Таймер записи кэша резолва — тоже общий на процесс (см. ниже).
 function rememberResolve(artist, title, hit) {
   // v — версия ранжирования. Старые записи без неё не загрузятся: выбор,
   // сделанный сломанным сравнением артиста, иначе живёт в кэше 30 дней.
   resolveCache[(artist + '|' + title).toLowerCase()] = { id: hit.id, dur: hit.duration, title: hit.title, at: Date.now(), v: RESOLVE_VERSION }
-  if (!resolveFlush) {
-    resolveFlush = setTimeout(() => { resolveFlush = null; saveResolveCache(RESOLVE_FILE, resolveCache) }, 2000)
+  if (!globalThis.__resolveFlush) {
+    globalThis.__resolveFlush = setTimeout(() => {
+      globalThis.__resolveFlush = null
+      saveResolveCache(RESOLVE_FILE, resolveCache)
+    }, 2000)
   }
 }
 
@@ -2023,8 +2129,11 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY) {
     if (!best) {
       // Запоминаем промах: трека нет на YouTube, повторный поиск бесполезен.
       resolveCache[rkey] = { miss: true, at: Date.now() }
-      if (!resolveFlush) {
-        resolveFlush = setTimeout(() => { resolveFlush = null; saveResolveCache(RESOLVE_FILE, resolveCache) }, 2000)
+      if (!globalThis.__resolveFlush) {
+        globalThis.__resolveFlush = setTimeout(() => {
+          globalThis.__resolveFlush = null
+          saveResolveCache(RESOLVE_FILE, resolveCache)
+        }, 2000)
       }
       throw new Error(NO_MATCH)
     }
@@ -2151,6 +2260,12 @@ function ytDirect(artist, title, prio = YT_PRIO_PLAY) {
 function ytFormat(quality) {
   return quality === 'eco' ? 'bestaudio[abr<=128]/bestaudio[ext=m4a]/bestaudio' : 'bestaudio[ext=m4a]/bestaudio'
 }
+
+/**
+ * Ключ файлового кэша YouTube-трека — из cache-lru.mjs, чтобы его можно было
+ * проверить тестом: качество входит в ключ, иначе «Эконом» и «Высокое» делят
+ * один файл (см. ytCacheKey в tools/cache-lru.mjs).
+ */
 
 // Чистка после каждой загрузки — тот же объёмный LRU, что и по расписанию.
 // (Раньше здесь был второй, независимый потолок 4000 МБ — два правила на один
@@ -2320,8 +2435,8 @@ function eventsWithDislikes(events) {
   return withManualDislikes(events || [], readDislikes())
 }
 
-function readDislikes() { try { return JSON.parse(fs.readFileSync(DISLIKES_FILE, 'utf8')) } catch { return [] } }
-function writeDislikes(list) { try { fs.writeFileSync(DISLIKES_FILE, JSON.stringify(list.slice(0, 500))) } catch { /* ignore */ } }
+function readDislikes() { return readJsonList(DISLIKES_FILE) }
+function writeDislikes(list) { writeJsonAtomic(DISLIKES_FILE, list.slice(0, 500)) }
 /**
  * Канонический ключ дизлайка для дедупликации и удаления.
  *
@@ -2443,8 +2558,25 @@ if (url.pathname === '/ai-marks') {
 }
 
 const SEARCH_HIST = path.join(path.dirname(FEATURES), 'searches.json')
-function readSearches() { try { return JSON.parse(fs.readFileSync(SEARCH_HIST, 'utf8')) } catch { return [] } }
-function writeSearches(list) { try { fs.writeFileSync(SEARCH_HIST, JSON.stringify(list.slice(0, 20))) } catch { /* ignore */ } }
+/**
+ * Чтение JSON-списка. Битый файл — не «пустой список», а видимая ошибка.
+ *
+ * Молчаливый `catch { return [] }` означал, что обрезанный файл стирал историю
+ * без следа: приложение показывало пустую историю, и причину не найти.
+ * Отсутствие файла — норма (первый запуск), это не ошибка.
+ */
+function readJsonList(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch (e) {
+    if (e && e.code !== 'ENOENT') {
+      console.error('json read ' + path.basename(file) + ': ' + String((e && e.message) || e) + ' — начинаю с пустого списка')
+    }
+    return []
+  }
+}
+function readSearches() { return readJsonList(SEARCH_HIST) }
+function writeSearches(list) { writeJsonAtomic(SEARCH_HIST, list.slice(0, 20)) }
 
 if (url.pathname === '/searches' && req.method === 'POST') {
   let raw = ''
@@ -2468,8 +2600,8 @@ if (url.pathname === '/searches') {
 }
 
 const HISTORY_FILE = path.join(path.dirname(FEATURES), 'history.json')
-function readHistory() { try { return JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8')) } catch { return [] } }
-function writeHistory(list) { try { fs.writeFileSync(HISTORY_FILE, JSON.stringify(list.slice(0, 200))) } catch { /* ignore */ } }
+function readHistory() { return readJsonList(HISTORY_FILE) }
+function writeHistory(list) { writeJsonAtomic(HISTORY_FILE, list.slice(0, 200)) }
 
 if (url.pathname === '/history' && req.method === 'POST') {
   let raw = ''
@@ -2519,7 +2651,7 @@ const listenStore = createListenStore(LISTEN_FILE)
  * проходом `node tools/tempo-scan.mjs`, в запросе этого делать нельзя
  * (один трек — это скачивание превью плюс декодирование).
  */
-const TEMPO_BOX = { at: 0, map: null }
+const TEMPO_BOX = (globalThis.__tempoBox ||= { at: 0, map: null })
 function tempoMap() {
   const now = Date.now()
   if (TEMPO_BOX.map && now - TEMPO_BOX.at < 10 * 60 * 1000) return TEMPO_BOX.map
@@ -2611,9 +2743,11 @@ if (url.pathname === '/taste/profile') {
 const ND = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
 const NDQ = C.navidrome.query
 const ND_TTL = 10 * 60 * 1000
-const ndCache = { at: 0, map: null, pending: null }
+// На globalThis: TTL 10 минут иначе не работает вовсе — каждый запрос начинал
+// с пустого кэша и заново обходил весь Navidrome. См. CONSTRAINTS.md.
+const ndCache = (globalThis.__ndCache ||= { at: 0, map: null, pending: null })
 // индекс по названию: в Navidrome часто только основной исполнитель, а в features — фиты
-const ndTitle = new Map()
+const ndTitle = (globalThis.__ndTitle ||= new Map())
 
 function ndCall(qs) {
   return fetch(ND + qs + (qs.includes('?') ? '&' : '?') + NDQ, { signal: AbortSignal.timeout(8000) }).then((r) => r.json())
@@ -4059,11 +4193,22 @@ if (url.pathname === '/config' && req.method === 'POST') {
 }
 
 if (url.pathname === '/config') {
+  // Пароль Navidrome отдаём только своему Origin.
+  //
+  // Фронту он нужен: прямой доступ к Subsonic идёт из браузера
+  // (web/src/api.ts → CREDS). Но ответ уходит с `Access-Control-Allow-Origin: *`,
+  // поэтому без проверки пароль читала любая открытая страница, дёрнув
+  // http://127.0.0.1:4540/config. Проверка Origin пропускает webview Tauri,
+  // dev-сервер на loopback и запросы без Origin (curl, Rust-команды).
+  //
+  // Остальное (missing, suggest, пути) не секрет и отдаётся всем: иначе мастер
+  // первого запуска зависел бы от того, какой Origin пришлёт webview.
+  const ownOrigin = originAllowed(req, url)
   return json(res, 200, {
     navidrome: {
       base: C.navidrome.base,
       user: C.navidrome.user,
-      password: C.navidrome.password,
+      password: ownOrigin ? C.navidrome.password : '',
       client: C.navidrome.client,
       version: C.navidrome.version,
     },
@@ -4088,7 +4233,7 @@ if (url.pathname === '/config') {
 // чем ходить в сеть, остаётся за пользователем.
 // Проба кэшируется на 10 минут: дёргать её на каждый трек нельзя, это лишние
 // запросы к тем же серверам, которые нас же и ограничивают.
-const sourceProbe = createProbeCache()
+const sourceProbe = (globalThis.__sourceProbe ||= createProbeCache())
 
 if (url.pathname === '/sources') {
   const force = url.searchParams.get('refresh') === '1'
@@ -4517,7 +4662,7 @@ if (url.pathname === '/yt-warm') {
   if (!title) return json(res, 200, { queued: false })
   const audioDir = path.join(audioCacheDir(), 'yt')
   fs.mkdirSync(audioDir, { recursive: true })
-  const key = Buffer.from((artist + '|' + title).toLowerCase()).toString('base64url').slice(0, 60)
+  const key = ytCacheKey(artist, title, url.searchParams.get('q') === 'eco' ? 'eco' : 'high')
   const file = path.join(audioDir, key + '.m4a')
   if (cacheFileOk(file)) return json(res, 200, { ready: true })
   // Качается прямо сейчас — не трогаем файл: он ещё меньше порога, но живой.
@@ -4541,7 +4686,10 @@ if (url.pathname === '/yt-gain') {
   const artist = (url.searchParams.get('artist') || '').trim()
   const title = (url.searchParams.get('title') || '').trim()
   if (!title) return json(res, 400, { error: 'no title' })
-  const key = Buffer.from((artist + '|' + title).toLowerCase()).toString('base64url').slice(0, 60)
+  // Ключ тот же, что у /yt-audio и /yt-warm, вместе с качеством: иначе для
+  // эконома файл лежит как <key>.eco.m4a, а gain искал <key>.m4a, не находил
+  // и молча отдавал factor 1 — нормализация громкости в экономе не работала.
+  const key = ytCacheKey(artist, title, url.searchParams.get('q') === 'eco' ? 'eco' : 'high')
   const file = path.join(audioCacheDir(), 'yt', key + '.m4a')
   const none = { lufs: null, tp: null, db: 0, factor: 1 }
   if (!cacheFileOk(file)) return json(res, 200, none)
@@ -4755,7 +4903,9 @@ if (url.pathname === '/yt-audio') {
   if (!title) return json(res, 400, { error: 'no title' })
   const audioDir = path.join(audioCacheDir(), 'yt')
   fs.mkdirSync(audioDir, { recursive: true })
-  const key = Buffer.from((artist + '|' + title).toLowerCase()).toString('base64url').slice(0, 60)
+  // Качество входит в ключ: иначе «Эконом» и «Высокое» делили один файл.
+  const quality = url.searchParams.get('q') === 'eco' ? 'eco' : 'high'
+  const key = ytCacheKey(artist, title, quality)
   const file = path.join(audioDir, key + '.m4a')
   // Файл мог быть скачан по неверно выбранному ролику (см. паспорт в finish).
   // Тогда под правильным именем лежит чужая песня, и отдавать её нельзя.
@@ -4885,7 +5035,7 @@ if (url.pathname === '/yt-audio') {
       }
     }
     if (!pending) {
-      pending = ytDownload(artist, title, file, url.searchParams.get('q') || 'high')
+      pending = ytDownload(artist, title, file, quality)
       ytDownloading.set(key, pending)
       pending.catch(() => {}).finally(() => ytDownloading.delete(key))
     }
@@ -5020,8 +5170,9 @@ function warmYtFiles(list) {
     const it = targets[idx]
     idx += 1
     const key = (it.artist + '|' + it.title).toLowerCase()
-    // Файл уже готов — прогревать нечего.
-    const file = path.join(audioDir, Buffer.from(key).toString('base64url').slice(0, 60) + '.m4a')
+    // Файл уже готов — прогревать нечего. Прогрев всегда качает «высокое»
+    // (ниже ytDownload с 'high'), поэтому и ключ берём для него.
+    const file = path.join(audioDir, ytCacheKey(it.artist, it.title, 'high') + '.m4a')
     if (cacheFileOk(file)) { next(); return }
     if (ytWarmPending.has(key)) { next(); return }
     running += 1
@@ -5439,12 +5590,17 @@ if (url.pathname === '/yt-url') {
   if (url.pathname === '/suggest') {
     const q = (url.searchParams.get('q') || '').trim()
     if (!q) return json(res, 200, { results: [] })
-    const hit = cacheGet('sg:' + q)
+    // Тот же флаг, что у /search и /search-yt. Без него в режиме «скрывать ИИ»
+    // подсказки возвращали помеченные треки, и обход фильтра шёл через них же:
+    // фронт склеивает подсказки с выдачей поиска.
+    const noAi = wantsNoAi(url)
+    const hit = cacheGet('sg:' + q + (noAi ? '|noai' : ''))
     if (hit) return json(res, 200, { results: hit, cached: true })
     try {
       const items = await catalogSearch(q, { variants: 1, limits: { itunes: 12, deezer: 10, ym: 8 }, max: 14 })
-      cacheSet('sg:' + q, items)
-      return json(res, 200, { results: items })
+      const clean = filterAiMarked(items, noAi)
+      cacheSet('sg:' + q + (noAi ? '|noai' : ''), clean)
+      return json(res, 200, { results: clean })
     } catch (e) {
       return json(res, 500, { error: e.message })
     }
@@ -5601,32 +5757,32 @@ setTimeout(function autoRuntimeTick() {
   } catch { /* докачка не должна ронять хаб */ }
 }, 20 * 1000).unref()
 
-// Автозасев: каталог почти пуст — значит человек здесь впервые. Ждём минуту,
-// чтобы старт приложения не спорил с засевом за процессор и сеть.
-setTimeout(function autoSeedTick() {
-  try {
-    const db = getCatalog()
-    if (db && needsSeed(countTracks(db)) && !publicSeed().running && !publicSeed().done) {
-      const queries = readSeedQueries({ limit: 500 })
-      if (queries.length) {
-        console.log('[seed] каталог почти пуст — засеиваю', queries.length, 'жанров')
-        runFirstRunSeed({
-          db,
-          queries,
+// Автозасев: каталог почти пуст — значит человек здесь впервые. Ждём минуту,
+// чтобы старт приложения не спорил с засевом за процессор и сеть.
+setTimeout(function autoSeedTick() {
+  try {
+    const db = getCatalog()
+    if (db && needsSeed(countTracks(db)) && !publicSeed().running && !publicSeed().done) {
+      const queries = readSeedQueries({ limit: 500 })
+      if (queries.length) {
+        console.log('[seed] каталог почти пуст — засеиваю', queries.length, 'жанров')
+        runFirstRunSeed({
+          db,
+          queries,
           // Тот же срез первого прохода, что и у ручного засева.
           firstPass: Math.max(SEED_USABLE, Number(hardwareReport().recommendation?.firstPassTracks) || SEED_FIRST),
-          seed: (d, o) => searchSeeds(d, o),
+          seed: (d, o) => searchSeeds(d, o),
           // Снимаем паузу: засев — фоновая работа, и ждать, пока человек перестанет
           // слушать, нельзя (на паузе он висел бы бесконечно).
           embed: async (d, o) => {
             try { await fetch(EMBED_URL + '/resume', { method: 'POST', signal: AbortSignal.timeout(4000) }) } catch { /* эмбеддер не поднят */ }
             return embedMissing(d, { ...o, serviceUrl: EMBED_URL })
-          },
-          log: (m) => console.log('[seed]', m),
-        }).catch((e) => console.error('[seed]', e && e.message))
-      }
-    }
-  } catch { /* засев не должен ронять хаб */ }
+          },
+          log: (m) => console.log('[seed]', m),
+        }).catch((e) => console.error('[seed]', e && e.message))
+      }
+    }
+  } catch { /* засев не должен ронять хаб */ }
 }, 60 * 1000).unref()
 
 // Автопополнение каталога: раз в сутки, когда ничего не играет и каталог не занят.
