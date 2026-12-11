@@ -27,6 +27,7 @@ import { eventsForGenres, catalogGenrePool } from './station-taste.mjs'
 // Ось «спокойное ↔ энергичное» из эмбеддингов: станции занятий отбирают по
 // звуку, а не по названию жанра — жанры в каталоге отражают источник, не звук.
 import { calmAxis, heavyAxis, negateAxis, orthogonalAxis, rankedByAxis, rankedByEnergy, blendAxis } from './energy-axis.mjs'
+import { ACTIVITIES, tempoBand } from './stations-spec.mjs'
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, blendProfiles, cosine, READY_EVIDENCE, sessionRows, TEMPO_FILTER_BPM } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { createListenStore } from './listen-store.mjs'
@@ -2967,43 +2968,8 @@ function nameClusters(clusters) {
 // Занятия: ручные пресеты над жанрами каталога. Это не ML — набор жанров виден глазами
 // и правится в одном месте. Жанры, которых нет в каталоге, отсеиваются при сборке.
 
-// axis — направление в пространстве эмбеддингов, когда жанров в каталоге не
-// хватает. Жанры отражают, откуда трек приехал, а не как он звучит, поэтому
-// ось отвечает на «как должно звучать», а жанры только ограничивают пул.
-//   calm  — тихо и без надрыва; спокойных жанров 47 треков из 4731, поэтому
-//           «Для сна» без оси уходила в общий профиль — в хип-хоп и глитч;
-//   loud  — противоположный край той же оси;
-//   heavy — жёстко по звуку (метал, хард-рок, хардкор): габбер и uptempo;
-//   party — энергично, но не жёстко: loud минус составляющая heavy.
-// Громкий край оси спокойствия и ось тяжести — разные направления (косинус
-// 0.28), поэтому «Вечеринка» и «Тяжёлое» разводятся только вместе с
-// вычитанием: на одной оси обе набирали хардтекк.
-const ACTIVITIES = [
-  // tempo — целевой темп для мягкой добавки (см. TEMPO_BONUS_MAX). Он нужен
-  // только станциям, где «быстрее/медленнее» и есть смысл занятия: тренировка
-  // и вечеринка. Сну и работе темп ничего не добавляет — их разводит ось.
-  { name: 'Для тренировки', axis: null, tempo: 150, genres: ['Hardcore', 'Fitness & Workout', 'Techno', 'Dance', 'Electronic'] },
-  { name: 'Для сна', axis: 'calm', genres: ['Ambient', 'New Age', 'Easy Listening', 'Instrumental'] },
-  // skip 150: без него станция брала тот же лоу-фай, что «Для сна» — 20
-  // треков из 40 совпадали, пулы пересекаются на Instrumental и Ambient.
-  // С skip=150 пересечений нет ни со «Сном», ни со «Спокойным», и остаётся
-  // электроника для фона: Bonobo, Boards of Canada, Tycho, Burial, Emancipator.
-  { name: 'Для работы', axis: 'calm', skip: 150, genres: ['Instrumental', 'Ambient', 'Electronic', 'House'] },
-  // party — «энергично, но не жёстко»: громкий край оси спокойствия минус
-  // составляющая тяжести. Без вычитания станция набирала хардтекк и хардстайл,
-  // то есть ровно то, что должно звучать в «Тяжёлом».
-  { name: 'Вечеринка', axis: 'party', tempo: 128, genres: ['Dance', 'House', 'Techno', 'Trance', 'Baile Funk'] },
-  // skip: сколько треков с самого края оси пропустить. «Для сна» берёт самый
-  // сонный край, «Спокойное» — следующий пояс: тоже тихо, но не колыбельные.
-  { name: 'Спокойное', axis: 'calm', skip: 80, genres: ['Easy Listening', 'R&B/Soul', 'New Age', 'Ambient'] },
-  // Rock и Alternative убраны: в этом каталоге это Blur, Foals, The Kooks,
-  // Kino, Mumiy Troll — станция выдавала их вместо тяжёлого. Жёсткое лежит
-  // в Hardcore (152 трека: хардбасс, uptempo, rawstyle), Metal (Rammstein) и
-  // Hard Rock. Пул 166 < 200, поэтому жанровый фильтр снимается и ось решает
-  // по звуку — в топ-100 оси только 65 треков помечены тяжёлым жанром.
-  { name: 'Тяжёлое', axis: 'heavy', genres: ['Hardcore', 'Metal', 'Hard Rock'] },
-  { name: 'Рэп', axis: null, genres: ['Hip-Hop/Rap', 'Hip-Hop'] },
-]
+// Спецификация станций живёт в tools/stations-spec.mjs: её читает и сервер,
+// и стенд station-eval.mjs. Копия здесь разошлась бы с замером молча.
 
 // Жанровые станции: реальные жанры каталога с обложкой первого попавшегося трека.
 function catalogGenreStations() {
@@ -4121,6 +4087,11 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     // 2026-12-06 показал 7 медленных треков из 18 в «Для тренировки».
     // TEMPO_BONUS_MAX не меняется — это отдельный механизм, как жанры и эры.
     tempoRange: opts.tempoTarget ? TEMPO_FILTER_BPM : 0,
+    // Абсолютная нижняя граница: без неё октавное свёртывание пропускало
+    // спокойные 60 BPM в «Для тренировки» как «120 при удвоении». Замер
+    // 2026-12-11: 20 % выдачи, p10 темпа 84 при цели 150. Граница — та же,
+    // что у стенда (tools/stations-spec.mjs → tempoBand).
+    tempoMinBpm: opts.tempoTarget ? tempoBand({ tempo: opts.tempoTarget }).minBpm : 0,
     // Язык — фильтр только у станции, в обычной волне его нет.
     langs: opts.langs || null,
     // Год выпуска — фильтр только у станции эр; в волне его нет вообще,

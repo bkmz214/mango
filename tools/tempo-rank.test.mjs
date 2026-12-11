@@ -207,3 +207,63 @@ test('TEMPO_BONUS_MAX не тронут фильтром', () => {
   // именно для того, чтобы этот потолок не пришлось поднимать.
   assert.equal(TEMPO_BONUS_MAX, 0.15)
 })
+
+// --- абсолютная нижняя граница: спокойное в станцию «быстрее» не попадает ---
+//
+// Замер 2026-12-11: при цели 150 и допуске 35 октавное свёртывание пускало
+// спокойные 60 BPM как «120 при удвоении» (|120 − 150| = 30 ≤ 35). В «Для
+// тренировки» так приходило 20 % выдачи, p10 темпа 84 BPM. Свёртка при этом
+// нужна: 161 BPM быстрого хардкора иначе выглядел бы медленным. Поэтому
+// граница не отменяет свёртку, а стоит ПЕРЕД ней.
+
+test('tempoMinBpm: спокойные 60 BPM не проходят в станцию с целью 150', () => {
+  const { db, dir, ids } = makeCatalog()
+  try {
+    const tempo = new Map()
+    tempo.target = 150
+    // Половина — ровно цель, половина — 60 BPM: формально 120 при удвоении,
+    // фактически спокойный трек.
+    for (const id of ids.slice(0, 30)) tempo.set(id, 150)
+    for (const id of ids.slice(30)) tempo.set(id, 60)
+    const res = rankCatalog(db, {
+      profile: PROFILE, limit: 60, novelty: 0, perArtist: 99,
+      tempoMults: tempo, tempoRange: 35, tempoMinBpm: 110,
+    })
+    assert.ok(res.length > 0, 'граница не должна опустошать выдачу')
+    for (const r of res) {
+      const bpm = tempo.get(r.id)
+      if (bpm > 0) assert.ok(bpm >= 110, `трек на ${bpm} BPM прошёл нижнюю границу 110`)
+    }
+  } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('tempoMinBpm: без границы свёртка по-прежнему пропускает 60 BPM (старое поведение)', () => {
+  // Тест фиксирует именно то, что было дырой: без tempoMinBpm 60 BPM
+  // проходит. Если однажды свёртку уберут целиком, этот тест упадёт и
+  // заставит переписать комментарий в wave-catalog.mjs, а не молча разойтись.
+  const { db, dir, ids } = makeCatalog()
+  try {
+    const tempo = new Map()
+    tempo.target = 150
+    for (const id of ids.slice(0, 30)) tempo.set(id, 150)
+    for (const id of ids.slice(30)) tempo.set(id, 60)
+    const res = rankCatalog(db, { profile: PROFILE, limit: 60, novelty: 0, perArtist: 99, tempoMults: tempo, tempoRange: 35 })
+    const passed = res.filter((r) => tempo.get(r.id) === 60)
+    assert.ok(passed.length > 0, 'без границы 60 BPM обязан проходить — иначе свёртку уже убрали')
+  } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('tempoMinBpm: граница не трогает треки без замера темпа', () => {
+  const { db, dir, ids } = makeCatalog()
+  try {
+    const tempo = new Map()
+    tempo.target = 150
+    for (const id of ids.slice(0, 10)) tempo.set(id, 150)
+    // Остальным темпа не задаём вовсе: неизвестность — не повод молчать.
+    const res = rankCatalog(db, {
+      profile: PROFILE, limit: 40, novelty: 0, perArtist: 99,
+      tempoMults: tempo, tempoRange: 35, tempoMinBpm: 110,
+    })
+    assert.ok(res.length > 10, 'треки без темпа должны остаться в выдаче')
+  } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }) }
+})
