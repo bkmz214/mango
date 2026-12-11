@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
 import {
-  evaluate, verdict, isPositive, isNegative, splitTracks, rankAll, keyOf,
+  evaluate, verdict, isPositive, isNegative, splitTracks, rankAll, keyOf, chanceOfAtLeast,
 } from './wave-eval.mjs';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
 import { skipWeight, SKIP_STEPS } from './rank.mjs';
@@ -186,4 +186,63 @@ test('evaluate: topK масштабируется от размера пула, 
 test('keyOf: регистр и лишние пробелы не мешают', () => {
   assert.equal(keyOf('  RL   Grime ', 'Core'), keyOf('rl grime', 'core'));
   assert.equal(keyOf('', ''), '|');
+});
+
+// --- значимость lift: «0x» при малом пуле это шум, а не сломанный вкус ---
+//
+// Замер 2026-12-11, из-за которого это появилось: wave-eval печатал
+// «библиотека lift 0x» и это читалось как «вкус сломан». На деле в пуле 107
+// треков всего 8 позитивов, топ-5 из 107 — ожидание 0.39 попадания,
+// вероятность нуля 67 %. Ноль там нормален, и делать вывод нельзя.
+
+test('chanceOfAtLeast: ноль попаданий никогда не значим', () => {
+  assert.equal(chanceOfAtLeast(0, 107, 8, 5), 1);
+});
+
+test('chanceOfAtLeast: попадание в топ при малом ожидании значимо', () => {
+  // Каталог: 4731 трек, 10 позитивов, топ-237 (5 %). Ожидание 0.5 попадания.
+  // 7 попаданий из 10 случайно практически невозможны.
+  const p = chanceOfAtLeast(7, 4731, 10, 237);
+  assert.ok(p < 0.001, `p должен быть крошечным, получили ${p}`);
+  assert.ok(p >= 0, 'p не бывает отрицательным');
+});
+
+test('chanceOfAtLeast: библиотека 0 из 8 при топ-5 из 107 — неотличимо от случая', () => {
+  const p = chanceOfAtLeast(0, 107, 8, 5);
+  assert.equal(p, 1, 'ноль попаданий не даёт оснований говорить о регрессии');
+});
+
+test('chanceOfAtLeast: результат ограничен отрезком [0, 1]', () => {
+  for (const [h, n, m, k] of [[1, 10, 5, 3], [5, 10, 5, 3], [3, 100, 20, 10], [0, 5, 5, 5]]) {
+    const p = chanceOfAtLeast(h, n, m, k);
+    assert.ok(p >= 0 && p <= 1, `p=${p} вне [0,1] для ${h}/${n}/${m}/${k}`);
+  }
+});
+
+test('chanceOfAtLeast: чем больше попаданий, тем меньше p', () => {
+  const a = chanceOfAtLeast(2, 1000, 10, 50);
+  const b = chanceOfAtLeast(5, 1000, 10, 50);
+  assert.ok(b < a, `p при 5 попаданиях (${b}) обязан быть меньше, чем при 2 (${a})`);
+});
+
+test('chanceOfAtLeast: пустые аргументы не роняют замер', () => {
+  assert.equal(chanceOfAtLeast(3, 0, 5, 3), 1);
+  assert.equal(chanceOfAtLeast(3, 100, 0, 3), 1);
+  assert.equal(chanceOfAtLeast(3, 100, 5, 0), 1);
+});
+
+test('evaluate: в выдаче есть признак значимости', () => {
+  const db = freshDb('signif');
+  try {
+    seedDb(db);
+    const now = Date.now();
+    const events = [];
+    for (let i = 0; i < 30; i += 1) {
+      events.push({ type: 'finish', artist: 'Love', title: 'good', ratio: 1, pos: 200, dur: 200, at: now - i * 1000 });
+    }
+    const r = evaluate(db, events, { now });
+    assert.equal(typeof r.catalog.significant, 'boolean', 'признак значимости обязан быть числом-флагом');
+    assert.equal(typeof r.catalog.p, 'number');
+    assert.ok(r.catalog.p >= 0 && r.catalog.p <= 1);
+  } finally { db.close?.(); rmSync(db.path || '', { force: true }); }
 });

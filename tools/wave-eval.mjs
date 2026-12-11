@@ -130,6 +130,43 @@ const median = (xs) => {
 }
 
 /**
+ * Вероятность получить НЕ МЕНЬШЕ `hits` попаданий при случайном порядке.
+ *
+ * Гипергеометрическое распределение: из пула `n` мест заняты `k` (топ-K),
+ * «шаров» `m` (позитивов). Возвращает P(X ≥ hits) — одностороннее p.
+ *
+ * Направление важно. Значимо «попали чаще случайного», то есть хвост ВВЕРХ.
+ * Первая версия считала P(X ≤ hits) и выдавала p=1 на каталоге, где 7 из 10
+ * позитивов в топ-237 при ожидании 0.5 — ровно наоборот.
+ *
+ * Зачем вообще. Без этого «lift 0x» выглядит как сломанный вкус, хотя это шум:
+ * замер 2026-12-11 — в библиотеке 8 позитивов из 107, топ-5 из 107. Ожидание
+ * при случайном порядке 0.39 попадания, вероятность нуля 67 %. Ноль попаданий
+ * там — норма, а не регрессия.
+ *
+ * Считаем в логарифмах: C(4731, 237) в double не влезает.
+ */
+export function chanceOfAtLeast(hits, n, m, k) {
+  if (!(n > 0) || !(m > 0) || !(k > 0)) return 1
+  if (!(hits > 0)) return 1 // ноль попаданий не бывает «лучше случайного»
+  const logC = (a, b) => {
+    if (b < 0 || b > a) return -Infinity
+    let s = 0
+    for (let i = 1; i <= b; i += 1) s += Math.log(a - b + i) - Math.log(i)
+    return s
+  }
+  const denom = logC(n, k)
+  const term = (i) => Math.exp(logC(m, i) + logC(n - m, k - i) - denom)
+  // P(X ≥ hits) = 1 − P(X ≤ hits−1). Сумма до hits−1 недлинная: hits ≤ m ≤ 20.
+  let below = 0
+  for (let i = 0; i < Math.min(hits, m + 1); i += 1) {
+    const t = term(i)
+    if (Number.isFinite(t)) below += t
+  }
+  return Math.min(1, Math.max(0, 1 - below))
+}
+
+/**
  * Замер. `now` фиксируется аргументом: без этого затухание делает прогон
  * невоспроизводимым, и «стало лучше» может оказаться «стало позже».
  */
@@ -167,16 +204,24 @@ export function evaluate(db, events, { topN = 50, now = Date.now(), libVectors =
     const k = Math.max(3, Math.round(n * TOP_FRAC))
     const chance = k / n
     const hitRate = posRanks.length ? hit(posRanks, k) / posRanks.length : 0
+    const hits = hit(posRanks, k)
+    // Одностороннее p: насколько вероятно попасть ТАК ЖЕ ЧАСТО (или чаще)
+    // случайно. lift без него не значит ничего: при 8 позитивах из 107 «0x» — норма.
+    const p = chanceOfAtLeast(hits, n, posRanks.length, k)
     return {
       pool,
       total,
       topK: k,
       inPool: posRanks.length,
       medianRank: medPos,
-      hit: hit(posRanks, k),
+      hit: hits,
       hitRate: Math.round(hitRate * 10000) / 10000,
       chance: Math.round(chance * 10000) / 10000,
       lift: chance > 0 ? Math.round((hitRate / chance) * 10) / 10 : null,
+      // p > 0.05 — результат неотличим от случайного, и выводов из него делать
+      // нельзя. Это не «плохо», это «данных мало».
+      p: Math.round(p * 10000) / 10000,
+      significant: p <= 0.05,
       negInPool: negRanks.length,
       negMedianRank: median(negRanks),
       // Негатив ВЫШЕ медианы позитива — ошибка только для повторов:
@@ -243,7 +288,12 @@ export function verdict(r) {
   for (const p of [r.catalog, r.library]) {
     if (!p.inPool) continue
     const name = p.pool === 'lib' ? 'библиотека' : 'каталог'
-    hint.push(name + ' ' + p.hit + '/' + p.inPool + ' в топ-' + p.topK + ' (случайно ' + (p.chance * 100).toFixed(1) + '%, lift ' + p.lift + 'x)')
+    // lift без значимости — обманка: «0x» при 8 позитивах это шум, а не
+    // сломанный вкус. Поэтому незначащий результат называем прямо.
+    const tail = p.significant
+      ? 'lift ' + p.lift + 'x, p=' + p.p + ')'
+      : 'p=' + p.p + ' — НЕОТЛИЧИМО ОТ СЛУЧАЙНОГО, выводов не делать)'
+    hint.push(name + ' ' + p.hit + '/' + p.inPool + ' в топ-' + p.topK + ' (случайно ' + (p.chance * 100).toFixed(1) + '%, ' + tail)
   }
   if (r.repeatedKnown) hint.push('повторных скипов ' + r.repeatedKnown + ', из них выше медианы позитива: ' + (r.catalog.repeatedAbove + r.library.repeatedAbove))
   return out.join(' · ') + (hint.length ? ' | ' + hint.join('; ') : '')
