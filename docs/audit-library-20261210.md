@@ -47,6 +47,35 @@ slowed, а не оригинал. Если нужной версии нет, ф�
 
 ---
 
+## Почему YouTube «висел» — и это не сеть
+
+Первая попытка перекачать через YouTube кончилась так: три ретрая yt-dlp и
+
+```
+ERROR: unable to open for writing: [Errno 13] Permission denied:
+'D:\Music\staging\…webm.part'
+```
+
+Проверено 11 декабря: **python-подпроцесс не может писать в `D:\Music`**,
+хотя node туда пишет свободно.
+
+| Куда | python (yt-dlp) | node |
+|---|---|---|
+| `C:\…\musichub\_tmp` | да | да |
+| `%TEMP%` | да | да |
+| `D:\Music\staging` | **нет** | да |
+| `D:\Music\library` | **нет** | да |
+
+То есть блокировки и VPN тут ни при чём: загрузка падала на правах, а
+«зависание» было тремя ретраями по 20 минут. В `library-repair.mjs` staging
+и библиотека уведены в `_tmp`, и YouTube-загрузка проходит.
+
+Это же объясняет старую граблей из `DESIGN-NEXT-CHAT-28.md` про
+`PermissionError` у python при записи в `%LOCALAPPDATA%\MangoMusic\data`:
+права в порядке, ограничение — у сессии агента.
+
+---
+
 ## Осталось три файла
 
 | Файл | Почему |
