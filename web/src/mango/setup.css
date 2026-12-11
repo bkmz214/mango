@@ -229,6 +229,15 @@
 .setup-btn:active:not(:disabled) { transform: translateY(1px); }
 .setup-btn:disabled { opacity: .55; cursor: default; }
 
+/* Выход из мастера, когда не хватает только необязательного (ffmpeg/Python).
+   Вторичная кнопка: не перетягивает внимание с «Сохранить», но видна. */
+.setup-btn.setup-skip {
+  background: transparent;
+  border: 1px solid var(--line, rgba(255, 255, 255, .18));
+  color: var(--txt-2, #cfc6ba);
+  font-weight: 600;
+}
+
 .setup-foot-note {
   font-size: 12.5px;
   color: var(--txt-3);

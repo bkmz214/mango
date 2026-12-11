@@ -172,6 +172,15 @@ export default function Setup({ onDone }: Props) {
   // поле значит «не менять» (иначе «сохранить» без ввода стёрло бы рабочее).
   const needsPassword = missing.includes('navidrome.password')
 
+  // Выйти из мастера можно, если не хватает только необязательного.
+  //
+  // ffmpeg и Python нужны, чтобы СКАЧИВАТЬ и конвертировать; слушать уже
+  // имеющуюся библиотеку без них можно. Раньше выхода не было вовсе: save()
+  // упирался в `return` с текстом «осталось заполнить», других кнопок на
+  // экране нет, а поле требует реального файла — человек оказывался заперт на
+  // экране навсегда, даже если ffmpeg ему не нужен.
+  const softOnly = missing.length > 0 && missing.every((m) => m === 'paths.ffmpeg' || m === 'paths.python')
+
   const patch = useCallback(() => {
     const out: Record<string, Record<string, string>> = {}
     for (const f of FIELDS) {
@@ -346,6 +355,11 @@ export default function Setup({ onDone }: Props) {
           <button className="setup-btn" onClick={save} disabled={busy || (needsPassword && !String(form.password || '').trim())}>
             {busy ? 'Проверяю…' : 'Сохранить и проверить'}
           </button>
+          {softOnly && (
+            <button className="setup-btn setup-skip" onClick={onDone} disabled={busy}>
+              Продолжить без {missing.map((m) => MISSING_LABEL[m] || m).join(' и ')}
+            </button>
+          )}
           <span className="setup-foot-note">Пустое поле = поискать автоматически</span>
         </div>
       </div>

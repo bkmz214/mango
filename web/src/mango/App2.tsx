@@ -1282,15 +1282,33 @@ export default function App2() {
 
   // Мастер первого запуска: показываем, только если хабу не хватает настроек.
   // Hub недоступен — молчим: это не повод требовать пароль.
+  //
+  // Но «молчим» не значит «спрашиваем один раз». Окно строится раньше, чем
+  // поднимается хаб (в lib.rs сервисы запускаются потоками и не ждутся), а
+  // первый старт — это SEA-exe плюс миграция схемы. Один запрос в этот момент
+  // получал null, setupDone оставался true, и мастер не появлялся до
+  // перезапуска приложения: новый человек видел пустой интерфейс без единой
+  // подсказки, что делать. Поэтому опрашиваем, пока хаб не ответит.
   useEffect(() => {
-    // suggest — не блокер, но повод показать мастер: папка есть, а музыки в ней
-    // нет, и указать другую иначе было бы негде.
-    hubSetupConfig().then((c) => {
-      if (!c) return
-      const blocking = Array.isArray(c.missing) ? c.missing.length : 0
-      const hints = Array.isArray(c.suggest) ? c.suggest.length : 0
-      if (blocking || hints) setSetupDone(false)
-    }).catch(() => {})
+    let alive = true
+    let tries = 0
+    const MAX_TRIES = 40 // ~60 с: холодный старт с миграцией укладывается с запасом
+    const ask = () => {
+      hubSetupConfig().then((c) => {
+        if (!alive) return
+        if (!c) {
+          if (++tries < MAX_TRIES) setTimeout(ask, 1500)
+          return
+        }
+        const blocking = Array.isArray(c.missing) ? c.missing.length : 0
+        const hints = Array.isArray(c.suggest) ? c.suggest.length : 0
+        if (blocking || hints) setSetupDone(false)
+      }).catch(() => {
+        if (alive && ++tries < MAX_TRIES) setTimeout(ask, 1500)
+      })
+    }
+    ask()
+    return () => { alive = false }
   }, [])
 
   // Популярное: список стран берём один раз, чарт — при открытии вкладки и смене страны.

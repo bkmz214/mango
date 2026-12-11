@@ -203,17 +203,28 @@ fn log(msg: &str) {
     }
 }
 
+/// Каталог профиля WebView2 (кэш, localStorage, cookies).
+///
+/// Рядом с exe — НЕЛЬЗЯ. Раньше здесь был откат на `exe/data`, и он срабатывал:
+/// `app_local_data_dir()` в установленной сборке возвращал ошибку, профиль
+/// WebView2 уезжал в папку установки. Последствия: запись в Program Files может
+/// быть запрещена (тогда окно вообще не поднимется), а при обновлении профиль
+/// теряется вместе со старой папкой. check-installed ловил это как «данные
+/// легли рядом с exe» — и был прав.
+///
+/// Порядок: папка данных приложения (переживает обновление) → LOCALAPPDATA →
+/// %TEMP% последним средством. Папка exe сюда не входит никогда.
 fn pick_data_dir(app: &tauri::App) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    // Наш собственный data_dir(): в дереве разработчика это <корень>/data,
+    // в установленном приложении — %LOCALAPPDATA%/MangoMusic/data.
+    if let Some(d) = data_dir() {
+        candidates.push(d.join("webview"));
+    }
     if let Ok(p) = app.path().app_local_data_dir() {
-        candidates.push(p);
+        candidates.push(p.join("webview"));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("data"));
-        }
-    }
-    candidates.push(std::env::temp_dir().join("MangoMusic"));
+    candidates.push(std::env::temp_dir().join("MangoMusic-webview"));
     for c in candidates {
         if std::fs::create_dir_all(&c).is_ok() {
             return Some(c);
@@ -716,9 +727,12 @@ fn ensure_embedder() {
                 Some(exe) => {
                     log(&format!("embedder: бандл {}", exe.display()));
                     let mut c = std::process::Command::new(exe);
-                    // Модель и кэш — рядом с приложением, а не внутри распакованного бандла.
+                    // Модель — рядом с приложением, а не внутри распакованного бандла.
                     c.env("EMBEDDER_MODELS", dir.join("embedder").join("models"));
-                    c.env("EMBEDDER_CACHE", dir.join("data").join("tmp").join("embed-cache"));
+                    // Кэш НЕ здесь: раньше он задавался рядом с exe, а ниже
+                    // перезаписывался на data_dir — то есть первая строка была
+                    // мёртвой. Оставляем только рабочую ветку (ниже), чтобы не
+                    // было двух источников правды.
                     // auto, а не onnx: быстрый режим ставится кнопкой в настройках,
                     // и эмбеддер сам решает по факту CUDA и весов (pick_backend).
                     c.env("EMBEDDER_BACKEND", "auto");
@@ -744,15 +758,28 @@ fn ensure_embedder() {
                 }
             };
             cmd.current_dir(&dir)
-                // Веса кладём внутрь проекта: запись в %USERPROFILE%\.cache блокируется песочницей.
-                .env("HF_HOME", dir.join(".hf"))
                 // Потоки ONNX: половина ядер, но не больше 8 — та же формула, что
                 // в embed_threads() (embedder/server.py) и tools/hardware.mjs.
                 // Без этого эмбеддер брал 2 потока из 16, и засев шёл втрое
                 // медленнее того, что мастер обещает в ETA.
                 .env("EMBEDDER_THREADS", embedder_threads().to_string());
-            if let Some(d) = data_dir() {
-                cmd.env("EMBEDDER_CACHE", d.join("tmp").join("embed-cache"));
+            // Веса и кэш — в папке данных, НЕ в папке установки: при обновлении
+            // приложения она заменяется, и 1.1 ГБ модели качались заново.
+            // Запись в %USERPROFILE%\.cache по-прежнему не трогаем.
+            //
+            // Если data_dir() недоступен, в папку приложения не откатываемся:
+            // она может быть в Program Files, куда писать нельзя (то же правило,
+            // что у pick_data_dir). Тогда берём %TEMP% — он записываем всегда.
+            match data_dir() {
+                Some(d) => {
+                    cmd.env("HF_HOME", &d);
+                    cmd.env("EMBEDDER_CACHE", d.join("tmp").join("embed-cache"));
+                }
+                None => {
+                    let tmp = std::env::temp_dir().join("MangoMusic");
+                    cmd.env("HF_HOME", &tmp);
+                    cmd.env("EMBEDDER_CACHE", tmp.join("embed-cache"));
+                }
             }
             cmd
         });
@@ -958,11 +985,13 @@ pub fn run() {
                 .unwrap_or(false);
             if dev {
                 if let Ok(exe) = std::env::current_exe() {
-                    if let Some(dir) = exe.parent() { tried.push(dir.join("data")) }
+                    // Подпапка webview: иначе профиль WebView2 (EBWebView) ложится
+                    // прямо в data/ и путается с данными приложения.
+                    if let Some(dir) = exe.parent() { tried.push(dir.join("data").join("webview")) }
                 }
             }
             if let Some(d) = pick_data_dir(app) { tried.push(d) }
-            tried.push(std::env::temp_dir().join(format!("MangoMusic-{}", std::process::id())));
+            tried.push(std::env::temp_dir().join("MangoMusic-webview"));
 
             let mut built = false;
             for (i, d) in tried.iter().enumerate() {
