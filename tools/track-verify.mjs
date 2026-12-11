@@ -56,6 +56,37 @@ export function readYmToken(cfg, root = process.cwd()) {
  * @returns {Promise<{id: string, albumId: string, duration: number} | null>}
  */
 /**
+ * Совпадают ли названия по словам.
+ *
+ * Нужна, чтобы отличить два разных исхода:
+ *   «эталон нашёлся, но звук другой»  — подмена, приговор;
+ *   «в источнике нет такого трека»    — проверять нечем, приговора нет.
+ * Без этого чужой трек из выдачи давал «не прошло проверку» и верная
+ * загрузка выбрасывалась.
+ *
+ * @param {string} a
+ * @param {string} b
+ * @returns {number} доля общих значимых слов, 0..1
+ */
+export function titleOverlap(a, b) {
+  const words = (t) => String(t || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-zа-яё0-9]+/gi, ' ')
+    .split(' ')
+    .filter((w) => w.length > 2)
+  const A = words(a)
+  const B = new Set(words(b))
+  if (!A.length || !B.size) return 0
+  let hits = 0
+  for (const w of A) if (B.has(w)) hits += 1
+  return hits / A.length
+}
+
+/** Ниже этого названия считаются разными треками, и звук сверять не с чем. */
+export const TITLE_MATCH_MIN = 0.5
+
+/**
  * Какая версия трека названа в строке: slowed, sped up, nightcore, оригинал.
  *
  * Зачем. Звук может совпасть, а название врать: файл назван «Super Slowed»,
@@ -241,8 +272,19 @@ export async function verifyBySound({ file, artist, title, token, ffmpeg, workDi
   if (best.same) {
     return { verdict: 'same', score: best.score, reason: '', refs: checked, refTitle: best.title }
   }
-  // Ни один кандидат не прошёл порог. Один раз пробуем более строгий порог
-  // не применяем: false-отказ хуже, поэтому оставляем честный «different».
+  // Ни один кандидат не прошёл порог. Но прежде чем выносить приговор, надо
+  // убедиться, что сравнивали вообще с тем треком: если в выдаче Яндекса
+  // нашего названия нет, низкое сходство ничего не доказывает.
+  const overlap = titleOverlap(title, best.title)
+  if (overlap < TITLE_MATCH_MIN) {
+    return {
+      verdict: 'unchecked',
+      score: best.score,
+      reason: `в источнике нет такого трека (ближайший: «${String(best.title).slice(0, 40)}»)`,
+      refs: checked,
+      refTitle: best.title,
+    }
+  }
   return {
     verdict: 'different',
     score: best.score,

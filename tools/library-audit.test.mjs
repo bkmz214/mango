@@ -7,6 +7,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { DUR_SUSPECT_SEC, AUDIO_MATCH_MIN, audioSimilarity, audit, ymFileUrl, versionKind, searchVariants } from './library-audit.mjs'
+import { titleOverlap, TITLE_MATCH_MIN } from './track-verify.mjs'
 
 test('порог расхождения длительности — секунды, а не доли', () => {
   assert.ok(DUR_SUSPECT_SEC >= 1, 'слишком строго: slowed-версии дадут ложные подозрения')
@@ -99,4 +100,27 @@ test('searchVariants: длинный хвост обрезается до трё
 test('searchVariants: пустое и мусорное не даёт вариантов', () => {
   assert.deepEqual(searchVariants(''), [])
   assert.deepEqual(searchVariants('   '), [])
+});
+
+// --- «не совпало» и «нечем проверить» — разные вещи ---
+// Баг 2026-12-11: когда в Яндексе нет нужного трека, поиск отдаёт чужие
+// («slxughter fatalism» -> «Molested Slaughter»), звук не совпадает, и верная
+// загрузка выбрасывалась как подмена. Теперь такая проверка — unchecked.
+
+test('titleOverlap: чужие названия не совпадают', () => {
+  assert.ok(titleOverlap('fatalism', 'Molested Slaughter') < TITLE_MATCH_MIN)
+});
+
+test('titleOverlap: то же название — полное совпадение', () => {
+  assert.equal(titleOverlap('BLOW HARDSTYLE', 'BLOW HARDSTYLE'), 1)
+});
+
+test('titleOverlap: версия в скобках не мешает', () => {
+  // «destiny (Super Slowed)» против «destiny (Slowed)» — тот же трек.
+  assert.ok(titleOverlap('destiny (Super Slowed)', 'destiny (Slowed)') >= TITLE_MATCH_MIN)
+});
+
+test('TITLE_MATCH_MIN отделяет «наш трек» от «чужого»', () => {
+  assert.ok(TITLE_MATCH_MIN > 0.2, 'слишком мягко: чужой трек пройдёт как наш')
+  assert.ok(TITLE_MATCH_MIN < 0.9, 'слишком строго: переставленные слова не пройдут')
 });

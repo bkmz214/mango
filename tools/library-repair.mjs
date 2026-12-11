@@ -125,6 +125,14 @@ async function main() {
   const realCfg = loadConfig()
   fs.mkdirSync(STAGE_LIB, { recursive: true })
   process.env.MANGO_LIBRARY = STAGE_ROOT
+  // Staging тоже уводим в проект. Причина: python-подпроцесс yt-dlp НЕ МОЖЕТ
+  // писать в D:\Music (PermissionError), хотя node туда пишет. Из-за этого
+  // загрузка с YouTube «висела» 20 минут и падала на .part-файле — сеть была
+  // ни при чём. Проверено 2026-12-11: python пишет в проект и в %TEMP%,
+  // не пишет в D:\Music\staging и D:\Music\library.
+  const stageDir = path.join(ROOT, '_tmp', 'repair-stage')
+  fs.mkdirSync(stageDir, { recursive: true })
+  process.env.MANGO_STAGING = stageDir
   const [{ cfg }, hub, { readYmToken, verifyBySound, ymFindAll }] = await Promise.all([
     import('./config.mjs'),
     import('./hub.mjs'),
