@@ -2006,25 +2006,6 @@ function extractor(prio = YT_PRIO_PLAY) {
 // --- Резолв трека в конкретный ролик (кэш + выбор, без «первого попавшегося») ---
 const RESOLVE_FILE = path.join(path.dirname(FEATURES), 'yt-resolve.json')
 
-/**
- * Категории ролика одним дешёвым запросом к экстрактору.
- *
- * Зачем отдельно от поиска. Плоский поиск категорий не отдаёт вовсе (замер
- * 2026-12-11: `%(categories)s` → NA у всех кандидатов), а полный поиск на 8
- * роликов стоит +5 с. Поэтому спрашиваем только про победителя, и только
- * когда он пойдёт в кэш — то есть один раз на трек, а не на каждое нажатие.
- *
- * Возвращает массив категорий или null, если проверить не удалось (тогда
- * решение принимается по названию и каналу, как раньше).
- */
-async function videoCategories(id, prio) {
-  if (!id) return null
-  try {
-    const r = await extractor(prio).extract({ mode: 'verify', id })
-    if (!r || !r.ok) return null
-    return Array.isArray(r.categories) ? r.categories : null
-  } catch { return null }
-}
 
 // Тоже на globalThis: иначе файл кэша читается с диска на каждый запрос, а
 // rememberResolve пишет в объект, который умирает вместе с запросом.
@@ -2087,7 +2068,13 @@ const NO_MATCH = 'ни один кандидат не подошёл под тр
 function ytPick(artist, title, prio = YT_PRIO_PLAY) {
   const rkey = (artist + '|' + title).toLowerCase()
   const cached = resolveCache[rkey]
-  if (cached && cached.id) return Promise.resolve(cached)
+  // Кэш не отдаёт ролик, уже признанный не музыкой.
+  //
+  // Без этой проверки фильтр работал бы наполовину: в кэше остаётся
+  // отвергнутый id (его записал rememberResolve ДО извлечения), и каждый
+  // следующий запрос снова начинал с него, тратил 2-3 с на отказ и только
+  // потом брал альтернативу. Замер: 2.9 с вместо 1.4 на трек.
+  if (cached && cached.id && !deadVideos.has(cached.id)) return Promise.resolve(cached)
   // Уже искали и не нашли: не повторяем 78 секунд поиска.
   if (cached && cached.miss && Date.now() - (cached.at || 0) < MISS_TTL) {
     return Promise.reject(new Error(NO_MATCH))
@@ -2136,23 +2123,6 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY) {
       }))
       usable = rows.filter((c) => !deadVideos.has(c.id))
       best = pickBest(usable, artist, title)
-      // Проверка категории победителя. Замер 2026-12-11: из 10 запросов два
-      // выбранных ролика были не музыкой (Roblox TV News в People & Blogs —
-      // ровно «рандомные видео вместо песен»). Категория известна только
-      // полным извлечением, поэтому спрашиваем про одного, а не про восьмерых.
-      if (best) {
-        const cats = await videoCategories(best.id, prio)
-        if (cats && cats.length && !isMusicCategory(cats)) {
-          // Не запрет, а понижение: ролик выбывает из выбора, и если музыки
-          // в выдаче нет вовсе — сработает второй заход pickBest без штрафа.
-          const without = usable.filter((c) => c.id !== best.id)
-          const again = without.length ? pickBest(without, artist, title) : null
-          if (again) {
-            best = again
-            usable = without
-          }
-        }
-      }
       if (best) { won = q; break }
     }
     // Каждый пустой поиск стоит ~0.9-1.9 с тишины. Если вариантов понадобилось
@@ -2251,6 +2221,20 @@ async function withFallback(artist, title, run, prio = YT_PRIO_PLAY) {
 // которые человек слушает перед первым звуком.
 const YT_PLAYER_CLIENT = process.env.YT_PLAYER_CLIENT || ''
 
+/**
+ * Ошибка «ролик не из категории Music».
+ *
+ * Отдельным классом, а не текстом: tryIds по ней переходит к следующему
+ * кандидату, как по мёртвому видео. Строкой это ломается — тексты ошибок
+ * yt-dlp меняются.
+ */
+class NotMusicError extends Error {
+  constructor(id) {
+    super('не музыка: ' + id)
+    this.code = 'NOT_MUSIC'
+  }
+}
+
 /** Ссылка на аудио + расширение. Сначала android, при отказе — клиент по умолчанию. */
 function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY) {
   // Формат задаёт CLI; живой процесс всегда берёт bestaudio m4a — этого достаточно
@@ -2258,7 +2242,18 @@ function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY) {
   const viaDaemon = () => ytLimiter.run(async () => {
     const r = await extractor(prio).extract({ id })
     if (!r.ok || !r.url) throw new Error(String(r.error || 'экстрактор: пусто'))
-    return { url: r.url, ext: r.ext || 'm4a', client: 'daemon' }
+    // Категория приходит в том же ответе, что и ссылка, — бесплатно.
+    //
+    // Так фильтр «только музыка» и должен был работать с самого начала.
+    // Первая версия спрашивала категорию ОТДЕЛЬНЫМ запросом к экстрактору
+    // внутри уже занятого слота: живому python-процессу нечего было ответить,
+    // он упирался в свой таймаут, слот освобождался, процесс перезапускался —
+    // и так по кругу. Замер: /yt-url висел 120+ секунд вместо 4.4, в системе
+    // висело 13 python-процессов. Один запрос вместо двух решил и то, и другое.
+    if (Array.isArray(r.categories) && r.categories.length && !isMusicCategory(r.categories)) {
+      throw new NotMusicError(id)
+    }
+    return { url: r.url, ext: r.ext || 'm4a', client: 'daemon', categories: r.categories || [] }
   }, prio)
   const run = (client) => ytLimiter.run(() => new Promise((resolve, reject) => {
     const extra = client ? ['--extractor-args', 'youtube:player_client=' + client] : []

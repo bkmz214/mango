@@ -29,17 +29,6 @@ ydl = yt_dlp.YoutubeDL(OPTS)
 FLAT = dict(OPTS, extract_flat='in_playlist')
 ydl_flat = yt_dlp.YoutubeDL(FLAT)
 
-# Проверка категории одного ролика. Полное извлечение не нужно: спрашиваем
-# только метаданные страницы, без выбора формата и без прямой ссылки — это
-# дешевле, чем {"id": ...}, и не тянет player JS ради ответа.
-VERIFY = {
-    'quiet': True,
-    'no_warnings': True,
-    'noplaylist': True,
-    'skip_download': True,
-}
-ydl_verify = yt_dlp.YoutubeDL(VERIFY)
-
 # YouTube Music: поиск по каталогу. Отдельный путь, потому что каталог знает
 # артистов списком и находит то, чего нет в выдаче по видео. Замер 2026-12-06:
 # каталог отвечает за ~0.6 с против ~2.0 с у каскада по видео.
@@ -125,28 +114,6 @@ def handle(req):
                     'channel': e.get('channel') or e.get('uploader') or '',
                 })
             return {'ok': True, 'candidates': rows, 'ms': int((time.time() - t0) * 1000)}
-        except Exception as e:  # noqa: BLE001
-            return {'ok': False, 'error': str(e)[:200], 'ms': int((time.time() - t0) * 1000)}
-
-    # Проверка категории: нужна выбору ролика ДО воспроизведения, поэтому
-    # отдельным дешёвым режимом. Плоский поиск категорий не отдаёт вовсе
-    # (замер: NA у всех кандидатов), а полный поиск на 8 роликов — +5 с.
-    if mode == 'verify':
-        vid = (req.get('id') or '').strip()
-        if not vid:
-            return {'ok': False, 'error': 'нет id'}
-        try:
-            info = ydl_verify.extract_info(
-                'https://www.youtube.com/watch?v=' + vid, download=False)
-            if not info:
-                return {'ok': False, 'error': 'пусто', 'ms': int((time.time() - t0) * 1000)}
-            return {
-                'ok': True,
-                'id': info.get('id') or vid,
-                'categories': info.get('categories') or [],
-                'duration': info.get('duration'),
-                'ms': int((time.time() - t0) * 1000),
-            }
         except Exception as e:  # noqa: BLE001
             return {'ok': False, 'error': str(e)[:200], 'ms': int((time.time() - t0) * 1000)}
 
