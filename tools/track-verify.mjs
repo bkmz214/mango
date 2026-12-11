@@ -245,14 +245,28 @@ export async function verifyBySound({ file, artist, title, token, ffmpeg, workDi
   }
   if (!tracks.length) return { verdict: 'unchecked', score: 0, reason: 'в Яндексе не нашлось' }
 
-  // Первый кандидат — тот, что ближе по названию: у версий название часто
-  // совпадает, поэтому дальше решает звук, а не порядок выдачи.
+  // Сверять slowed-файл с оригиналом бессмысленно: темп разный, и верная
+  // загрузка получит «не совпало». Поэтому эталон должен быть той же версии.
+  // Нет такой версии в источнике — проверять нечем, и это unchecked, а не
+  // приговор (случай NIGHTFXRCE: назван slowed, в Яндексе только оригиналы).
+  const wantKind = versionKind(title)
+  const sameKind = tracks.filter((t) => versionKind(t.title) === wantKind)
+  if (!sameKind.length) {
+    return {
+      verdict: 'unchecked',
+      score: 0,
+      reason: `в источнике нет версии «${wantKind}»`,
+      refs: 0,
+      refTitle: '',
+    }
+  }
+
   fs.mkdirSync(workDir, { recursive: true })
   let best = { score: -1, same: false, title: '' }
   let lastErr = null
   let checked = 0
 
-  for (const track of tracks) {
+  for (const track of sameKind) {
     const ref = path.join(workDir, 'ref-' + track.id + '.mp3')
     try {
       if (!fs.existsSync(ref)) await ymFetchReference(token, track, ref)
