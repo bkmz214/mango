@@ -2310,6 +2310,11 @@ function ytFormat(quality) {
 // 1 — 2.22, 4 — 3.20, 8 — 3.38, 16 — 3.29 (канал ~3 МБ/с, разница между
 // 4 и 8 в шуме). Восемь оставлены: на быстрой сети это +20%.
 const YT_FETCH_PARALLEL = Number(process.env.YT_FETCH_PARALLEL || 8)
+// Сколько даём SoundCloud-фолбэку внутри /yt-audio. У самого scSearch срок 45 с
+// (там полноценный yt-dlp), а бюджет трека — 14 с: без отдельного срока
+// «не нашлось» превращалось в 504 «грею». 4 с хватает на scsearch8: замер
+// 2026-12-12 — ответ 1.5-2.5 с, а если дольше, то трека там всё равно нет.
+const SC_FALLBACK_BUDGET_MS = Number(process.env.SC_FALLBACK_BUDGET_MS || 4000)
 
 /** Старый путь: yt-dlp сам ищет ролик и качает одним потоком. Фолбэк. */
 function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY) {
@@ -5075,8 +5080,24 @@ if (url.pathname === '/yt-audio') {
         return { file }
       } catch (e) {
         // YouTube не отдал — пробуем SoundCloud, прежде чем сдаваться.
-        const scUrl = await scFindTrack(artist, title).catch(() => '')
-        if (!scUrl) return { error: String((e && e.message) || e).slice(0, 160), status: 502 }
+        //
+        // Со своим сроком, а не «сколько получится». scSearch внутри ходит в
+        // yt-dlp с таймаутом 45 с, то есть один медленный SoundCloud съедал
+        // весь бюджет и превращал честное «не нашлось» в 504 «грею, попробуй
+        // ещё». Повтора не будет: трека нет ни там, ни там. Замер 2026-12-12:
+        // такой трек отдавал 504 три раза подряд, каждый раз по 14 с.
+        const scUrl = await Promise.race([
+          scFindTrack(artist, title).catch(() => ''),
+          new Promise((r) => setTimeout(() => r(''), SC_FALLBACK_BUDGET_MS).unref?.()),
+        ])
+        if (!scUrl) {
+          return {
+            error: 'нет ни на YouTube, ни на SoundCloud: ' + String((e && e.message) || e).slice(0, 120),
+            status: 502,
+            // Не warming: ждать нечего, повтор даст тот же ответ.
+            noRetry: true,
+          }
+        }
         const scFile = scCacheFile(scUrl)
         if (!fs.existsSync(scFile)) {
           let sp = scDownloading.get(scFile)
