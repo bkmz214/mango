@@ -266,10 +266,33 @@ test('missing и suggest: папка с музыкой — просить неч
   const lib = join(dir, 'library');
   mkdirSync(lib, { recursive: true });
   writeFileSync(join(lib, 'трек.mp3'), 'x');
+  // Пути должны существовать: «непустое поле» — не то же самое, что «файл есть».
+  const ffmpeg = join(dir, 'ffmpeg.exe');
+  const python = join(dir, 'python.exe');
+  writeFileSync(ffmpeg, 'x');
+  writeFileSync(python, 'x');
   const file = join(dir, 'config.json');
-  writeFileSync(file, JSON.stringify({ navidrome: { password: 'p' }, paths: { library: lib, ffmpeg: 'x', python: 'y' } }));
+  writeFileSync(file, JSON.stringify({ navidrome: { password: 'p' }, paths: { library: lib, ffmpeg, python } }));
   const c = loadConfig({ configFile: file, detect: false });
   assert.deepEqual(c.missing, []);
   assert.deepEqual(c.suggest, []);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('missing: путь записан, а файла нет — это «не хватает», а не «всё хорошо»', () => {
+  // Конфиг переносят между машинами целиком. Записанный автопоиском путь на
+  // новой машине может не существовать, а поле при этом непустое: мастер молчал,
+  // и скачивание падало уже во время работы.
+  const dir = tmpDir();
+  const lib = join(dir, 'library');
+  mkdirSync(lib, { recursive: true });
+  writeFileSync(join(lib, 'трек.mp3'), 'x');
+  const file = join(dir, 'config.json');
+  writeFileSync(file, JSON.stringify({
+    navidrome: { password: 'p' },
+    paths: { library: lib, ffmpeg: join(dir, 'нет-ffmpeg.exe'), python: join(dir, 'нет-python.exe') },
+  }));
+  const c = loadConfig({ configFile: file, detect: false });
+  assert.deepEqual(c.missing, ['paths.ffmpeg', 'paths.python']);
   rmSync(dir, { recursive: true, force: true });
 });

@@ -464,8 +464,12 @@ export function insideLibrary(file, libraryDir) {
 function missingBits(navidrome, paths) {
   const out = []
   if (!navidrome.password) out.push('navidrome.password')
-  if (!paths.ffmpeg) out.push('paths.ffmpeg')
-  if (!paths.python) out.push('paths.python')
+  // Не «пусто ли поле», а «есть ли по этому пути файл». Конфиг переносят между
+  // машинами и копируют целиком: записанный автопоиском путь на новой машине
+  // может не существовать, а поле при этом непустое — мастер молчал, и
+  // скачивание падало уже во время работы. Такой путь и есть «не хватает».
+  if (!paths.ffmpeg || !exists(paths.ffmpeg)) out.push('paths.ffmpeg')
+  if (!paths.python || !exists(paths.python)) out.push('paths.python')
   if (!dirExists(paths.library)) out.push('paths.library')
   return out
 }
