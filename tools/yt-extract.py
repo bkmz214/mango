@@ -29,6 +29,17 @@ ydl = yt_dlp.YoutubeDL(OPTS)
 FLAT = dict(OPTS, extract_flat='in_playlist')
 ydl_flat = yt_dlp.YoutubeDL(FLAT)
 
+# Проверка категории одного ролика. Полное извлечение не нужно: спрашиваем
+# только метаданные страницы, без выбора формата и без прямой ссылки — это
+# дешевле, чем {"id": ...}, и не тянет player JS ради ответа.
+VERIFY = {
+    'quiet': True,
+    'no_warnings': True,
+    'noplaylist': True,
+    'skip_download': True,
+}
+ydl_verify = yt_dlp.YoutubeDL(VERIFY)
+
 # YouTube Music: поиск по каталогу. Отдельный путь, потому что каталог знает
 # артистов списком и находит то, чего нет в выдаче по видео. Замер 2026-12-06:
 # каталог отвечает за ~0.6 с против ~2.0 с у каскада по видео.
@@ -117,6 +128,28 @@ def handle(req):
         except Exception as e:  # noqa: BLE001
             return {'ok': False, 'error': str(e)[:200], 'ms': int((time.time() - t0) * 1000)}
 
+    # Проверка категории: нужна выбору ролика ДО воспроизведения, поэтому
+    # отдельным дешёвым режимом. Плоский поиск категорий не отдаёт вовсе
+    # (замер: NA у всех кандидатов), а полный поиск на 8 роликов — +5 с.
+    if mode == 'verify':
+        vid = (req.get('id') or '').strip()
+        if not vid:
+            return {'ok': False, 'error': 'нет id'}
+        try:
+            info = ydl_verify.extract_info(
+                'https://www.youtube.com/watch?v=' + vid, download=False)
+            if not info:
+                return {'ok': False, 'error': 'пусто', 'ms': int((time.time() - t0) * 1000)}
+            return {
+                'ok': True,
+                'id': info.get('id') or vid,
+                'categories': info.get('categories') or [],
+                'duration': info.get('duration'),
+                'ms': int((time.time() - t0) * 1000),
+            }
+        except Exception as e:  # noqa: BLE001
+            return {'ok': False, 'error': str(e)[:200], 'ms': int((time.time() - t0) * 1000)}
+
     if req.get('id'):
         target = 'https://www.youtube.com/watch?v=' + req['id']
     else:
@@ -139,6 +172,10 @@ def handle(req):
             'duration': info.get('duration'),
             'title': info.get('title'),
             'channel': info.get('channel'),
+            # Категории нужны выбору ролика: не-Music — это чаще всего не песня,
+            # а геймплей или разбор (замер 2026-12-11: 2 из 10 запросов).
+            # Отдаём бесплатно: полное извлечение уже произошло.
+            'categories': info.get('categories') or [],
             'ms': int((time.time() - t0) * 1000),
         }
     except Exception as e:  # noqa: BLE001 — любой сбой yt_dlp отдаём как есть

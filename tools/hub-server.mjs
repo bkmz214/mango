@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { ytQueryVariants } from './yt-query.mjs'
-import { RESOLVE_VERSION, loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
+import { RESOLVE_VERSION, isMusicCategory, loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
 import { parallelFetch } from './yt-fetch.mjs'
 import { createLimiter } from './yt-limiter.mjs'
 import { createExtractor } from './yt-daemon.mjs'
@@ -2005,6 +2005,27 @@ function extractor(prio = YT_PRIO_PLAY) {
 
 // --- Резолв трека в конкретный ролик (кэш + выбор, без «первого попавшегося») ---
 const RESOLVE_FILE = path.join(path.dirname(FEATURES), 'yt-resolve.json')
+
+/**
+ * Категории ролика одним дешёвым запросом к экстрактору.
+ *
+ * Зачем отдельно от поиска. Плоский поиск категорий не отдаёт вовсе (замер
+ * 2026-12-11: `%(categories)s` → NA у всех кандидатов), а полный поиск на 8
+ * роликов стоит +5 с. Поэтому спрашиваем только про победителя, и только
+ * когда он пойдёт в кэш — то есть один раз на трек, а не на каждое нажатие.
+ *
+ * Возвращает массив категорий или null, если проверить не удалось (тогда
+ * решение принимается по названию и каналу, как раньше).
+ */
+async function videoCategories(id, prio) {
+  if (!id) return null
+  try {
+    const r = await extractor(prio).extract({ mode: 'verify', id })
+    if (!r || !r.ok) return null
+    return Array.isArray(r.categories) ? r.categories : null
+  } catch { return null }
+}
+
 // Тоже на globalThis: иначе файл кэша читается с диска на каждый запрос, а
 // rememberResolve пишет в объект, который умирает вместе с запросом.
 const resolveCache = (globalThis.__resolveCache ||= loadResolveCache(RESOLVE_FILE))
@@ -2115,6 +2136,23 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY) {
       }))
       usable = rows.filter((c) => !deadVideos.has(c.id))
       best = pickBest(usable, artist, title)
+      // Проверка категории победителя. Замер 2026-12-11: из 10 запросов два
+      // выбранных ролика были не музыкой (Roblox TV News в People & Blogs —
+      // ровно «рандомные видео вместо песен»). Категория известна только
+      // полным извлечением, поэтому спрашиваем про одного, а не про восьмерых.
+      if (best) {
+        const cats = await videoCategories(best.id, prio)
+        if (cats && cats.length && !isMusicCategory(cats)) {
+          // Не запрет, а понижение: ролик выбывает из выбора, и если музыки
+          // в выдаче нет вовсе — сработает второй заход pickBest без штрафа.
+          const without = usable.filter((c) => c.id !== best.id)
+          const again = without.length ? pickBest(without, artist, title) : null
+          if (again) {
+            best = again
+            usable = without
+          }
+        }
+      }
       if (best) { won = q; break }
     }
     // Каждый пустой поиск стоит ~0.9-1.9 с тишины. Если вариантов понадобилось

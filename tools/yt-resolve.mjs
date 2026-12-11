@@ -22,6 +22,31 @@ const BAD = ['karaoke', 'караоке', 'instrumental', 'минус', 'cover',
 const GOOD = ['topic', 'audio', 'official', 'lyrics', 'lyric', 'hq', 'hd', 'visualizer'];
 
 /**
+ * Штраф за ролик, который YouTube не считает музыкой.
+ *
+ * Замер 2026-12-11 по 10 реальным запросам: 2 из 10 выбранных роликов лежали
+ * в категории не Music. Один — «Roblox TV News Channel Music» в People & Blogs
+ * (ровно та жалоба «рандомные видео вместо песен»), второй — лирикс-видео
+ * Nirvana, тоже People & Blogs, хотя внутри верная песня.
+ *
+ * Поэтому это ШТРАФ, а не запрет: категория врёт в обе стороны. При запрете
+ * верная музыка с чужой меткой пропала бы совсем. Штраф 8 больше, чем даёт
+ * точное совпадение названия без артиста (10 против 5+10 у полного), поэтому
+ * при наличии настоящей музыки в выдаче она выигрывает, а если музыки нет
+ * вовсе — играем то, что есть, а не молчим.
+ */
+export const NON_MUSIC_PENALTY = 8;
+
+/** Считает ли YouTube этот ролик музыкой. Пустой список — «не знаем». */
+export function isMusicCategory(categories) {
+  const list = Array.isArray(categories)
+    ? categories
+    : String(categories || '').split(/[,;|]/).map((s) => s.trim())
+  for (const c of list) if (/music/i.test(String(c))) return true
+  return false
+}
+
+/**
  * Оценка кандидата. `rank` — позиция в выдаче YouTube (0 = первый), решает тай-брейк.
  */
 export function scoreCandidate(c, artist, title, rank = 0) {
@@ -68,6 +93,9 @@ export function scoreCandidate(c, artist, title, rank = 0) {
 
   for (const g of GOOD) if (blob.includes(g)) score += 0.5;
   for (const b of BAD) if (blob.includes(b)) score -= 6;
+  // Категория известна только когда кандидата извлекли полностью: плоский
+  // поиск её не отдаёт. Если она есть и это не музыка — штраф, не запрет.
+  if (c.categories && !isMusicCategory(c.categories)) score -= NON_MUSIC_PENALTY;
   if (dur >= 90 && dur <= 480) score += 1; // студийная длина правдоподобнее «extended mix»
   score -= 0.2 * Math.max(0, hit.length - topics.size); // хвост лишних слов
   score -= rank * 0.1; // при равной оценке выигрывает более релевантный по выдаче
@@ -76,17 +104,29 @@ export function scoreCandidate(c, artist, title, rank = 0) {
 
 /**
  * Кандидаты yt-dlp → лучший ролик (или null, если всё мусор).
- * @param {{id:string,title:string,duration:number,channel?:string}[]} candidates
+ *
+ * Второй заход без категорий нужен, чтобы штраф не приводил к тишине: если
+ * в выдаче вообще нет музыки, лучше сыграть то, что есть (прежнее поведение),
+ * чем не сыграть ничего. Молчание честнее только когда нет ПОДХОДЯЩЕГО ролика,
+ * а не когда у всех неверная метка категории.
+ *
+ * @param {{id:string,title:string,duration:number,channel?:string,categories?:string[]}[]} candidates
  */
 export function pickBest(candidates, artist, title) {
+  const pick = (list) => {
+    let best = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < list.length; i += 1) {
+      const s = scoreCandidate(list[i], artist, title, i);
+      if (s > bestScore) { bestScore = s; best = list[i]; }
+    }
+    return bestScore === -Infinity || bestScore < 0 ? null : best;
+  };
   const list = candidates || [];
-  let best = null;
-  let bestScore = -Infinity;
-  for (let i = 0; i < list.length; i += 1) {
-    const s = scoreCandidate(list[i], artist, title, i);
-    if (s > bestScore) { bestScore = s; best = list[i]; }
-  }
-  return bestScore === -Infinity || bestScore < 0 ? null : best;
+  const withCat = pick(list);
+  if (withCat) return withCat;
+  // Никто не прошёл — возможно, из-за штрафа за категорию. Пробуем без него.
+  return pick(list.map((c) => (c && c.categories ? { ...c, categories: null } : c)));
 }
 
 /** Разбирает stdout `yt-dlp --print "%(id)s\t%(duration)s\t%(title)s\t%(channel)s"`. */
@@ -104,7 +144,14 @@ const TTL_MS = 30 * 24 * 3600 * 1000;
 // сравнивало артиста подстрокой: «FM STAR» совпадал со «Starry Sky», и на
 // станции «Для сна» вместо музыки играл обзор проектора. Такой кэш живёт 30
 // дней, поэтому версию поднимаем при каждом изменении scoreCandidate.
-export const RESOLVE_VERSION = 4;
+//
+// 5 (2026-12-11) — добавлен штраф за категорию не-Music. Записи версии 4
+// выбирались без этой проверки, поэтому в них остались ролики вроде «Roblox
+// TV News» (замер: 2 из 10 выбранных были не музыкой). Цена подъёма — 122
+// записи переразрешатся при первом воспроизведении, ~1.5-3 с на трек, и
+// часть аудиокэша перекачается под новые id. Это дешевле, чем 30 дней играть
+// чужое видео.
+export const RESOLVE_VERSION = 5;
 
 export function loadResolveCache(file) {
   try {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickBest, parseCandidates, scoreCandidate, tokens } from './yt-resolve.mjs';
+import { pickBest, parseCandidates, scoreCandidate, tokens, isMusicCategory, NON_MUSIC_PENALTY } from './yt-resolve.mjs';
 
 const C = (id, title, duration, channel = '') => ({ id, title, duration, channel });
 
@@ -114,4 +114,61 @@ test('pickBest: иероглифический заголовок проходи
   // Слова названия не совпадут никогда, единственный признак — канал.
   const c = [C('jp', '夜空を滑る雲の彼方', 222, 'FM STAR - Topic')];
   assert.equal(pickBest(c, 'FM STAR', 'Beyond the Clouds Sliding Across the Night Sky').id, 'jp');
+});
+
+// --- категория ролика: не-Music не должен выигрывать у музыки ---
+//
+// Замер 2026-12-11 по 10 реальным запросам: 2 из 10 выбранных роликов были не
+// музыкой. «Roblox — TV News Channel Music» лежит в People & Blogs, и именно
+// это владелец называл «рандомные видео вместо песен».
+
+test('isMusicCategory: Music узнаётся, чужие категории — нет', () => {
+  assert.equal(isMusicCategory(['Music']), true);
+  assert.equal(isMusicCategory(['People & Blogs']), false);
+  assert.equal(isMusicCategory(['Gaming']), false);
+  assert.equal(isMusicCategory([]), false);
+  assert.equal(isMusicCategory(null), false);
+  assert.equal(isMusicCategory(undefined), false);
+});
+
+test('isMusicCategory: строка тоже принимается (yt-dlp отдаёт список)', () => {
+  assert.equal(isMusicCategory("['Music']"), true);
+  assert.equal(isMusicCategory('Music'), true);
+  assert.equal(isMusicCategory('People & Blogs'), false);
+});
+
+test('pickBest: ролик не-Music проигрывает ролику Music при прочих равных', () => {
+  // Один и тот же трек, две загрузки. Без категории победил бы первый по выдаче.
+  const music = { id: 'm', title: 'Daft Punk - Get Lucky', duration: 248, channel: 'Daft Punk', categories: ['Music'] };
+  const blog = { id: 'b', title: 'Daft Punk - Get Lucky', duration: 248, channel: 'Daft Punk', categories: ['People & Blogs'] };
+  assert.equal(pickBest([blog, music], 'Daft Punk', 'Get Lucky').id, 'm');
+});
+
+test('pickBest: категория не перебивает явно лучший ролик', () => {
+  // Верная музыка с чужой меткой против каверa: качество совпадения важнее.
+  const good = { id: 'g', title: 'Radiohead - Creep (Official Audio)', duration: 238, channel: 'Radiohead', categories: ['People & Blogs'] };
+  const cover = { id: 'c', title: 'Creep karaoke cover', duration: 238, channel: 'KaraokeChannel', categories: ['Music'] };
+  assert.equal(pickBest([good, cover], 'Radiohead', 'Creep').id, 'g');
+});
+
+test('pickBest: если музыки в выдаче нет вовсе — играем что есть, а не молчим', () => {
+  // Штраф не должен приводить к тишине: второй заход без категорий.
+  const only = { id: 'x', title: 'Nirvana - Smells Like Teen Spirit (Lyrics)', duration: 301, channel: '7clouds Rock', categories: ['People & Blogs'] };
+  const got = pickBest([only], 'Nirvana', 'Smells Like Teen Spirit');
+  assert.ok(got, 'ролик обязан выбраться, а не пропасть из-за метки');
+  assert.equal(got.id, 'x');
+});
+
+test('NON_MUSIC_PENALTY: достаточно, чтобы проиграть точному совпадению', () => {
+  // Полное совпадение названия и артиста даёт ~10 + 5; штраф обязан быть
+  // заметным, но не отменять выбор целиком (иначе тишина вместо музыки).
+  assert.ok(NON_MUSIC_PENALTY >= 5, 'слишком мягкий штраф: не-музыка всё равно выиграет');
+  assert.ok(NON_MUSIC_PENALTY <= 15, 'слишком жёсткий штраф: верная музыка с чужой меткой пропадёт');
+});
+
+test('parseCandidates: категория в выводе не ломает разбор', () => {
+  const out = 'abc\t240\tTitle\tChannel\tMusic';
+  const list = parseCandidates(out);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, 'abc');
 });
