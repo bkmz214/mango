@@ -119,9 +119,42 @@ async function main() {
   if (fs.existsSync(path.join(APP, 'data'))) fail('в раскладке появилась папка data — она не должна ехать с приложением')
   if (fs.existsSync(path.join(APP, 'tools'))) fail('в раскладке есть tools/ — приложение решит, что это дерево разработчика')
 
+  // Чистое окружение, а не окружение разработчика.
+  //
+  // Раньше здесь был `{ ...process.env, LOCALAPPDATA }`: PATH оставался
+  // родительским, и на машине разработчика автопоиск находил C:\ffmpeg\bin и
+  // C:\Python313. Мастер не просил ничего, проверка была зелёной — но это
+  // доказывало работу на машине, где всё уже стоит, а не на чистой. Плюс
+  // os.homedir() читает USERPROFILE, поэтому прогон мусорил в настоящей
+  // %USERPROFILE%\Music\MangoLibrary. Оба пути теперь подменены.
+  const HOME = path.join(BASE, 'userprofile')
+  const SYSTEM_PATH = [
+    path.join(process.env.SystemRoot || 'C:\\Windows', 'system32'),
+    process.env.SystemRoot || 'C:\\Windows',
+  ].join(';')
+  const cleanEnv = {
+    ...process.env,
+    LOCALAPPDATA,
+    USERPROFILE: HOME,
+    HOMEDRIVE: path.parse(HOME).root.replace(/\\$/, ''),
+    HOMEPATH: HOME.slice(path.parse(HOME).root.length - 1),
+    PATH: SYSTEM_PATH,
+    // Переменные, которыми можно случайно подсунуть бинарь из своей среды.
+    // Имена — ровно те, что читает tools/config.mjs.
+    FFMPEG: '',
+    FFPROBE: '',
+    MANGO_PYTHON: '',
+  }
+  // И все пути, которые config.mjs читает из окружения: иначе прогон писал бы
+  // мимо подставленного профиля, и проверки «данные в LOCALAPPDATA» теряли смысл.
+  for (const k of Object.keys(cleanEnv)) {
+    if (/^MANGO_(DATA_DIR|LIBRARY|STAGING|AUDIO_CACHE|NAVI_|YM_TOKEN)/.test(k)) delete cleanEnv[k]
+  }
+  fs.mkdirSync(HOME, { recursive: true })
+
   child = spawn(path.join(APP, 'mango-music.exe'), [], {
     cwd: APP,
-    env: { ...process.env, LOCALAPPDATA },
+    env: cleanEnv,
     stdio: 'ignore',
     windowsHide: true,
   })
