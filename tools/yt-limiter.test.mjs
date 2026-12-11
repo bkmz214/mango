@@ -54,6 +54,66 @@ test('yieldTo ждёт, пока не останется задач важнее
   assert.equal(waited, true)
 })
 
+// Регресс 2026-12-11: вложенный run() внутри занятого слота.
+//
+// Так работает реальный код: ytPick занимает слот и внутри зовёт ytmCandidates,
+// который снова идёт через тот же лимитер. До правки второй вызов вставал в
+// очередь за собой и висел вечно: на прогреве (parallel = 1) — сразу, на
+// воспроизведении (parallel = 2) — при двух одновременных холодных запросах.
+// В приложении это выглядело как 504 через 14 с на любом треке не из кэша.
+const raceTimeout = (p, ms, what) => Promise.race([
+  p,
+  sleep(ms).then(() => { throw new Error('дедлок: ' + what + ' не завершился за ' + ms + ' мс') }),
+])
+
+test('вложенный run на одном слоте не встаёт в очередь за собой', async () => {
+  const lim = createLimiter({ parallel: 1 })
+  const r = await raceTimeout(lim.run(async () => {
+    // Ровно форма ytPick → ytmCandidates.
+    return lim.run(async () => 'inner', 1)
+  }, 1), 1000, 'прогрев (parallel = 1)')
+  assert.equal(r, 'inner')
+  assert.equal(lim.stats.running, 0, 'слот должен освободиться')
+})
+
+test('два конкурентных запроса с вложенным run не клинят оба слота', async () => {
+  const lim = createLimiter({ parallel: 2 })
+  const task = () => lim.run(async () => {
+    await sleep(10)
+    return lim.run(async () => { await sleep(10); return 'inner' }, 1)
+  }, 1)
+  const r = await raceTimeout(Promise.all([task(), task()]), 1500, 'воспроизведение (parallel = 2)')
+  assert.deepEqual(r, ['inner', 'inner'])
+  assert.equal(lim.stats.running, 0)
+})
+
+test('вложенность глубже двух уровней тоже проходит', async () => {
+  const lim = createLimiter({ parallel: 1 })
+  const r = await raceTimeout(lim.run(
+    () => lim.run(() => lim.run(async () => 'deep', 5), 5),
+    1,
+  ), 1000, 'трёхуровневый вызов')
+  assert.equal(r, 'deep')
+})
+
+test('вложенный вызов не открывает второй слот для посторонних задач', async () => {
+  // Вложенный вызов своего слота бесплатен, но чужая задача по-прежнему ждёт:
+  // иначе «лимитер» превратился бы в отсутствие лимита и снова поднял бы
+  // число python-процессов.
+  const lim = createLimiter({ parallel: 1 })
+  const order = []
+  const holder = lim.run(async () => {
+    order.push('outer')
+    await lim.run(async () => { order.push('inner') }, 1)
+    await sleep(30)
+  }, 1)
+  // Вызов вне слота: этот run создан из контекста теста, а не из задачи.
+  await sleep(5)
+  const bg = lim.run(async () => { order.push('bg') }, 5)
+  await raceTimeout(Promise.all([holder, bg]), 1000, 'слот и посторонняя задача')
+  assert.deepEqual(order, ['outer', 'inner', 'bg'])
+})
+
 test('stats показывает очередь и лимит', async () => {
   const lim = createLimiter({ parallel: 1 })
   const a = lim.run(async () => { await sleep(30) }, 1)

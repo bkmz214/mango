@@ -2425,19 +2425,27 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
     const viaDirect = () => extractUrl()
       .then((url) => fetchUrl(url, true))
       .catch((e) => {
-        if (!e || e.code !== 'ESLOWNODE') throw e
+        // EBADLINK — CDN не принял ссылку (403/410): она протухла или её выдал
+        // не тот клиент. Повтор по той же ссылке даст тот же отказ, поэтому
+        // просим новую — это ~1.5 с против 5-10 с у yt-dlp.
+        if (!e || (e.code !== 'ESLOWNODE' && e.code !== 'EBADLINK')) throw e
         trace.retryExtract = 1
         return extractUrl().then((url) => fetchUrl(url, false))
       })
+    // Ссылки в кэше нет — это обычный холодный старт, а не сбой. Раньше здесь
+    // создавался заранее отклонённый промис, и каждая холодная загрузка писала
+    // в трейс «ссылки в кэше нет»: настоящий сбой в логе выглядел как рутина.
     const fromCache = ready
       ? (() => { const t = Date.now(); return parallelFetch(ready, out, { parallel: YT_FETCH_PARALLEL, timeout: 30000, retries: 0 }).then((r) => { trace.cache = Date.now() - t; if (r.restarts) trace.retry = r.restarts; return r }) })()
-      : Promise.reject(new Error('ссылки в кэше нет'))
-    fromCache
-      .catch((e) => {
+      : null
+    const chain = fromCache
+      ? fromCache.catch((e) => {
         trace.err = String((e && e.message) || e).slice(0, 90)
-        if (ready) ytUrlCache.delete(ckey)
+        ytUrlCache.delete(ckey)
         return viaDirect()
       })
+      : viaDirect()
+    chain
       // finish() не должен валить цепочку: ниже её .catch зовёт viaYtdlp()
       // и перекачивал бы уже успешно скачанный файл из-за сбоя замера громкости.
       .then((r) => { if (!r || !r.bytes) throw new Error('пустой файл'); return finish().catch(() => {}) })
@@ -4677,7 +4685,9 @@ if (url.pathname === '/yt-warm') {
   if (ytWarming.has(key) || ytDownloading.has(key)) return json(res, 200, { queued: true })
   // Пустой файл от прошлого обрыва: убираем, иначе прогрев решит, что готово.
   dropBadCacheFile(file)
-  const warm = ytDownload(artist, title, file, url.searchParams.get('q') || 'high')
+  // Прогрев — всегда фон, даже когда его просит фронт: иначе три прогрева
+  // встают в пул воспроизведения и клик по треку ждёт их по очереди.
+  const warm = ytDownload(artist, title, file, url.searchParams.get('q') || 'high', YT_PRIO_WARM)
   ytWarming.set(key, warm)
   warm.catch(() => {}).finally(() => ytWarming.delete(key))
   return json(res, 200, { queued: true })

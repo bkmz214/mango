@@ -101,6 +101,11 @@ async function writeRange(url, fh, start, end, timeout, onChunk, o = {}) {
   const { res, code } = await openStream(url, { Range: `bytes=${start}-${end}` }, timeout, { headerMs, track })
   if (code !== 206 && code !== 200) {
     res.resume()
+    // 403/410 — ссылка протухла или её выдал не тот клиент. Повтор по ТОЙ ЖЕ
+    // ссылке получит тот же отказ, поэтому код уходит наружу: хаб переизвлечёт
+    // ссылку (~1.5 с) вместо медленного yt-dlp (~5-10 с). Замер 2026-12-11:
+    // два трека из четырёх падали на 403 сразу после извлечения.
+    if (code === 403 || code === 410) throw new SlowNodeError('ссылка не принята: HTTP ' + code, 'EBADLINK')
     throw new Error('HTTP ' + code)
   }
   let pos = code === 206 ? start : 0

@@ -8,10 +8,32 @@
 // Поэтому все вызовы идут через одну очередь с приоритетом: воспроизведение
 // (prio 1) всегда обгоняет прогрев (prio 5), а число одновременных процессов
 // ограничено.
+//
+// Повторный вход (баг 2026-12-11). Внутри задачи, уже занявшей слот, код снова
+// зовёт run() — так делают ytPick → ytmCandidates и ytDownload → ytExtractUrl.
+// Второй run() вставал в очередь ЗА СОБОЙ: слот держит тот, кто ждёт, освободить
+// его может только он сам. На прогреве (parallel = 1) это гарантированный
+// дедлок: первый же /yt-warm навсегда занимал единственный слот, и в логе
+// появлялось «прогрев не успел за 90000 мс». На воспроизведении (parallel = 2)
+// дедлок наступал при двух одновременных холодных запросах — ровно то, что
+// видел владелец: треки из кэша играют мгновенно, любой новый трек — 504 через
+// 14 с, и так до перезапуска хаба.
+//
+// Поэтому повторный вход выполняется сразу, без очереди: лимитер считает
+// параллельность процессов, а вложенный вызов своего же слота новых процессов
+// не запускает. Считаем именно «внутри слота этого лимитера», а не «внутри
+// любого лимитера»: у воспроизведения и прогрева лимитеры разные.
+
+import { AsyncLocalStorage } from 'node:async_hooks'
 
 export function createLimiter({ parallel = 2 } = {}) {
   const queue = []
   let running = 0
+  // Метка слота. Через AsyncLocalStorage, а не через счётчик: счётчик не знает,
+  // что вложенный вызов идёт из той же async-цепочки, и путал бы два разных
+  // запроса, случайно оказавшихся рядом по времени.
+  const slot = new AsyncLocalStorage()
+  const token = {}
 
   const pump = () => {
     while (running < parallel && queue.length) {
@@ -22,8 +44,7 @@ export function createLimiter({ parallel = 2 } = {}) {
       }
       const job = queue.splice(best, 1)[0]
       running += 1
-      Promise.resolve()
-        .then(job.fn)
+      slot.run(token, () => Promise.resolve().then(job.fn))
         .then(job.resolve, job.reject)
         .finally(() => {
           running -= 1
@@ -35,6 +56,8 @@ export function createLimiter({ parallel = 2 } = {}) {
   return {
     /** prio: 1 — воспроизведение, 5 — фон. Меньше значит важнее. */
     run(fn, prio = 5) {
+      // Повторный вход: слот уже наш, ждать его освобождения — ждать вечно.
+      if (slot.getStore() === token) return Promise.resolve().then(fn)
       return new Promise((resolve, reject) => {
         queue.push({ prio, fn, resolve, reject })
         pump()

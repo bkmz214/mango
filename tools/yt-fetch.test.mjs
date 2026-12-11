@@ -213,6 +213,25 @@ test('retries: 0 — без переезда, ошибка сразу наруж
   s.close()
 })
 
+test('403 от CDN — отдельный код EBADLINK, чтобы хаб переизвлёк ссылку', async () => {
+  // Замер 2026-12-11: googlevideo отдаёт 403 на свежеизвлечённую ссылку
+  // (протухла или выдана не тем клиентом). Повтор по той же ссылке бесполезен,
+  // но и медленный yt-dlp не нужен: хаб умеет попросить новую за ~1.5 с.
+  // Для этого отказ должен отличаться от обычной ошибки кодом.
+  const s = await new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      res.writeHead(403, { 'Content-Type': 'text/plain' })
+      res.end('Forbidden')
+    })
+    server.listen(0, '127.0.0.1', () => resolve(server))
+  })
+  await assert.rejects(
+    parallelFetch(`http://127.0.0.1:${s.address().port}/a`, out('forbidden.bin'), { parallel: 4, retries: 0 }),
+    (e) => e.code === 'EBADLINK',
+  )
+  s.close()
+})
+
 // Чистка — последним тестом: иначе новые тесты пишут в уже удалённую папку.
 test('после тестов временная папка убирается', () => {
   fs.rmSync(tmp, { recursive: true, force: true })
