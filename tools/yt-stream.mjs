@@ -15,7 +15,7 @@ import fs from 'node:fs'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
 
-function open(url, headers, timeout, headerTimeout = 0) {
+function open(url, headers, timeout, headerTimeout = 0, redirects = 0) {
   return new Promise((resolve, reject) => {
     const lib = /^https:/i.test(url) ? https : http
     let settled = false
@@ -35,6 +35,16 @@ function open(url, headers, timeout, headerTimeout = 0) {
     const req = lib.get(url, { headers: { 'User-Agent': UA, ...headers } }, (res) => {
       settled = true
       if (timer) clearTimeout(timer)
+      // Редирект. googlevideo иногда отвечает 302 на другую ноду — замер
+      // 2026-12-12: без этой ветки весь прогрессивный путь падал с «CDN
+      // ответил 302», и трек уезжал в медленный yt-dlp (13 с вместо 3).
+      // yt-fetch.mjs это умел с самого начала, а здесь ветки не было.
+      const code = res.statusCode || 0
+      if (code >= 300 && code < 400 && res.headers.location && redirects < 3) {
+        res.resume()
+        const next = new URL(res.headers.location, url).toString()
+        return resolve(open(next, headers, timeout, headerTimeout, redirects + 1))
+      }
       resolve({ req, res })
     })
     req.setTimeout(timeout, () => req.destroy(new Error('таймаут соединения')))

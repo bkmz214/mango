@@ -108,6 +108,28 @@ test('ошибка CDN — исключение до отправки загол
   s.close()
 })
 
+test('редирект от CDN проходится, а не считается ошибкой', async () => {
+  // Замер 2026-12-12: googlevideo иногда отвечает 302 на другую ноду. Без этой
+  // ветки весь прогрессивный путь падал с «CDN ответил 302», и трек уезжал в
+  // медленный yt-dlp: 13 с вместо 3. В yt-fetch.mjs редирект обрабатывался
+  // с самого начала, а здесь ветки не было.
+  const target = await serve({ delay: 0 })
+  const redirect = http.createServer((req, res) => {
+    res.writeHead(302, { Location: 'http://127.0.0.1:' + target.address().port + '/a' })
+    res.end()
+  })
+  await new Promise((r) => redirect.listen(0, '127.0.0.1', r))
+
+  const file = out('redirect.m4a')
+  const res = fakeRes()
+  const r = await streamToResponse(`http://127.0.0.1:${redirect.address().port}/a`, file, res)
+  assert.equal(r.total, BODY.length, 'размер должен прийти с конечного хоста')
+  assert.equal(res.status, 206)
+  assert.ok(fs.readFileSync(file).equals(BODY), 'после редиректа файл побился')
+  redirect.close()
+  target.close()
+})
+
 test('сервер без Range тоже работает', async () => {
   const s = await serve({ ranges: false, delay: 0 })
   const file = out('norange.m4a')
