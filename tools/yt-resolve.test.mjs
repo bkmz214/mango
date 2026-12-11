@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { pickBest, parseCandidates, scoreCandidate, tokens, isMusicCategory, NON_MUSIC_PENALTY } from './yt-resolve.mjs';
+
+const PY = readFileSync(new URL('./yt-extract.py', import.meta.url), 'utf8');
 
 const C = (id, title, duration, channel = '') => ({ id, title, duration, channel });
 
@@ -171,4 +174,53 @@ test('parseCandidates: категория в выводе не ломает ра
   const list = parseCandidates(out);
   assert.equal(list.length, 1);
   assert.equal(list[0].id, 'abc');
+});
+
+// --- Регрессия 2026-12-12: кодировка ломала кириллицу ---
+//
+// Python на Windows писал stdout в cp1251, node читал его как UTF-8. Кириллица
+// в cp1251 кодируется без ошибки, поэтому прежний фолбэк на ensure_ascii не
+// срабатывал, и каждая русская буква приезжала символом-заменой U+FFFD:
+// «Когда ты улыбаешься» → «����� �� ����������». Русские треки не совпадали по
+// названию НИКОГДА и отдавали 504 «не нашлось». Тест держит обе половины
+// правки: reconfigure в скрипте и PYTHONIOENCODING в спавне.
+test('экстрактор переключает потоки на UTF-8', () => {
+  assert.match(PY, /reconfigure\(encoding='utf-8'\)/,
+    'без reconfigure(encoding="utf-8") кириллица в названиях приедет мусором, и русские треки не найдутся');
+});
+
+test('экстрактор запускается с PYTHONIOENCODING=utf-8', () => {
+  const daemon = readFileSync(new URL('./yt-daemon.mjs', import.meta.url), 'utf8');
+  assert.match(daemon, /PYTHONIOENCODING: 'utf-8'/,
+    'вторая половина правки кодировки: без неё Windows отдаёт stdout в cp1251');
+});
+
+// --- Регрессия 2026-12-12: артист без названия выбирал чужую песню ---
+
+test('pickBest: чужое название с канала артиста не выигрывает по одному артисту', () => {
+  // Реальный случай: библиотечный трек «brxzilec — лепестками слёз (mylancore)»
+  // разрешался в «рассвет х mylancore» того же канала — совпал только жанровый
+  // хвост. Владелец слышал другую песню. У канала много треков, поэтому артист
+  // сам по себе — не доказательство.
+  const c = [
+    C('wrong', 'рассвет х mylancore', 115, 'brxzilec'),
+    C('other', 'мальчик мой x mylancore', 174, 'brxzilec'),
+  ];
+  assert.equal(pickBest(c, 'brxzilec', 'лепестками слёз (mylancore)'), null);
+});
+
+test('pickBest: длинное «soundcloud-имя» находит трек, когда все слова кандидата есть в запросе', () => {
+  // Реальная выдача: запрос «Dylan Blake — The sexy you is out uh… Push the
+  // feeling on x Hotel room», верный ролик называется «Push the feeling on x
+  // Hotel room» (канал elude). Доля запроса в кандидате 7/13 = 0.54 — порог 0.8
+  // не проходился, и трек не играл.
+  const c = [C('right', 'Push the feeling on x Hotel room', 222, 'elude')];
+  assert.equal(pickBest(c, 'Dylan Blake', 'The sexy you is out uh... Push the feeling on x Hotel room').id, 'right');
+});
+
+test('pickBest: покрытие не пропускает кандидата с лишними словами', () => {
+  // Обратная сторона правила: если в названии кандидата есть слово, которого в
+  // запросе нет, — это уже другой трек, а не «soundcloud-имя».
+  const c = [C('x', 'Push the feeling on x Hotel room (Mk Dub Revisited Edit)', 244, 'Nightcrawlers')];
+  assert.equal(pickBest(c, 'Dylan Blake', 'The sexy you is out uh... Push the feeling on x Hotel room'), null);
 });

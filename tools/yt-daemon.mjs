@@ -62,7 +62,14 @@ export function createExtractor({ python, script, env = {}, idleMs = IDLE_MS } =
   const start = () => {
     if (child) return ready
     const my = ++gen
-    const c = spawn(python, ['-u', script], { windowsHide: true, env: { ...process.env, ...env } })
+    // PYTHONIOENCODING=utf-8 — вторая половина правки кодировки (первая в
+    // yt-extract.py). Без неё Python на Windows пишет stdout в cp1251, node
+    // читает как UTF-8, и кириллица в названиях превращается в U+FFFD:
+    // русские треки не находились никогда и отдавали 504 (замер 2026-12-12).
+    const c = spawn(python, ['-u', script], {
+      windowsHide: true,
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8', ...env },
+    })
     child = c
     rl = readline.createInterface({ input: c.stdout })
     ready = new Promise((resolve, reject) => {
