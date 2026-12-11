@@ -3055,6 +3055,7 @@ function activityStations() {
         // Направление оси энергии: по нему станция отбирает, если жанров мало.
         axis: a.axis || null,
         skip: Number(a.skip) || 0,
+        core: a.core || null,
         tempo: Number(a.tempo) || 0,
         genres,
         cover: (cover && cover.cover_url) || '',
@@ -4130,6 +4131,9 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     // 2026-12-11: 20 % выдачи, p10 темпа 84 при цели 150. Граница — та же,
     // что у стенда (tools/stations-spec.mjs → tempoBand).
     tempoMinBpm: opts.tempoTarget ? tempoBand({ tempo: opts.tempoTarget }).minBpm : 0,
+    // Ядро жанров станции: поднимает Hardcore/Techno над свалкой Dance/Electronic.
+    // Без него большой жанр вытесняет маленький — замер 2026-12-11.
+    coreGenres: opts.coreGenres || null,
     // Язык — фильтр только у станции, в обычной волне его нет.
     langs: opts.langs || null,
     // Год выпуска — фильтр только у станции эр; в волне его нет вообще,
@@ -5517,8 +5521,8 @@ if (url.pathname === '/yt-url') {
         }
         const tempoTarget = Number(meta && meta.tempo) || 0
         const cat = axisVec
-          ? catalogWave(events, want, null, { seedVec, seedCentered: true, genres: genreFilter, extraExclude: skipIds, tempoTarget })
-          : catalogWave(events, want, null, { genres, tasteEvents, tempoTarget })
+          ? catalogWave(events, want, null, { seedVec, seedCentered: true, genres: genreFilter, extraExclude: skipIds, tempoTarget, coreGenres: (meta && meta.core) || null })
+          : catalogWave(events, want, null, { genres, tasteEvents, tempoTarget, coreGenres: (meta && meta.core) || null })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         // own — сколько станция помнит своих прослушиваний. Без этого числа
         // не видно, работает память или станция живёт на общем вкусе.

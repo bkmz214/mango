@@ -35,6 +35,19 @@ export const TEMPO_BONUS_MAX = 0.15
 export const TEMPO_FILTER_BPM = Number(process.env.TEMPO_FILTER_BPM ?? 35)
 
 /**
+ * Какая доля выдачи станции закреплена за ядром жанров (поле `core`).
+ *
+ * Замер 2026-12-11: при 0.4 в «Для тренировки» Hardcore+Techno получают
+ * 24 места из 60, Dance добирает остальное. Без квоты (только добавка к
+ * оценке) ядро давало 27-42 % и дальше не росло — косинус вкуса у большого
+ * жанра систематически выше, и добавка его не перебивает.
+ *
+ * Верх почти всегда нечётный: если ядро не набрало квоту, остаток отдаётся
+ * добивке, чтобы станция не опустела.
+ */
+export const CORE_GENRE_SHARE = 0.4
+
+/**
  * Какая доля фактического разброса оценок уходит в температуру softmax при
  * новизне 1.
  *
@@ -441,7 +454,58 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false }) {
+export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false }) {
+  // Приоритетные жанры станции: квота, а не добавка к оценке.
+  //
+  // Почему квота. Жанры в каталоге крайне неравны: Dance — 849 треков,
+  // Techno — 44, Hardcore — 152. В «Для тренировки» Dance занимал 70 % выдачи,
+  // а Hardcore — 13 из 60 при 152 доступных. Добавку к оценке это не лечит:
+  // замер 2026-12-11 показал, что бонус 0.06 даёт 27 % ядра, 0.12 — 42 %,
+  // а дальше насыщается, потому что косинус вкуса у Dance систематически выше.
+  // Квота режет прямо: столько-то мест ядру, остальное — добивке.
+  //
+  // Устройство то же, что у многопрофильной ветки ниже: два прохода по тому же
+  // фильтру и слияние. Первый проход — только ядро, второй — весь пул.
+  if (Array.isArray(coreGenres) && coreGenres.length) {
+    const wantCore = coreGenres.map((g) => String(g).trim().toLowerCase()).filter(Boolean)
+    const coreList = (Array.isArray(genres) ? genres : genres ? String(genres).split(',') : [])
+      .map((g) => String(g).trim())
+      .filter((g) => wantCore.some((w) => g.toLowerCase() === w || g.toLowerCase().includes(w) || w.includes(g.toLowerCase())))
+    // Ядро не пересекается с пулом — значит оно задано мимо жанров станции.
+    // Не гадаем: работаем как без ядра, иначе станция опустеет.
+    if (coreList.length) {
+      const quota = Math.max(1, Math.round(limit * CORE_GENRE_SHARE))
+      const seen = new Set()
+      const out = []
+      const corePart = rankCatalog(db, {
+        profile, profiles, prior, limit: quota + seen.size, perArtist, excludeIds, reasonWhenEmpty,
+        genres: coreList, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
+        langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
+        affinity, affinityBoost, banArtists, seedCentered,
+      }) || []
+      for (const item of corePart) {
+        if (out.length >= quota) break
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        out.push(item)
+      }
+      if (out.length < limit) {
+        const rest = rankCatalog(db, {
+          profile, profiles, prior, limit: limit + seen.size, perArtist, excludeIds, reasonWhenEmpty,
+          genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
+          langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
+          affinity, affinityBoost, banArtists, seedCentered,
+        }) || []
+        for (const item of rest) {
+          if (out.length >= limit) break
+          if (seen.has(item.id)) continue
+          seen.add(item.id)
+          out.push(item)
+        }
+      }
+      return out
+    }
+  }
   // Несколько направлений вкуса: каждому даём свою долю выдачи, иначе меломан получает «среднее».
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
@@ -477,7 +541,7 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
       // влиял ни на что. Примешиваем его к каждому направлению, а не к общему
       // центроиду: так направления остаются раздельными и не сходятся в «среднее».
       const pv = prior && prior.vec ? blendProfiles(prior, p) : p;
-      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, affinity, affinityBoost, banArtists, seedCentered });
+      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -632,6 +696,7 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
     if ((genreOk || langOk || eraOk || tempoOk) && !ok(m.meta[i])) { base[i] = Infinity; continue }
     base[i] = cosineAt(m, i, profileVec)
     const signals = { cos: base[i], trend: 0, lang: '', langLabel: '', affinity: 0, year: 0, decade: 0 }
+
     // Язык: только подъём, никогда не штраф. Считаем добавкой, а не множителем:
     // косинус бывает отрицательным, и умножение там работало бы наоборот.
     if (langMults && langMults.size) {

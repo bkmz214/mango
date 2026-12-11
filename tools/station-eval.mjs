@@ -62,6 +62,23 @@ export const LIMITS = {
   offGenre: 0.4,
   /** Доля без замера темпа. */
   noTempo: 0.05,
+  /**
+   * Перекос жанров: доля самого частого жанра в выдаче станции.
+   *
+   * Замер 2026-12-11, из-за которого метрика появилась: в «Для тренировки»
+   * Electronic давал 22 трека из 34, хотя он и был свалочным жанром каталога.
+   * Порог 0.6: если шесть из десяти треков — один жанр, станция перестала
+   * быть станцией и стала «ещё немного этого жанра».
+   */
+  topGenreShare: 0.6,
+  /**
+   * Доля ядра жанров (`core`) в выдаче станции, у которой ядро задано.
+   *
+   * Ниже 0.3 приоритет не работает: ядро должно быть видно, а не тонуть
+   * в добивке. Верхней границы нет — это не квота, а проверка, что приоритет
+   * вообще включён.
+   */
+  coreShare: 0.3,
 }
 
 const norm = (s) => String(s == null ? '' : s).toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim()
@@ -195,6 +212,7 @@ export function buildStations(db, { profile, tempo, top = 60, limit = 0 } = {}) 
         // Та же абсолютная граница, что у сервера: стенд обязан подавать
         // ровно те параметры, иначе он меряет не то, что видит человек.
         tempoMinBpm: band ? band.minBpm : 0,
+        coreGenres: a.core || null,
         reasonWhenEmpty: 'станция',
       }) || []
     } catch (e) {
@@ -207,6 +225,7 @@ export function buildStations(db, { profile, tempo, top = 60, limit = 0 } = {}) 
       tempo: band ? band.target : 0,
       genres,
       axis: a.axis || null,
+      core: a.core || null,
       // Жанровый фильтр снят намеренно (узкий пул) — тогда метрика «вне
       // жанра» бессмысленна и порог к ней не применяется.
       genreFilter: Boolean(genreFilter),
@@ -228,6 +247,12 @@ export function measureStation(st, tempo, { genreOf }) {
   const counts = { ok: 0, calm: 0, out: 0, unknown: 0 }
   const bpms = []
   let offGenre = 0
+  // Перекос жанров и доля ядра: без этих двух чисел приоритет `core`
+  // невозможно проверить — он виден только в распределении.
+  const byGenre = new Map()
+  let coreHit = 0
+  let coreKnown = 0
+  const core = (st.core || []).map((g) => String(g).toLowerCase())
   for (const r of st.rows) {
     const bpm = bpmOf(tempo, r)
     const v = judgeTempo(bpm, band)
@@ -239,21 +264,32 @@ export function measureStation(st, tempo, { genreOf }) {
       return g === w || g.includes(w) || w.includes(g)
     })
     if (!inside) offGenre += 1
+    if (g) byGenre.set(g, (byGenre.get(g) || 0) + 1)
+    if (core.length) {
+      coreKnown += 1
+      if (core.some((w) => g === w || g.includes(w) || w.includes(g))) coreHit += 1
+    }
   }
   const n = st.rows.length || 1
   bpms.sort((a, b) => a - b)
+  const genreTop = [...byGenre.entries()].sort((a, b) => b[1] - a[1])[0] || null
   return {
     id: st.id,
     name: st.name,
     n: st.rows.length,
     tempo: st.tempo || null,
     axis: st.axis,
+    core: st.core || null,
     inBand: band ? (counts.ok / n) : null,
     calmLeak: band ? (counts.calm / n) : null,
     p10Bpm: bpms.length ? bpms[Math.floor(bpms.length * 0.1)] : null,
     medianBpm: bpms.length ? bpms[Math.floor(bpms.length * 0.5)] : null,
     offGenre: offGenre / n,
     noTempo: counts.unknown / n,
+    topGenre: genreTop ? genreTop[0] : null,
+    topGenreShare: genreTop ? genreTop[1] / n : 0,
+    coreShare: coreKnown ? coreHit / coreKnown : null,
+    genres: [...byGenre.entries()].sort((a, b) => b[1] - a[1]).map(([g, c]) => g + ' ' + c),
     genreFilter: Boolean(st.genreFilter),
     ids: st.rows.map((r) => r.id),
     counts,
@@ -307,6 +343,22 @@ export function evaluate(db, events, { now = Date.now(), tempo = new Map(), top 
     if (r.maxJaccard > LIMITS.jaccard) {
       fails.push(`${r.name}: пересечение с «${r.maxJaccardWith}» ${(r.maxJaccard * 100).toFixed(0)} % > ${(LIMITS.jaccard * 100).toFixed(0)} %`)
     }
+    // Перекос: станцию съел жанр, которого в её замысле нет.
+    //
+    // «Тяжёлое» из одного Hardcore — это правильно, а не перекос: ядро
+    // станции и есть хардкор. Поэтому метрика срабатывает только когда
+    // верхний жанр НЕ входит в ядро. У станций без ядра проверять нечего:
+    // их состав задан осью или замыслом, а не списком жанров.
+    const topIsCore = r.core && r.core.some((w) => {
+      const t = String(r.topGenre || '')
+      return t === w || t.includes(w) || w.includes(t)
+    })
+    if (r.genreFilter && r.core && !topIsCore && r.topGenreShare > LIMITS.topGenreShare) {
+      fails.push(`${r.name}: жанр «${r.topGenre}» (не из ядра) занял ${(r.topGenreShare * 100).toFixed(0)} % > ${(LIMITS.topGenreShare * 100).toFixed(0)} %`)
+    }
+    if (r.coreShare !== null && r.coreShare < LIMITS.coreShare) {
+      fails.push(`${r.name}: ядро жанров дало ${(r.coreShare * 100).toFixed(0)} % < ${(LIMITS.coreShare * 100).toFixed(0)} %`)
+    }
   }
   return { stations: rows, fails, ok: fails.length === 0, top, limits: LIMITS, at: new Date(now).toISOString() }
 }
@@ -315,7 +367,7 @@ export function evaluate(db, events, { now = Date.now(), tempo = new Map(), top 
 export function report(r) {
   const lines = []
   const pad = (s, n) => String(s).padEnd(n)
-  lines.push(pad('станция', 16) + pad('n', 5) + pad('в окне', 9) + pad('спокойн.', 10) + pad('p10 BPM', 9) + pad('медиана', 9) + pad('вне жанра', 11) + pad('без темпа', 10) + 'пересеч.')
+  lines.push(pad('станция', 16) + pad('n', 5) + pad('в окне', 9) + pad('спокойн.', 10) + pad('p10 BPM', 9) + pad('медиана', 9) + pad('вне жанра', 11) + pad('без темпа', 10) + pad('топ-жанр', 10) + pad('ядро', 7) + 'пересеч.')
   for (const s of r.stations) {
     const pct = (x) => (x === null ? '—' : (x * 100).toFixed(0) + ' %')
     lines.push(
@@ -323,8 +375,15 @@ export function report(r) {
       + pad(s.p10Bpm === null ? '—' : s.p10Bpm.toFixed(0), 9)
       + pad(s.medianBpm === null ? '—' : s.medianBpm.toFixed(0), 9)
       + pad(pct(s.offGenre), 11) + pad(pct(s.noTempo), 10)
+      + pad(pct(s.topGenreShare), 10) + pad(pct(s.coreShare), 7)
       + (s.maxJaccardWith ? (s.maxJaccard * 100).toFixed(0) + ' % с «' + s.maxJaccardWith + '»' : '—'),
     )
+  }
+  // Распределение жанров — под таблицей: без него непонятно, чем именно
+  // станция набита, а «топ-жанр 60 %» этого не показывает.
+  lines.push('')
+  for (const s of r.stations) {
+    if (s.genres && s.genres.length) lines.push('  ' + pad(s.name, 16) + s.genres.join(', '))
   }
   lines.push('')
   if (r.ok) lines.push('вердикт: все станции в допуске')
