@@ -6,7 +6,7 @@
 // то есть порог 0.70 стоит между ними с большим запасом.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { DUR_SUSPECT_SEC, AUDIO_MATCH_MIN, audioSimilarity, audit, ymFileUrl } from './library-audit.mjs'
+import { DUR_SUSPECT_SEC, AUDIO_MATCH_MIN, audioSimilarity, audit, ymFileUrl, versionKind, searchVariants } from './library-audit.mjs'
 
 test('порог расхождения длительности — секунды, а не доли', () => {
   assert.ok(DUR_SUSPECT_SEC >= 1, 'слишком строго: slowed-версии дадут ложные подозрения')
@@ -49,4 +49,54 @@ test('ymFileUrl: пустые части — отказ, а не битая сс
   assert.equal(ymFileUrl({}), '')
   assert.equal(ymFileUrl(null), '')
   assert.equal(ymFileUrl({ host: 'h', s: '', ts: 't', path: '/p' }), '')
+});
+
+// --- классификация версии трека ---
+// Баг 2026-12-10: инструмент сравнивал только звук, поэтому «назван slowed,
+// внутри оригинал» проходил как «ок» — звук-то тот же трек.
+
+test('versionKind: super slowed не путается с slowed', () => {
+  // «super slowed» содержит «slowed»: порядок проверок важен.
+  assert.equal(versionKind('destiny (Super Slowed)'), 'super-slowed')
+  assert.equal(versionKind('destiny (Slowed)'), 'slowed')
+  assert.equal(versionKind('TRACK - ULTRA SLOWED'), 'super-slowed')
+});
+
+test('versionKind: sped up, nightcore, bass boost', () => {
+  assert.equal(versionKind('X-COOL! (Sped Up)'), 'sped')
+  assert.equal(versionKind('Track (Speed Up)'), 'sped')
+  assert.equal(versionKind('Track nightcore'), 'sped')
+  assert.equal(versionKind('Tous les mêmes - Slowed + Bass Boost'), 'slowed')
+});
+
+test('versionKind: без маркера — оригинал', () => {
+  assert.equal(versionKind('nashi - ENIGMA'), 'original')
+  assert.equal(versionKind('WECK DIE NACHBARN AUF'), 'original')
+  assert.equal(versionKind(''), 'original')
+});
+
+// --- варианты поискового запроса ---
+// Полное имя файла сужает выдачу до одного результата: на «DXNOHU - destiny
+// (Super Slowed)» Яндекс отдаёт 1 кандидата, на «DXNOHU destiny» — четыре.
+
+test('searchVariants: полное имя, без скобок, без дефисов', () => {
+  const v = searchVariants('DXNOHU - destiny (Super Slowed)')
+  assert.ok(v.includes('DXNOHU - destiny (Super Slowed)'), 'нет исходного варианта: ' + JSON.stringify(v))
+  assert.ok(v.includes('DXNOHU - destiny'), 'нет варианта без скобок: ' + JSON.stringify(v))
+  assert.ok(v.includes('DXNOHU destiny (Super Slowed)'), 'нет варианта без дефиса: ' + JSON.stringify(v))
+});
+
+test('searchVariants: короткий запрос не размножается', () => {
+  const v = searchVariants('ENIGMA')
+  assert.deepEqual(v, ['ENIGMA'])
+});
+
+test('searchVariants: длинный хвост обрезается до трёх слов', () => {
+  const v = searchVariants('Virtuals - Monster - Hardtekk Extra Long Tail')
+  assert.ok(v.some((x) => x.split(' ').length === 3), 'нет трёхсловного варианта: ' + JSON.stringify(v))
+});
+
+test('searchVariants: пустое и мусорное не даёт вариантов', () => {
+  assert.deepEqual(searchVariants(''), [])
+  assert.deepEqual(searchVariants('   '), [])
 });

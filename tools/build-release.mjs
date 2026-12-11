@@ -2,14 +2,20 @@
 //
 // Зачем. Релиз собирался руками по памяти: пропущенный ресурс всплывал уже у
 // человека («библиотека пустая», «эмбеддер не поднялся»). Здесь один прогон:
-// сверить 12 ресурсов из tauri.conf.json → собрать свои бинарники → собрать
+// сверить ресурсы из tauri.conf.json → собрать свои бинарники → собрать
 // приложение → прогнать check-installed.
 //
-//   node tools/build-release.mjs             # всё
-//   node tools/build-release.mjs --skip-ui   # без пересборки фронта и cargo
-//   node tools/build-release.mjs --only-check
+//   node tools/build-release.mjs             # всё, включая установщик
+//   node tools/build-release.mjs --no-installer  # приложение без NSIS (быстро)
+//   node tools/build-release.mjs --only-check    # только проверка раскладки
 //
-// Выход: web/src-tauri/target/release/bundle/nsis/*.exe
+// Выход: MangoMusic.exe + web/src-tauri/target/release/bundle/nsis/*.exe
+//
+// Про двойную сборку. Раньше скрипт звал `cargo build --release`, а следом
+// `npx tauri build`, который собирает с ДРУГИМ набором фич
+// (`--features tauri/custom-protocol`). Разные фичи = полная перекомпиляция
+// крейта: лишние ~4 минуты на каждом прогоне. Теперь cargo собирает только
+// tauri, а мы забираем готовый exe.
 
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -18,8 +24,8 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
-const SKIP_UI = argv.includes('--skip-ui')
 const ONLY_CHECK = argv.includes('--only-check')
+const NO_INSTALLER = argv.includes('--no-installer')
 
 function step(msg) {
   console.log('• ' + msg)
@@ -30,9 +36,17 @@ function fail(msg) {
   process.exit(1)
 }
 
+/** PATH с cargo: из чистой оболочки его иначе не найти. */
+function buildEnv() {
+  const env = { ...process.env }
+  const cargoHome = path.join(process.env.USERPROFILE || '', '.cargo', 'bin')
+  if (fs.existsSync(cargoHome)) env.PATH = cargoHome + path.delimiter + env.PATH
+  return env
+}
+
 function run(cmd, args, opts = {}) {
-  // Без shell: npx/npm/cargo на Windows — это .cmd, их запускаем через cmd /c
-  // явно, а не подстановкой shell для всех аргументов сразу.
+  // Без shell: npx/npm на Windows — это .cmd, их запускаем через cmd /c явно,
+  // а не подстановкой shell для всех аргументов сразу.
   const isCmd = process.platform === 'win32' && /^(npm|npx)$/.test(cmd)
   const real = isCmd ? process.env.ComSpec || 'cmd.exe' : cmd
   const realArgs = isCmd ? ['/c', cmd, ...args] : args
@@ -76,6 +90,43 @@ function checkResources() {
   step(`ресурсов на месте: ${bundleResources().length}`)
 }
 
+/**
+ * Свежий ли установщик: то, что он упаковывает, не должно быть новее его.
+ *
+ * Сравнивать с mango-music.exe нельзя: tauri переписывает его метку времени
+ * уже после makensis (замер: установщик на 51 мс «старше» приложения — это шум
+ * файловой системы, а не устаревший установщик). Смотрим на ресурсы, которые
+ * реально уезжают внутрь: пересобрал хаб — установщик устарел.
+ */
+function installerFreshness() {
+  const nsis = path.join(ROOT, 'web', 'src-tauri', 'target', 'release', 'bundle', 'nsis')
+  if (!fs.existsSync(nsis)) return null
+  const made = fs.readdirSync(nsis).filter((x) => x.endsWith('.exe'))
+  if (!made.length) return null
+  const setup = path.join(nsis, made[0])
+  const setupAt = fs.statSync(setup).mtimeMs
+
+  const packed = [
+    path.join(ROOT, 'build', 'mango-hub.exe'),
+    path.join(ROOT, 'build', 'embedder', 'mango-embedder', 'mango-embedder.exe'),
+    path.join(ROOT, 'bin', 'ffmpeg.exe'),
+    path.join(ROOT, 'embedder', 'models', 'audio.onnx'),
+    ROOT, // корень: сюда копируется MangoMusic.exe
+  ]
+  let newest = 0
+  let what = ''
+  for (const p of packed) {
+    if (!fs.existsSync(p)) continue
+    const at = fs.statSync(p).isDirectory() ? 0 : fs.statSync(p).mtimeMs
+    if (at > newest) {
+      newest = at
+      what = path.relative(ROOT, p)
+    }
+  }
+  // Допуск 5 с: шум файловой системы не должен валить сборку.
+  return { file: made[0], fresh: setupAt >= newest - 5000, newer: newest > setupAt + 5000 ? what : '' }
+}
+
 function main() {
   console.log('сборка релиза')
 
@@ -92,39 +143,36 @@ function main() {
   step('эмбеддер в один exe')
   run('node', ['tools/build-embedder-exe.mjs'])
 
-  if (!SKIP_UI) {
-    step('фронт')
-    run('npm', ['run', 'build'], { cwd: path.join(ROOT, 'web') })
+  // Приложение собирает tauri: он же запускает `npm run build` (beforeBuildCommand)
+  // и сам добавляет нужные фичи cargo. Отдельный `cargo build` здесь — лишняя
+  // полная перекомпиляция, поэтому его нет.
+  step('приложение и установщик (tauri build, это долго)')
+  run('npx', ['tauri', 'build', ...(NO_INSTALLER ? ['--no-bundle'] : [])], {
+    cwd: path.join(ROOT, 'web'),
+    env: buildEnv(),
+  })
 
-    step('приложение (cargo release, ~3 мин)')
-    const env = { ...process.env }
-    // cargo живёт в профиле Rust; без этого из чистой оболочки его не найти.
-    const cargoHome = path.join(process.env.USERPROFILE || '', '.cargo', 'bin')
-    if (fs.existsSync(cargoHome)) env.PATH = cargoHome + path.delimiter + env.PATH
-    run('cargo', ['build', '--release'], { cwd: path.join(ROOT, 'web', 'src-tauri'), env })
+  const built = path.join(ROOT, 'web', 'src-tauri', 'target', 'release', 'mango-music.exe')
+  if (!fs.existsSync(built)) fail('tauri не собрал mango-music.exe')
+  fs.copyFileSync(built, path.join(ROOT, 'MangoMusic.exe'))
+  step('MangoMusic.exe обновлён')
 
-    const built = path.join(ROOT, 'web', 'src-tauri', 'target', 'release', 'mango-music.exe')
-    if (!fs.existsSync(built)) fail('cargo не собрал mango-music.exe')
-    fs.copyFileSync(built, path.join(ROOT, 'MangoMusic.exe'))
-    step('MangoMusic.exe обновлён')
+  if (!NO_INSTALLER) {
+    const nsis = path.join(ROOT, 'web', 'src-tauri', 'target', 'release', 'bundle', 'nsis')
+    const made = fs.existsSync(nsis) ? fs.readdirSync(nsis).filter((f) => f.endsWith('.exe')) : []
+    if (!made.length) fail('tauri build не создал установщик в ' + nsis)
+    step('установщик: ' + made.join(', '))
   } else {
-    step('фронт и приложение пропущены (--skip-ui)')
+    step('установщик пропущен (--no-installer)')
   }
 
   step('проверка «как после установки»')
   run('node', ['tools/check-installed.mjs'])
 
-  // Установщик — отдельный шаг: он долгий и нужен не всегда.
-  if (!argv.includes('--no-installer')) {
-    step('установщик NSIS (это долго)')
-    const env = { ...process.env }
-    const cargoHome = path.join(process.env.USERPROFILE || '', '.cargo', 'bin')
-    if (fs.existsSync(cargoHome)) env.PATH = cargoHome + path.delimiter + env.PATH
-    run('npx', ['tauri', 'build'], { cwd: path.join(ROOT, 'web'), env })
-    const nsis = path.join(ROOT, 'web', 'src-tauri', 'target', 'release', 'bundle', 'nsis')
-    const made = fs.existsSync(nsis) ? fs.readdirSync(nsis).filter((f) => f.endsWith('.exe')) : []
-    if (!made.length) fail('tauri build не создал установщик в ' + nsis)
-    step('установщик: ' + made.join(', '))
+  const fresh = installerFreshness()
+  if (fresh && !fresh.fresh) {
+    // Старый установщик рядом со свежими ресурсами — ловушка «отдал не то».
+    fail(`установщик ${fresh.file} старше ${fresh.newer} — пересобери без --no-installer`)
   }
 
   console.log('\n✓ релиз собран и проверен')

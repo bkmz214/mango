@@ -53,13 +53,90 @@ function ymToken() {
   } catch { return '' }
 }
 
+/**
+ * Какая версия трека названа в строке: slowed, sped up, nightcore, оригинал.
+ *
+ * Зачем. Звук может совпасть, а название врать: файл назван «Super Slowed»,
+ * внутри обычный slowed; назван slowed, внутри оригинал. Для человека это
+ * важно — он искал замедленную версию, а получил другую.
+ *
+ * Замер 2026-12-10: DJ TÖRKE назван slowed, внутри оригинал (0.920 с
+ * оригиналом, 0.033 со slowed); DXNOHU назван super slowed, внутри slowed.
+ */
+export function versionKind(text) {
+  const t = String(text || '').toLowerCase()
+  // Порядок важен: «super slowed» содержит «slowed», проверяем специфичное первым.
+  if (/super[\s-]*slow/.test(t) || /ultra[\s-]*slow/.test(t)) return 'super-slowed'
+  if (/slow/.test(t)) return 'slowed'
+  if (/sped[\s-]*up|speed[\s-]*up|nightcore/.test(t)) return 'sped'
+  if (/bass[\s-]*boost/.test(t)) return 'bass-boost'
+  return 'original'
+}
+
+/**
+ * Варианты запроса к Яндексу, от точного к широкому.
+ *
+ * Зачем. Полное имя файла сужает выдачу до одного результата: на
+ * «DXNOHU - destiny (Super Slowed)» приходит 1 кандидат, на «DXNOHU destiny» —
+ * шесть, включая нужную slowed-версию. Это та же болезнь, что суффикс « audio»
+ * в чате №27: лишние символы в запросе ломают выдачу.
+ *
+ * Дешёво: поиск не скачивает ничего, поэтому можно пробовать несколько.
+ */
+export function searchVariants(text) {
+  const base = String(text || '').trim()
+  const out = []
+  const push = (v) => {
+    const t = v.replace(/\s+/g, ' ').trim()
+    if (t.length > 1 && !out.includes(t)) out.push(t)
+  }
+  push(base)
+  // Без скобок и их содержимого: «(Super Slowed)», «(Official)» — уточнения,
+  // которых в базе Яндекса может не быть в том же написании.
+  push(base.replace(/\([^)]*\)/g, ' '))
+  // Дефисы и подчёркивания — в пробелы: «zany - slowed» -> «zany slowed».
+  push(base.replace(/[-_–—]+/g, ' '))
+  push(base.replace(/\([^)]*\)/g, ' ').replace(/[-_–—]+/g, ' '))
+  // Первые три слова: если в названии длинный хвост, он только мешает.
+  const words = base.replace(/\([^)]*\)/g, ' ').replace(/[-_–—]+/g, ' ').split(/\s+/).filter(Boolean)
+  if (words.length > 3) push(words.slice(0, 3).join(' '))
+  return out
+}
+
+/**
+ * Все кандидаты поиска, а не первый.
+ *
+ * Зачем все. У трека бывает четыре версии: оригинал, slowed, super slowed,
+ * sped up. Если первым в выдаче стоит не та, сравнение с ней даёт низкое
+ * сходство и выносит «подмена» — хотя трек верный, просто другой версии.
+ * Замер 2026-12-10: DXNOHU первый кандидат 0.053, третий 0.999.
+ */
+export async function ymSearchAll(text, token, limit = 6) {
+  const seen = new Map()
+  let firstError = null
+  for (const q of searchVariants(text)) {
+    if (seen.size >= limit) break
+    try {
+      const r = await fetch(`${YM_API}/search?text=${encodeURIComponent(q)}&type=all&page=0&nocorrect=false`, {
+        headers: { Authorization: 'OAuth ' + token },
+      })
+      if (!r.ok) throw new Error('яндекс: ' + r.status)
+      const j = await r.json()
+      for (const t of (j.result?.tracks?.results || [])) {
+        if (!seen.has(t.id)) seen.set(t.id, t)
+        if (seen.size >= limit) break
+      }
+    } catch (e) {
+      firstError = firstError || e
+    }
+  }
+  // Ни один вариант не ответил — это ошибка, а не «ничего не нашлось».
+  if (!seen.size && firstError) throw firstError
+  return [...seen.values()].slice(0, limit)
+}
+
 async function ymSearch(text, token) {
-  const r = await fetch(`${YM_API}/search?text=${encodeURIComponent(text)}&type=all&page=0&nocorrect=false`, {
-    headers: { Authorization: 'OAuth ' + token },
-  })
-  if (!r.ok) throw new Error('яндекс: ' + r.status)
-  const j = await r.json()
-  return (j.result?.tracks?.results || [])[0] || null
+  return (await ymSearchAll(text, token, 1))[0] || null
 }
 
 /**
@@ -160,6 +237,108 @@ function baseName(file) {
   return path.basename(file).replace(/\.(mp3|m4a|aac|flac|opus|wav)$/i, '')
 }
 
+/**
+ * Сколько кандидатов скачивать на один файл.
+ *
+ * Один — дёшево, но врёт: у трека бывает четыре версии, и первая в выдаче
+ * часто не та. Шесть — дорого (шесть полных треков на файл). Три — компромисс:
+ * версия обычно в первой тройке, а дальше выдача уходит в чужие треки.
+ */
+const MAX_REFS = 3
+
+/** Допуск длительности: тот же, что у кандидатов в импорте. */
+function durTolerance(ourDur) {
+  return Math.max(10, ourDur * 0.12)
+}
+
+/**
+ * Проверка одного файла.
+ *
+ * Сначала длительности — они бесплатны и приходят из поиска. Потом звук,
+ * но не по первому кандидату, а по всем, кто близок по длине: иначе «не та
+ * версия» выглядит как подмена. Скачивание дорого, поэтому качаем не больше
+ * MAX_REFS и останавливаемся, если уже нашли уверенное совпадение.
+ */
+async function auditOne({ base, local, token, audio }) {
+  const ld = probeDuration(local)
+  const row = { base, local: ld, source: null, diff: null, sim: null, verdict: '?', refs: 0, best: '' }
+
+  const cands = await ymSearchAll(base.replace(/_/g, ' '), token)
+  if (!cands.length) {
+    row.verdict = 'нет в источнике'
+    return row
+  }
+
+  // Сортируем по близости длительности: скорее всего та версия — там.
+  const scored = cands.map((t) => ({ t, dur: Math.round((t.durationMs || 0) / 1000), d: Math.abs(ld - Math.round((t.durationMs || 0) / 1000)) }))
+  scored.sort((a, b) => a.d - b.d)
+  row.source = scored[0].dur
+  row.diff = scored[0].d
+
+  if (!audio) {
+    // Дешёвый режим: только подозрения по секундам, приговора не выносим.
+    row.verdict = row.diff > DUR_SUSPECT_SEC ? 'подозрение' : 'ок (по длительности)'
+    return row
+  }
+
+  // Звук сверяем ВСЕГДА, а не только при расхождении секунд: дыра была именно
+  // в совпавшей длине (GoldZoro 182.1 против 183.1 — и это подмена 0.020).
+  let bestSim = -1
+  let bestRef = null
+  const tol = durTolerance(ld)
+  // Сначала те, чья длина в допуске, потом остальные — но не больше MAX_REFS.
+  const ordered = [...scored.filter((c) => c.d <= tol), ...scored.filter((c) => c.d > tol)]
+
+  for (const c of ordered.slice(0, MAX_REFS)) {
+    const ref = path.join(WORK, 'ref-' + c.t.id + '.mp3')
+    try {
+      if (!fs.existsSync(ref)) await ymDownload(c.t.id, c.t.albums?.[0]?.id, ref, token)
+      row.refs += 1
+      const sim = audioSimilarity(local, ref)
+      if (sim > bestSim) {
+        bestSim = sim
+        bestRef = c
+      }
+      // Уже уверенно совпало — дальше качать незачем.
+      if (bestSim >= 0.85) break
+    } catch (e) {
+      // Один кандидат не скачался — пробуем следующего, это не приговор.
+      row.error = String(e.message).slice(0, 60)
+    }
+    await new Promise((r) => setTimeout(r, 2000))
+  }
+
+  if (bestSim < 0) {
+    row.verdict = 'не проверено: ' + (row.error || 'эталон не скачался')
+    return row
+  }
+
+  row.sim = bestSim
+  row.source = bestRef.dur
+  row.diff = bestRef.d
+  row.best = `${bestRef.t.title} / ${(bestRef.t.artists || []).map((a) => a.name).join(', ')}`
+
+  // Какая версия названа в файле и какая нашлась в источнике.
+  const wantKind = versionKind(base)
+  const gotKind = versionKind(bestRef.t.title)
+  row.want = wantKind
+  row.got = gotKind
+
+  if (bestSim < AUDIO_MATCH_MIN) {
+    row.verdict = 'ПОДМЕНА'
+  } else if (wantKind !== gotKind) {
+    // Звук тот же трек, но не та версия: назван slowed — внутри оригинал.
+    // Сравнивать по секундам тут нельзя, у версий длина бывает одинаковой.
+    row.verdict = 'не та версия'
+  } else if (bestRef.d > DUR_SUSPECT_SEC) {
+    // Версия та же, а секунды разошлись — тоже повод посмотреть глазами.
+    row.verdict = 'не та версия'
+  } else {
+    row.verdict = 'ок'
+  }
+  return row
+}
+
 export async function audit({ audio = false, only = [], out = null } = {}) {
   const token = ymToken()
   if (!token) throw new Error('нет токена Яндекса: tools/.ym-token.json')
@@ -173,36 +352,26 @@ export async function audit({ audio = false, only = [], out = null } = {}) {
   for (const f of files) {
     const base = baseName(f)
     const local = path.join(LIB, f)
-    const ld = probeDuration(local)
-    const row = { base, local: ld, source: null, diff: null, sim: null, verdict: '?' }
+    let row
     try {
-      const t = await ymSearch(base.replace(/_/g, ' '), token)
-      if (!t) { row.verdict = 'нет в источнике'; rows.push(row); continue }
-      row.source = t.durationMs / 1000
-      row.diff = Math.abs(ld - row.source)
-      if (row.diff > DUR_SUSPECT_SEC) row.verdict = 'подозрение'
-      else row.verdict = 'ок'
-
-      if (audio && row.verdict === 'подозрение') {
-        const ref = path.join(WORK, Buffer.from(base).toString('hex').slice(0, 12) + '.mp3')
-        if (!fs.existsSync(ref)) await ymDownload(t.id, t.albums?.[0]?.id, ref, token)
-        row.sim = audioSimilarity(local, ref)
-        row.verdict = row.sim > AUDIO_MATCH_MIN ? 'ок (другая версия)' : 'ПОДМЕНА'
-        await new Promise((r) => setTimeout(r, 2500))
-      }
+      row = await auditOne({ base, local, token, audio })
     } catch (e) {
-      row.verdict = 'ошибка: ' + String(e.message).slice(0, 50)
+      row = { base, local: probeDuration(local), source: null, diff: null, sim: null, verdict: 'ошибка: ' + String(e.message).slice(0, 50), refs: 0, best: '' }
     }
     rows.push(row)
     const d = row.diff == null ? '   —' : row.diff.toFixed(1).padStart(5)
     const s = row.sim == null ? '  —  ' : row.sim.toFixed(3)
-    console.log(`${String(row.local.toFixed(1)).padStart(7)} ${row.source == null ? '    —' : row.source.toFixed(1).padStart(7)} ${d} ${s}  ${row.verdict.padEnd(18)} ${base}`)
+    const refs = row.refs ? `${row.refs}` : ' '
+    console.log(`${String(row.local.toFixed(1)).padStart(7)} ${row.source == null ? '    —' : row.source.toFixed(1).padStart(7)} ${d} ${s} ${refs} ${row.verdict.padEnd(18)} ${base}`)
   }
 
   const bad = rows.filter((r) => r.verdict === 'ПОДМЕНА')
-  const sus = rows.filter((r) => r.verdict === 'подозрение')
-  console.log(`\nвсего: ${rows.length} | подмен: ${bad.length} | подозрений: ${sus.length}`)
-  for (const r of bad) console.log(`  ПОДМЕНА  ${r.base}`)
+  const wrongVer = rows.filter((r) => r.verdict === 'не та версия')
+  const sus = rows.filter((r) => r.verdict === 'подозрение' || r.verdict.startsWith('не проверено'))
+  console.log(`\nвсего: ${rows.length} | подмен: ${bad.length} | не та версия: ${wrongVer.length} | требуют внимания: ${sus.length}`)
+  for (const r of bad) console.log(`  ПОДМЕНА       ${r.base}`)
+  for (const r of wrongVer) console.log(`  НЕ ТА ВЕРСИЯ  ${r.base}  — назван ${r.want}, внутри ${r.got}: ${r.best}`)
+  for (const r of sus) console.log(`  ${r.verdict.slice(0, 13).padEnd(13)} ${r.base}`)
   if (out) fs.writeFileSync(out, JSON.stringify(rows, null, 1))
   return rows
 }
@@ -212,6 +381,6 @@ if (process.argv[1] && process.argv[1].endsWith('library-audit.mjs')) {
   const audio = args.includes('--audio')
   const only = args.filter((a) => !a.startsWith('--'))
   audit({ audio, only, out: path.join(WORK, 'report.json') })
-    .then((rows) => process.exit(rows.some((r) => r.verdict === 'ПОДМЕНА') ? 1 : 0))
+    .then((rows) => process.exit(rows.some((r) => r.verdict === 'ПОДМЕНА' || r.verdict === 'не та версия') ? 1 : 0))
     .catch((e) => { console.error(String(e.message || e)); process.exit(2) })
 }
