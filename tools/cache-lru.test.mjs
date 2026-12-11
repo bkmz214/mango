@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { evictLru, cacheStats, capMbFromEnv, pruneDir, DEFAULT_CAP_MB, MIN_CAP_MB, MIN_CACHE_BYTES, cacheFileOk, dropBadCacheFile, sharedCapBytes } from './cache-lru.mjs'
+import { evictLru, cacheStats, capMbFromEnv, pruneDir, DEFAULT_CAP_MB, MIN_CAP_MB, MIN_CACHE_BYTES, cacheFileOk, dropBadCacheFile, sharedCapBytes, ytCacheKey } from './cache-lru.mjs'
 
 /** Временный каталог с файлами заданного размера и возраста. */
 function makeDir(specs) {
@@ -257,4 +257,31 @@ test('дефолтный потолок — 1.5 ГБ, а не 3', () => {
   // неделя обычного слушания. Приложение не должно весить как игра.
   assert.equal(DEFAULT_CAP_MB, 1500)
   assert.equal(capMbFromEnv({}), 1500)
+})
+
+// --- Ключ кэша с качеством ---
+//
+// Тумблер «Высокое / Эконом» в интерфейсе передаётся как ?q=, но ключ файла
+// его не учитывал: послушал в экономе — и высокое качество до вытеснения кэша
+// отдавало тот же 128 kbps файл.
+
+test('ytCacheKey: качество входит в ключ', () => {
+  const hi = ytCacheKey('Artist', 'Title', 'high')
+  const eco = ytCacheKey('Artist', 'Title', 'eco')
+  assert.notEqual(hi, eco, 'высокое и эконом не должны делить один файл кэша')
+  assert.equal(eco, hi + '.eco')
+})
+
+test('ytCacheKey: без качества и с high — один и тот же ключ', () => {
+  // Все существующие файлы кэша скачаны в «высоком»: смена его имени обнулила
+  // бы кэш у всех, поэтому имя оставлено прежним.
+  assert.equal(ytCacheKey('A', 'T', 'high'), ytCacheKey('A', 'T', undefined))
+  assert.equal(ytCacheKey('A', 'T', 'high'), ytCacheKey('A', 'T', ''))
+})
+
+test('ytCacheKey: регистр и мусор в аргументах не ломают ключ', () => {
+  assert.equal(ytCacheKey('ARTIST', 'TITLE', 'high'), ytCacheKey('artist', 'title', 'high'))
+  assert.equal(ytCacheKey(undefined, undefined, 'eco').length > 0, true)
+  // Ключ идёт в имя файла — разделителей пути в нём быть не должно.
+  assert.doesNotMatch(ytCacheKey('a/b', 'c\\d', 'eco'), /[\\/]/)
 })

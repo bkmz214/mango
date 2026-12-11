@@ -116,6 +116,23 @@ export function pruneDir(dir, { capMb, keepRatio = 0.85 } = {}) {
  */
 export const MIN_CACHE_BYTES = 32 * 1024
 
+/**
+ * Имя файла кэша для YouTube-трека. Качество входит в имя.
+ *
+ * Без качества «Эконом» и «Высокое» (тумблер в интерфейсе) делили один файл:
+ * послушал в экономе — и высокое до вытеснения кэша отдавало 128 kbps, хотя
+ * человек только что переключил тумблер. Обратное тоже верно.
+ *
+ * Имя «высокого» оставлено прежним намеренно: все существующие файлы кэша
+ * скачаны в нём, и смена имени обнулила бы кэш у всех.
+ */
+export function ytCacheKey(artist, title, quality) {
+  const base = Buffer.from((String(artist || '') + '|' + String(title || '')).toLowerCase())
+    .toString('base64url')
+    .slice(0, 60)
+  return quality === 'eco' ? base + '.eco' : base
+}
+
 export function cacheFileOk(file, minBytes = MIN_CACHE_BYTES) {
   try {
     const st = fs.statSync(file)
