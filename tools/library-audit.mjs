@@ -28,6 +28,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { cfg } from './config.mjs'
+import { queryVariants, versionKind } from './track-verify.mjs'
 
 const run = promisify(execFile)
 const C = cfg()
@@ -53,55 +54,16 @@ function ymToken() {
   } catch { return '' }
 }
 
-/**
- * Какая версия трека названа в строке: slowed, sped up, nightcore, оригинал.
- *
- * Зачем. Звук может совпасть, а название врать: файл назван «Super Slowed»,
- * внутри обычный slowed; назван slowed, внутри оригинал. Для человека это
- * важно — он искал замедленную версию, а получил другую.
- *
- * Замер 2026-12-10: DJ TÖRKE назван slowed, внутри оригинал (0.920 с
- * оригиналом, 0.033 со slowed); DXNOHU назван super slowed, внутри slowed.
- */
-export function versionKind(text) {
-  const t = String(text || '').toLowerCase()
-  // Порядок важен: «super slowed» содержит «slowed», проверяем специфичное первым.
-  if (/super[\s-]*slow/.test(t) || /ultra[\s-]*slow/.test(t)) return 'super-slowed'
-  if (/slow/.test(t)) return 'slowed'
-  if (/sped[\s-]*up|speed[\s-]*up|nightcore/.test(t)) return 'sped'
-  if (/bass[\s-]*boost/.test(t)) return 'bass-boost'
-  return 'original'
-}
+/** Версия трека — общая логика с проверкой на импорте. */
+export { versionKind } from './track-verify.mjs'
 
 /**
- * Варианты запроса к Яндексу, от точного к широкому.
+ * Варианты запроса — общая логика с проверкой на импорте.
  *
- * Зачем. Полное имя файла сужает выдачу до одного результата: на
- * «DXNOHU - destiny (Super Slowed)» приходит 1 кандидат, на «DXNOHU destiny» —
- * шесть, включая нужную slowed-версию. Это та же болезнь, что суффикс « audio»
- * в чате №27: лишние символы в запросе ломают выдачу.
- *
- * Дешёво: поиск не скачивает ничего, поэтому можно пробовать несколько.
+ * Держать две копии нельзя: разъедутся, и аудит начнёт находить версии,
+ * которые гейт импорта не видит (или наоборот).
  */
-export function searchVariants(text) {
-  const base = String(text || '').trim()
-  const out = []
-  const push = (v) => {
-    const t = v.replace(/\s+/g, ' ').trim()
-    if (t.length > 1 && !out.includes(t)) out.push(t)
-  }
-  push(base)
-  // Без скобок и их содержимого: «(Super Slowed)», «(Official)» — уточнения,
-  // которых в базе Яндекса может не быть в том же написании.
-  push(base.replace(/\([^)]*\)/g, ' '))
-  // Дефисы и подчёркивания — в пробелы: «zany - slowed» -> «zany slowed».
-  push(base.replace(/[-_–—]+/g, ' '))
-  push(base.replace(/\([^)]*\)/g, ' ').replace(/[-_–—]+/g, ' '))
-  // Первые три слова: если в названии длинный хвост, он только мешает.
-  const words = base.replace(/\([^)]*\)/g, ' ').replace(/[-_–—]+/g, ' ').split(/\s+/).filter(Boolean)
-  if (words.length > 3) push(words.slice(0, 3).join(' '))
-  return out
-}
+export { queryVariants as searchVariants } from './track-verify.mjs'
 
 /**
  * Все кандидаты поиска, а не первый.
@@ -114,7 +76,7 @@ export function searchVariants(text) {
 export async function ymSearchAll(text, token, limit = 6) {
   const seen = new Map()
   let firstError = null
-  for (const q of searchVariants(text)) {
+  for (const q of queryVariants(text)) {
     if (seen.size >= limit) break
     try {
       const r = await fetch(`${YM_API}/search?text=${encodeURIComponent(q)}&type=all&page=0&nocorrect=false`, {
@@ -380,7 +342,10 @@ if (process.argv[1] && process.argv[1].endsWith('library-audit.mjs')) {
   const args = process.argv.slice(2)
   const audio = args.includes('--audio')
   const only = args.filter((a) => !a.startsWith('--'))
-  audit({ audio, only, out: path.join(WORK, 'report.json') })
+  // Отчёт по одному треку не должен затирать полный: иначе library-repair
+  // читает «перекачивать нечего» после точечной проверки. Это уже случалось.
+  const name = only.length ? 'report-' + only.join('-').replace(/[^a-z0-9а-яё-]+/gi, '_').slice(0, 40) + '.json' : 'report.json'
+  audit({ audio, only, out: path.join(WORK, name) })
     .then((rows) => process.exit(rows.some((r) => r.verdict === 'ПОДМЕНА' || r.verdict === 'не та версия') ? 1 : 0))
     .catch((e) => { console.error(String(e.message || e)); process.exit(2) })
 }

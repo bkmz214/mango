@@ -55,22 +55,93 @@ export function readYmToken(cfg, root = process.cwd()) {
  * @param {string} title
  * @returns {Promise<{id: string, albumId: string, duration: number} | null>}
  */
-export async function ymFind(token, artist, title) {
-  if (!token) return null
-  const q = [artist, title].filter(Boolean).join(' ').trim()
-  if (!q) return null
-  const r = await fetch(`${YM_API}/search?text=${encodeURIComponent(q)}&type=all&page=0`, {
-    headers: { Authorization: 'OAuth ' + token },
-    signal: AbortSignal.timeout(15000),
-  })
-  if (!r.ok) return null
-  const t = ((await r.json())?.result?.tracks?.results || [])[0]
-  if (!t) return null
-  return {
-    id: String(t.id),
-    albumId: String(t.albums?.[0]?.id || ''),
-    duration: Math.round((t.durationMs || 0) / 1000),
+/**
+ * Какая версия трека названа в строке: slowed, sped up, nightcore, оригинал.
+ *
+ * Зачем. Звук может совпасть, а название врать: файл назван «Super Slowed»,
+ * внутри обычный slowed; назван slowed, внутри оригинал. Для человека это
+ * важно — он искал замедленную версию, а получил другую.
+ *
+ * Замер 2026-12-10: DJ TÖRKE назван slowed, внутри оригинал (0.920 с
+ * оригиналом, 0.033 со slowed); DXNOHU назван super slowed, внутри slowed.
+ */
+export function versionKind(text) {
+  const t = String(text || '').toLowerCase()
+  // Порядок важен: «super slowed» содержит «slowed», проверяем специфичное первым.
+  if (/super[\s-]*slow/.test(t) || /ultra[\s-]*slow/.test(t)) return 'super-slowed'
+  if (/slow/.test(t)) return 'slowed'
+  if (/sped[\s-]*up|speed[\s-]*up|nightcore/.test(t)) return 'sped'
+  if (/bass[\s-]*boost/.test(t)) return 'bass-boost'
+  return 'original'
+}
+
+/**
+ * Варианты поискового запроса, от точного к широкому.
+ *
+ * Полное имя файла сужает выдачу: на «DXNOHU - destiny (Super Slowed)» Яндекс
+ * отдаёт ОДИН результат, на «DXNOHU destiny» — четыре, включая нужную версию.
+ * Та же болезнь, что суффикс « audio» в чате №27: лишние символы ломают выдачу.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function queryVariants(text) {
+  const base = String(text || '').trim()
+  const out = []
+  const push = (q) => {
+    const t = q.replace(/\s+/g, ' ').trim()
+    if (t.length > 1 && !out.includes(t)) out.push(t)
   }
+  push(base)
+  // Без скобок и их содержимого: «(Super Slowed)», «(Official)».
+  push(base.replace(/\([^)]*\)/g, ' '))
+  // Дефисы и подчёркивания — в пробелы: «zany - slowed» -> «zany slowed».
+  push(base.replace(/[-_–—]+/g, ' '))
+  push(base.replace(/\([^)]*\)/g, ' ').replace(/[-_–—]+/g, ' '))
+  // Первые три слова: длинный хвост только мешает.
+  const words = base.replace(/\([^)]*\)/g, ' ').replace(/[-_–—]+/g, ' ').split(/\s+/).filter(Boolean)
+  if (words.length > 3) push(words.slice(0, 3).join(' '))
+  return out
+}
+
+export async function ymFindAll(token, artist, title, limit = 5) {
+  if (!token) return []
+  const base = [artist, title].filter(Boolean).join(' ').trim()
+  if (!base) return []
+
+  const seen = new Map()
+  for (const q of queryVariants(base)) {
+    if (seen.size >= limit) break
+    try {
+      const r = await fetch(`${YM_API}/search?text=${encodeURIComponent(q)}&type=all&page=0`, {
+        headers: { Authorization: 'OAuth ' + token },
+        signal: AbortSignal.timeout(15000),
+      })
+      if (!r.ok) continue
+      for (const t of ((await r.json())?.result?.tracks?.results || [])) {
+        if (!seen.has(t.id)) {
+          seen.set(t.id, {
+            id: String(t.id),
+            albumId: String(t.albums?.[0]?.id || ''),
+            duration: Math.round((t.durationMs || 0) / 1000),
+            title: String(t.title || ''),
+          })
+        }
+        if (seen.size >= limit) break
+      }
+    } catch { /* пробуем следующий вариант */ }
+  }
+  return [...seen.values()].slice(0, limit)
+}
+
+/**
+ * Первый кандидат. Оставлен для совместимости; для проверки звука нужен
+ * ymFindAll — первый в выдаче нередко оказывается другой версией.
+ *
+ * @returns {Promise<{id: string, albumId: string, duration: number} | null>}
+ */
+export async function ymFind(token, artist, title) {
+  return (await ymFindAll(token, artist, title, 1))[0] || null
 }
 
 /**
@@ -134,23 +205,49 @@ export async function ymFetchReference(token, track, outFile, { attempts = 3 } =
 export async function verifyBySound({ file, artist, title, token, ffmpeg, workDir }) {
   if (!token) return { verdict: 'unchecked', score: 0, reason: 'нет токена Яндекса' }
   if (!ffmpeg) return { verdict: 'unchecked', score: 0, reason: 'нет ffmpeg' }
-  let ref = ''
+
+  let tracks = []
   try {
-    const track = await ymFind(token, artist, title)
-    if (!track) return { verdict: 'unchecked', score: 0, reason: 'в Яндексе не нашлось' }
-    fs.mkdirSync(workDir, { recursive: true })
-    ref = path.join(workDir, 'ref-' + track.id + '.mp3')
-    if (!fs.existsSync(ref)) await ymFetchReference(token, track, ref)
-    const { score, same } = compareFiles(file, ref, ffmpeg)
-    return {
-      verdict: same ? 'same' : 'different',
-      score,
-      reason: same ? '' : `звук не совпал: ${score.toFixed(3)} при пороге ${MATCH_MIN}`,
-    }
+    tracks = await ymFindAll(token, artist, title, 5)
   } catch (e) {
-    return { verdict: 'unchecked', score: 0, reason: String((e && e.message) || e).slice(0, 120) }
-  } finally {
-    // Эталон оставляем в workDir: повторная проверка того же трека не должна
-    // тянуть его заново. Чистка — по размеру каталога, а не сразу.
+    return { verdict: 'unchecked', score: 0, reason: 'поиск: ' + String((e && e.message) || e).slice(0, 100) }
+  }
+  if (!tracks.length) return { verdict: 'unchecked', score: 0, reason: 'в Яндексе не нашлось' }
+
+  // Первый кандидат — тот, что ближе по названию: у версий название часто
+  // совпадает, поэтому дальше решает звук, а не порядок выдачи.
+  fs.mkdirSync(workDir, { recursive: true })
+  let best = { score: -1, same: false, title: '' }
+  let lastErr = null
+  let checked = 0
+
+  for (const track of tracks) {
+    const ref = path.join(workDir, 'ref-' + track.id + '.mp3')
+    try {
+      if (!fs.existsSync(ref)) await ymFetchReference(token, track, ref)
+      const { score, same } = compareFiles(file, ref, ffmpeg)
+      checked += 1
+      if (score > best.score) best = { score, same, title: track.title }
+      // Уверенное совпадение: дальше качать незачем.
+      if (best.score >= 0.9) break
+    } catch (e) {
+      lastErr = e
+    }
+  }
+
+  if (!checked) {
+    return { verdict: 'unchecked', score: 0, reason: 'эталон: ' + String((lastErr && lastErr.message) || 'не скачался').slice(0, 100) }
+  }
+  if (best.same) {
+    return { verdict: 'same', score: best.score, reason: '', refs: checked, refTitle: best.title }
+  }
+  // Ни один кандидат не прошёл порог. Один раз пробуем более строгий порог
+  // не применяем: false-отказ хуже, поэтому оставляем честный «different».
+  return {
+    verdict: 'different',
+    score: best.score,
+    reason: `звук не совпал: ${best.score.toFixed(3)} при пороге ${MATCH_MIN} (${checked} эталонов)`,
+    refs: checked,
+    refTitle: best.title,
   }
 }
