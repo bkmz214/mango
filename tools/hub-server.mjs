@@ -2339,7 +2339,13 @@ function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY) {
  * Теперь берём готовую ссылку и качаем её параллельными Range-запросами;
  * yt-dlp остаётся фолбэком на случай протухшей ссылки или не-m4a формата.
  */
-function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
+// sink — необязательный «приёмник»: получив ссылку, ytDownload отдаёт её
+// наружу ДО закачки. Так /yt-audio играет прогрессивно даже на холодном
+// треке: замер 2026-12-12 показал, что первый байт приходил ровно тогда,
+// когда файл докачан (4.9 с), хотя ссылка была уже на 1.5 с. Если sink
+// вернул true, он забрал отдачу себе и файл пишет сам — второго писателя
+// в тот же файл быть не должно.
+function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = null) {
   // Поиск ролика идёт ДО колбэка withFallback, поэтому раньше он вообще не
   // попадал в трейс: «10 секунд» раскладывались на extract+fetch, которых
   // было меньше. Теперь отсчёт от входа, а время поиска — отдельная стадия.
@@ -2428,7 +2434,22 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY) {
     // просим НОВУЮ ссылку: извлечение стоит ~1.4 с против 30 с ожидания
     // таймаута. Сработало ли — видно по trace.host и trace.retryExtract.
     const viaDirect = () => extractUrl()
-      .then((url) => fetchUrl(url, true))
+      .then(async (url) => {
+        // Прогрессивная отдача: ссылка есть, значит первые байты можно отдать
+        // сейчас, а не после полной закачки. sink сам пишет файл и отвечает.
+        if (sink) {
+          try {
+            const took = await sink(url)
+            if (took) return { bytes: 1, parallel: 0, restarts: 0, viaSink: true }
+          } catch (e) {
+            // sink не справился (не отдал ни байта): идём обычным путём.
+            // Если он успел отправить заголовки, он бросает сам — здесь
+            // решения о res нет, res живёт в /yt-audio.
+            trace.sinkErr = String((e && e.message) || e).slice(0, 80)
+          }
+        }
+        return fetchUrl(url, true)
+      })
       .catch((e) => {
         // EBADLINK — CDN не принял ссылку (403/410): она протухла или её выдал
         // не тот клиент. Повтор по той же ссылке даст тот же отказ, поэтому
@@ -5058,7 +5079,26 @@ if (url.pathname === '/yt-audio') {
       }
     }
     if (!pending) {
-      pending = ytDownload(artist, title, file, quality)
+      // Холодный трек играет прогрессивно, как и прогретый: sink получает
+      // ссылку и сразу отдаёт байты в ответ, а файл пишется по ходу. Раньше
+      // первый байт приходил ровно с концом закачки (замер: 4.9 с на трек,
+      // при том что ссылка была на 1.5 с) — человек слушал тишину вдвое дольше
+      // нужного. Только для запросов «с начала»: перемотка требует точный Range.
+      const coldSink = wantsFromStart && Number(process.env.YT_PROGRESSIVE ?? 1) === 1
+        ? async (url) => {
+            if (res.headersSent) return false
+            const tCold = Date.now()
+            let fb = 0
+            await streamToResponse(url, file, res, {
+              timeout: 30000,
+              onFirstByte: () => { fb = Date.now() - tCold },
+            })
+            const total = Date.now() - tCold
+            if (total > 2500 || fb > 1000) console.log('[yt] ' + artist + ' - ' + title + ': ' + total + 'ms ' + JSON.stringify({ mode: 'progressive-cold', firstByte: fb }))
+            return true
+          }
+        : null
+      pending = ytDownload(artist, title, file, quality, YT_PRIO_PLAY, coldSink)
       ytDownloading.set(key, pending)
       pending.catch(() => {}).finally(() => ytDownloading.delete(key))
     }
