@@ -96,6 +96,10 @@ const MUST_BE_GLOBAL = [
   { name: 'TEMPO_BOX', re: /^const TEMPO_BOX = \(globalThis\.__tempoBox \|\|= /m },
   { name: 'libVectorsSave', re: /const libVectorsSave = \(globalThis\.__libVectorsSave \|\|= / },
   { name: 'интервал паузы эмбеддера', re: /globalThis\.__embedderPauseTimer = setInterval/ },
+  // Флаг паузы эмбеддера жил локально в handle(): таймер держал паузу в своей
+  // копии, а /perf читал свою — всегда false. Диагностика врала ровно тогда,
+  // когда её спрашивают: «эмбеддер работает», пока он на паузе (2026-12-12).
+  { name: 'флаг паузы эмбеддера', re: /globalThis\.__embedderPaused = shouldPause/ },
   { name: 'путь к certifi', re: /globalThis\.__sslCertFile = found/ },
   { name: 'таймер seed-векторов', re: /globalThis\.__seedFlush = setTimeout/ },
   { name: 'таймер кэша резолва', re: /globalThis\.__resolveFlush = setTimeout/ },

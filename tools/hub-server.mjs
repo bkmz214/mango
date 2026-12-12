@@ -12,6 +12,7 @@ import { RESOLVE_VERSION, isMusicCategory, loadResolveCache, parseCandidates, pi
 import { parallelFetch } from './yt-fetch.mjs'
 import { createLimiter } from './yt-limiter.mjs'
 import { createExtractor } from './yt-daemon.mjs'
+import { embedderShouldPause } from './playback-pause.mjs'
 import { streamToResponse } from './yt-stream.mjs'
 import { indexAll } from './embed.mjs'
 import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, buildWhy, RECENT_DAYS } from './rank.mjs'
@@ -1885,15 +1886,21 @@ function timeIt(name, fn) {
   try { return fn() } finally { perf.record(name, Date.now() - t0) }
 }
 
-// Воспроизведение = «не жарь»: пока звук идёт, фоновый эмбеддер на паузе.
+// Воспроизведение = «не жарь на старте»: эмбеддер уступает только пик старта
+// трека (резолв yt-dlp + закачка), а не всю песню. Замер 2026-12-12: окно в
+// 60 с глушило засев каталога на всё время прослушивания — человек слушает,
+// векторы стоят. Воспроизведение GPU не использует вовсе, поэтому векторы на
+// карте звуку не мешают; решение и обоснование — tools/playback-pause.mjs.
 function markPlayback() { globalThis.__playbackAt = Date.now() }
 
-let __embedderPaused = false
+// На globalThis, а не в области handle: тело handle выполняется заново на
+// каждый запрос, и локальная копия всегда false — /perf показывал «эмбеддер
+// работает», пока таймер держал его на паузе (тот же класс, что кнопка
+// «Стоп» и кэш Navidrome в чате №30).
 async function syncEmbedderPause() {
-  const idleMs = Date.now() - (globalThis.__playbackAt || 0)
-  const shouldPause = idleMs < 60 * 1000
-  if (shouldPause === __embedderPaused) return
-  __embedderPaused = shouldPause
+  const shouldPause = embedderShouldPause(Date.now(), globalThis.__playbackAt)
+  if (shouldPause === globalThis.__embedderPaused) return
+  globalThis.__embedderPaused = shouldPause
   try {
     await fetch('http://127.0.0.1:8090/' + (shouldPause ? 'pause' : 'resume'), { method: 'POST', signal: AbortSignal.timeout(4000) })
   } catch { /* эмбеддер не запущен — не наша печаль */ }
@@ -1902,7 +1909,10 @@ async function syncEmbedderPause() {
 // заново на каждый запрос, и раньше после N запросов работали N интервалов,
 // каждый дёргал эмбеддер по сети каждые 20 с.
 if (!globalThis.__embedderPauseTimer) {
-  globalThis.__embedderPauseTimer = setInterval(syncEmbedderPause, 20000)
+  // 3 с, а не 20: окно удержания теперь 5 с, и опрос раз в 20 с его бы
+  // просто не увидел — пауза не встала бы никогда. Сам тик дешёвый: пока
+  // состояние не меняется, сеть не трогается (guard в syncEmbedderPause).
+  globalThis.__embedderPauseTimer = setInterval(syncEmbedderPause, 3000)
   globalThis.__embedderPauseTimer.unref?.()
 }
 // Синхронно: асинхронный вариант оставлял пустой SSL_CERT_FILE первому запросу,
@@ -4357,7 +4367,7 @@ if (url.pathname === '/perf') {
       audioUsedPct: cacheStat.capBytes ? Math.round((cacheStat.bytes / cacheStat.capBytes) * 100) : 0,
     },
     memory: { rss: humanBytes(mem.rss), heap: humanBytes(mem.heapUsed) },
-    embedderPaused: __embedderPaused,
+    embedderPaused: Boolean(globalThis.__embedderPaused),
     uptimeSec: Math.round(process.uptime()),
   })
 }
@@ -4421,7 +4431,7 @@ async function resolveSeedVector(artist, title, opts = {}) {
  */
 async function embedFromUrl(url, srcTag) {
   // Это действие пользователя, а не фон: снимаем паузу, иначе /embed ответит 503.
-  try { await fetch('http://127.0.0.1:8090/resume', { method: 'POST', signal: AbortSignal.timeout(3000) }); __embedderPaused = false } catch { /* эмбеддер не поднят */ }
+  try { await fetch('http://127.0.0.1:8090/resume', { method: 'POST', signal: AbortSignal.timeout(3000) }); globalThis.__embedderPaused = false } catch { /* эмбеддер не поднят */ }
   const er = await fetch('http://127.0.0.1:8090/embed', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
