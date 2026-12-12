@@ -1115,3 +1115,114 @@ button.now-cover[disabled] { cursor: default; }
   cursor: pointer;
 }
 .crash-btn:hover { background: var(--bg-3); }
+
+/* ===== ниже 860px: панель плеера в две строки =====
+   Три колонки (трек · центр · громкость) перестают влезать задолго до 640px.
+   Замер в окне 600×900 по ширине: на 900px под название остаётся 226px, на
+   760 — 156, на 641 — 97px, то есть семь символов с многоточием. С 860px
+   название и полоса уходят на свою строку во всю ширину.
+
+   .center — обёртка из двух блоков. display:contents делает их прямыми
+   элементами сетки плеера, поэтому полосу можно растянуть на всю строку,
+   не меняя разметку в App2.tsx. */
+@media (max-width: 860px) {
+  .player {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    gap: 4px 10px;
+    padding: 8px 14px 10px;
+  }
+  .center { display: contents; }
+  .now { grid-column: 1; grid-row: 1; gap: 9px; }
+  .now-cover { width: 40px; height: 40px; }
+  .controls { grid-column: 2; grid-row: 1; gap: 4px; }
+  .progress { grid-column: 1 / -1; grid-row: 2; width: 100%; }
+  .round { width: 36px; height: 36px; }
+  .play-btn { width: 46px; height: 46px; }
+  /* Громкость и «раскрыть» на узком окне не влезают: громкость системная. */
+  .right { display: none; }
+}
+
+/* ===== ниже 640px: рейл в нижнюю полосу, карточки в одну колонку =====
+   До 1080px сетка держится 84px + 1fr до самого низа окна. На 600px рейл
+   съедает 14 % ширины, подписи в нём уже спрятаны, но полоса всё равно стоит
+   вертикально, а рейлы карточек остаются горизонтальными. Здесь сетка
+   переворачивается: контент, плеер, рейл. */
+@media (max-width: 640px) {
+  .shell {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr auto auto; /* контент · плеер · рейл */
+  }
+
+  /* --- рейл в нижнюю полосу --- */
+  .side {
+    grid-column: 1;
+    grid-row: 3;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    border-right: 0;
+    border-top: 1px solid var(--line);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  /* В полосе нет места ни логотипу, ни закреплённым плейлистам, ни подписям. */
+  .brand, .side-pins, .side .nav-label { display: none; }
+  .nav {
+    flex: 1 1 auto;
+    flex-direction: row;
+    gap: 2px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .nav::-webkit-scrollbar { display: none; }
+  .nav-btn { flex: 0 0 auto; width: 48px; height: 44px; padding: 0; justify-content: center; }
+  .side-foot { margin-top: 0; flex: none; flex-direction: row; align-items: center; gap: 2px; }
+  .settings-btn { width: auto; min-height: 44px; margin-bottom: 0; padding: 9px 10px; }
+  .dot-row { padding: 0 3px; }
+
+  /* --- контент --- */
+  .main { grid-column: 1; grid-row: 1; }
+  .top { padding: 12px 14px 6px; gap: 10px; }
+  .searchbox { max-width: none; }
+  .content { padding: 10px 14px 18px; }
+  .hero { padding: 18px; }
+  .big-body { padding: 16px; }
+  .rail-head { margin: 20px 0 12px; }
+  .rail-title { font-size: 20px; }
+
+  /* --- плеер на своё место в перевёрнутой сетке (две строки — правило 860px) --- */
+  .player { grid-column: 1; grid-row: 2; }
+
+  /* --- карточки в одну колонку ---
+     В рейле карточка становится строкой списка: обложка слева, подписи справа.
+     Квадратная обложка во всю ширину дала бы 572×572 на каждую карточку. */
+  .rail {
+    grid-auto-flow: row;
+    grid-auto-columns: auto;
+    grid-template-columns: 1fr;
+    gap: 10px;
+    overflow-x: visible;
+    padding-bottom: 4px;
+  }
+  .rail > .card, .rail > .card-wrap > .card {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    column-gap: 12px;
+    row-gap: 2px;
+    align-items: center;
+  }
+  .rail .card-art { grid-row: 1 / span 2; width: 64px; height: 64px; aspect-ratio: auto; border-radius: 10px; }
+  .rail .card-title { grid-column: 2; min-height: 0; -webkit-line-clamp: 1; font-size: 14px; }
+  .rail .card-sub { grid-column: 2; font-size: 12.5px; }
+  /* Станции — плитки 4/3 со своей разметкой: в одну колонку семь плиток дают
+     три экрана прокрутки, поэтому держим по две. */
+  .rail.st { grid-template-columns: 1fr 1fr; }
+  .rail.st .card, .rail.st .st-card { display: flex; }
+
+  /* Всплывающие панели: 360px от right:24px в узкое окно не влезают. */
+  .dl-panel, .settings-panel { right: 12px; left: 12px; bottom: 92px; width: auto; }
+}
