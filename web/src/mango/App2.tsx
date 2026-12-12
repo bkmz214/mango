@@ -12,7 +12,7 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from './../api'
 import {
-  addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers,
+  addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers, searchSongsDeep,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubSchema, hubServices, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubOnbStatus, hubSetupConfig, hubTaste, hubWeekly, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
   deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubGain, hubWarm, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymImport, ymLogin, ymStatus,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
@@ -1685,14 +1685,37 @@ export default function App2() {
     // выглядел как «ничего не найдено» — и человек считал, что не так назвал трек.
     setSearchBusy(true); setSearchErr(''); setSearched(true)
     try {
+      // Локальная библиотека идёт первой и НЕ через hubSearch: хаб отдаёт только
+      // каталог (/search → catalogSearch), а файлы, которые уже лежат на диске,
+      // в выдаче не появлялись вовсе. Симптом: ищешь трек, который у тебя есть,
+      // получаешь каталожную запись без songId, кликаешь — и улетаешь в YouTube,
+      // где её нет (RONVXER — SO SOO FUNK: 502 за 8 с при живом локальном файле).
+      // searchSongsDeep уже написан в api.ts ровно под это и нигде не вызывался.
+      const local = await searchSongsDeep(q).catch(() => [])
+      if (rid !== searchReqRef.current) return
+      const localItems = local.map((s) => ({
+        id: 's:' + s.id,
+        title: s.title || '',
+        artist: s.artist || '',
+        duration: s.duration,
+        songId: s.id,
+        cover: s.coverArt ? coverUrl(s.coverArt) : '',
+        source: 'local',
+      }))
+      setResults(localItems)
+      if (localItems.length) setNote('в библиотеке: ' + localItems.length + ' — подтягиваю каталог…')
       const fast = await hubSearch(q)
       if (rid !== searchReqRef.current) return
-      setResults(fast)
-      setNote('каталог: ' + fast.length + ' — подтягиваю youtube…')
+      // Локальное не затираем: каталожные записи того же трека без songId только
+      // мешают — человек кликнет «не в библиотеке» вместо своего файла.
+      const localKeys = new Set(localItems.map((x) => normWords(x.artist) + '|' + normWords(x.title)))
+      const fastClean = fast.filter((x) => !localKeys.has(normWords(x.artist) + '|' + normWords(x.title)))
+      setResults([...localItems, ...fastClean])
+      setNote('в библиотеке ' + localItems.length + ' · каталог ' + fastClean.length + ' — подтягиваю youtube…')
       const slow = await hubSearchYT(q)
       if (rid !== searchReqRef.current) return
-      setResults([...fast, ...slow.filter((x) => !fast.some((y) => y.id === x.id))])
-      setNote('каталог ' + fast.length + ' · youtube ' + slow.length)
+      setResults([...localItems, ...fastClean, ...slow.filter((x) => !fastClean.some((y) => y.id === x.id))])
+      setNote('библиотека ' + localItems.length + ' · каталог ' + fastClean.length + ' · youtube ' + slow.length)
       hubSearchAdd(q).then(() => hubSearches().then(setSHist).catch(() => {})).catch(() => {})
     } catch (e: any) {
       if (rid !== searchReqRef.current) return
