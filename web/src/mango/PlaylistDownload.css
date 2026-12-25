@@ -1,0 +1,22 @@
+.pl-download { display: contents; }
+.pl-download .btn:disabled { opacity: .55; cursor: default; }
+.pl-download dialog {
+  margin: auto;
+  width: min(400px, calc(100vw - 32px));
+  padding: 24px;
+  background: var(--card);
+  color: var(--txt);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+.pl-download dialog::backdrop { background: rgb(0 0 0 / 58%); }
+.pl-download h2 { font-size: 21px; }
+.pl-download p { color: var(--txt-2); margin: 10px 0 20px; font-size: 14px; }
+.pl-download [role="alert"], .pl-download [role="status"] { color: var(--orange); font-size: 13px; overflow-wrap: anywhere; }
+.pl-download-controls, .pl-download-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.pl-download dialog .pl-download-controls { justify-content: flex-end; margin-top: 12px; }
+.pl-download-progress { flex-basis: 100%; min-width: 0; font-size: 13px; color: var(--txt-2); }
+.pl-download-progress strong { overflow-wrap: anywhere; }
+.pl-download-progress progress { accent-color: var(--accent); height: 8px; width: min(100%, 145px); }

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createListenStore } from './listen-store.mjs'
+import { createListenStore, buildListenEvent } from './listen-store.mjs'
+import { eventWeight, skipPenalties } from './rank.mjs'
 
 /**
  * Молчаливая потеря истории — не гипотеза: битый listen.json читался как
@@ -80,4 +81,24 @@ test('после записи не остаётся .tmp', (t) => {
   const st = createListenStore(join(dir, 'listen.json'), { log: () => {} })
   st.write({ v: 2, events: [{ ts: 1, type: 'start', key: 'a|b' }] })
   assert.deepEqual(fs.readdirSync(dir), ['listen.json'])
+})
+
+test('событие журнала сохраняет technical: true, а вкусовые функции его игнорируют', (t) => {
+  const dir = sandbox(t)
+  const stationIdOf = (v) => (typeof v === 'string' ? v : '')
+  const tech = buildListenEvent({ type: 'skip', artist: 'Band', title: 'Tech', pos: 12, dur: 200, technical: true, station: 'yt:abc' }, { stationIdOf })
+  const plain = buildListenEvent({ type: 'skip', artist: 'Band', title: 'Tech', pos: 8, dur: 200 }, { stationIdOf })
+  assert.equal(tech.technical, true)
+  assert.equal(plain.technical, undefined)
+  assert.equal(tech.ratio, 0.06)
+  assert.equal(tech.station, 'yt:abc')
+  const st = createListenStore(join(dir, 'listen.json'), { log: () => {} })
+  st.write({ v: 2, events: [tech, plain] })
+  const saved = st.read().events
+  assert.equal(saved[0].technical, true)
+  assert.equal(eventWeight(saved[0]), 0)
+  assert.notEqual(eventWeight(saved[1]), 0)
+  const now = Date.now()
+  assert.equal(skipPenalties([saved[0]], now).size, 0)
+  assert.deepEqual(skipPenalties(saved, now), skipPenalties([saved[1]], now))
 })

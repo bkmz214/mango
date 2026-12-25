@@ -1,0 +1,38 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { gpuCleanup, checkCuda } from './gpu-cleanup.mjs'
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mango-gpu-'))
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}))
+  const gpu = path.join(root, 'embedder', '.venv-gpu')
+  const weights = path.join(root, '.hf', 'hub', 'models--OpenMuQ--MuQ-MuLan-large')
+  for (const [dir, mb] of [[gpu,2],[gpu+'.tmp',1],[weights,4],[path.join(root,'.hf','hub','other'),1],[path.join(root,'data'),1]]) {
+    fs.mkdirSync(dir,{recursive:true}); fs.writeFileSync(path.join(dir,'sample'),Buffer.alloc(mb*1048576))
+  }
+  return {root,gpu,weights}
+}
+test('preview is read-only, weights survive unless requested, repeated cleanup is safe', t=>{
+  const {root,gpu,weights}=fixture(t)
+  assert.deepEqual(gpuCleanup(root),{gpuMb:3,weightsMb:4})
+  assert.ok(fs.existsSync(gpu))
+  gpuCleanup(root,{remove:true})
+  assert.ok(fs.existsSync(weights)); assert.ok(!fs.existsSync(gpu+'.tmp'))
+  assert.deepEqual(gpuCleanup(root,{remove:true,weights:true}),{gpuMb:0,weightsMb:4})
+  assert.deepEqual(gpuCleanup(root),{gpuMb:0,weightsMb:0})
+  for(const f of ['.hf/hub/other/sample','data/sample'])assert.ok(fs.existsSync(path.join(root,f)))
+})
+test('reject nested junction before deleting anything', t=>{
+  const {root,gpu,weights}=fixture(t)
+  fs.symlinkSync(path.join(root,'data'),path.join(weights,'redirect'),'junction')
+  assert.throws(()=>gpuCleanup(root,{remove:true,weights:true}))
+  assert.ok(fs.existsSync(gpu)); assert.ok(fs.existsSync(path.join(root,'data','sample')))
+})
+test('importing torch alone is not proof of CUDA',()=>{
+  assert.throws(()=>checkCuda('2.8 False'),/CUDA/)
+  assert.throws(()=>checkCuda(''),/CUDA/)
+  assert.equal(checkCuda('2.8+cu128 True\n'),'2.8+cu128 True')
+})

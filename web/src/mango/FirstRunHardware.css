@@ -1,0 +1,9 @@
+.first-hw { width:min(100%, 660px); margin:auto; padding-block:12px; overflow-wrap:anywhere; }
+.first-hw-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr)); gap:12px; margin:20px 0 12px; }
+.first-hw-options > * { display:flex; gap:12px; align-items:flex-start; padding:18px; border:1px solid var(--line-2); border-radius:16px; background:var(--card); text-align:left; }
+.first-hw-options label { cursor:pointer; }
+.first-hw-options label:has(:checked) { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 7%,var(--card)); }
+.first-hw-options label:has(:disabled) { cursor:default; color:var(--txt-2); }
+.first-hw-options input { margin:2px 0; accent-color:var(--accent); width:16px; height:16px; flex:none; }
+.first-hw-options small { display:block; margin-top:6px; font-size:13px; color:var(--txt-2); line-height:1.45; }
+.first-hw [role=alert] { color:#ffb6a5; }

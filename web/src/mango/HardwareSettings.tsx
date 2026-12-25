@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { hubHardware, hubInstallStart, hubInstallRemove, hubInstallState, type HardwareReport } from '../api'
 import { fmtSize } from './HardwareCard'
+import SettingHint from './SettingHint'
+import { getAnalysisMode, setAnalysisMode } from './analysisMode'
+
+// Панель размонтируется при закрытии, а выбор применяется при следующем запуске.
+let pendingMode: 'onnx' | 'torch' | null = null
 
 /**
  * Секция настроек «Обработка звука»: что стоит сейчас, что можно доустановить,
@@ -17,9 +22,34 @@ export default function HardwareSettings() {
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [ok, setOk] = useState('')
+  const [removeWeights, setRemoveWeights] = useState(false)
+  const [active, setActive] = useState<'onnx' | 'torch' | null>(null)
+  const [pending, showPending] = useState<'onnx' | 'torch' | null>(pendingMode)
+  function setPending(mode: 'onnx' | 'torch' | null) {
+    pendingMode = mode
+    showPending(mode)
+  }
 
-  const load = useCallback(() => { hubHardware().then(setHw).catch(() => {}) }, [])
+  const load = useCallback(() => {
+    hubHardware().then(setHw).catch(() => {})
+    getAnalysisMode().then(setActive)
+  }, [])
   useEffect(load, [load])
+  useEffect(() => {
+    let live = true
+    void hubInstallState().then(state => {
+      if (live && (state?.running || state?.error)) setInstall(previous => previous ?? state)
+    })
+    return () => { live = false }
+  }, [])
+  async function choose(mode: 'onnx' | 'torch') {
+    setBusy(true); setErr(''); setOk('')
+    try {
+      await setAnalysisMode(mode)
+      setPending(mode === active ? null : mode)
+    } catch (error) { setErr(String(error)) }
+    finally { setBusy(false) }
+  }
 
   // Опрос только пока идёт установка; по завершении — обновляем состояние,
   // чтобы «установлено» появилось без перезапуска экрана.
@@ -45,27 +75,31 @@ export default function HardwareSettings() {
   if (!hw) return <div className="set-taste-sub">Смотрю железо…</div>
 
   const free = hw.hardware.disk.freeGb
+  const {gpuMb, weightsMb} = hw.cleanup ?? {gpuMb:0,weightsMb:0}
+  const removeModel = weightsMb > 0 && removeWeights
+  const reclaim = gpuMb + (removeModel ? weightsMb : 0)
+  const canRemove = (gpuMb > 0 || weightsMb > 0) && !install?.running
 
   return (
     <div className="set-hw">
-      <div className="set-taste-head">Обработка звука</div>
-      <div className="set-taste-sub">
-        {hw.hardware.cpu.split(/\s{2,}/)[0]} · {hw.hardware.cores} потоков
-        {free !== null ? ` · свободно ${free} ГБ` : ''}
-      </div>
+      <div className="set-taste-head"><SettingHint label="Анализ музыки">Режим влияет на скорость анализа треков для рекомендаций. Качество звучания не меняется.</SettingHint></div>
 
       {hw.options.map((o) => {
-        const canInstall = o.available && !o.installed
+        const gpu = o.id === 'torch'
+        const canInstall = gpu && o.available && !o.installed
+        const current = active === o.id && o.installed
+        const canChoose = o.installed && o.available && (pending ? pending !== o.id : !current)
         return (
-          <div key={o.id} className={'set-hw-opt' + (o.installed ? ' on' : '') + (o.available ? '' : ' off')}>
+          <div key={o.id} className={'set-hw-opt' + (current ? ' on' : '') + (o.available ? '' : ' off')}>
             <div className="set-hw-opt-head">
               <span>{o.title}</span>
               <span className="set-hw-opt-size">
-                {o.installed ? `занято ${fmtSize(o.installedMb)}` : o.downloadMb ? `скачать ${fmtSize(o.downloadMb)}` : 'в поставке'}
+                {current ? 'Используется' : o.installed ? 'Установлено' : canInstall ? (o.torchInstalled && !o.weights ? 'скачать 2,5 ГБ' : `скачать ${fmtSize(o.downloadMb)}`) : 'Недоступно'}
               </span>
             </div>
-            <div className="set-hw-opt-sub">{o.subtitle}</div>
-            <div className="set-hw-opt-reason">{o.reason}</div>
+            <div className="set-hw-opt-sub">{gpu ? 'Ускоренный анализ на NVIDIA' : 'Стандартный режим'}</div>
+            {(!o.available || (!gpu && !o.installed)) && <div className="set-hw-opt-reason">{o.reason}</div>}
+            {pending === o.id && <div className="set-hw-opt-on">Включится после перезапуска</div>}
 
             {canInstall && (
               install?.running
@@ -74,7 +108,7 @@ export default function HardwareSettings() {
                         папки установки растёт честно. */}
                     {install.phase === 'weights' ? (
                       <span>
-                        Качаю веса модели
+                        Загружаю модель
                         {install.downloadedMb ? ` — ${(install.downloadedMb / 1024).toFixed(1)} ГБ` : ''}
                       </span>
                     ) : install.expectedMb ? (
@@ -88,7 +122,6 @@ export default function HardwareSettings() {
                         </span>
                       </>
                     ) : <span>Скачиваю…</span>}
-                    {install.tail.slice(-1).map((l, i) => <span key={i} className="set-hw-log">{l}</span>)}
                   </div>
                 : install?.needsRestart && !install.error
                   ? <div className="set-hw-opt-done">
@@ -96,29 +129,36 @@ export default function HardwareSettings() {
                     </div>
                   : <button className="btn" disabled={busy} onClick={() => start('torch')}>
                       {/* torch уже стоит, а весов нет — 2.7 ГБ заново не качаем. */}
-                      {busy ? 'Начинаю…' : o.torchInstalled && o.weights === false ? 'Доскачать веса' : 'Установить'}
+                      {busy ? 'Подождите…' : o.torchInstalled && o.weights === false ? 'Продолжить установку' : 'Установить'}
                     </button>
             )}
-            {o.installed && (
+            {(canChoose || (gpu && canRemove)) && (
               <div className="set-hw-opt-on">
-                используется
-                {/* Удаление необязательного режима: человек поставил и передумал —
-                    должен уметь вернуть. Векторы и рабочий venv не трогаются. */}
-                {!install?.running && (
+                {canChoose && <button className="btn" disabled={busy || install?.running} onClick={() => choose(o.id)}>{current ? 'Отменить выбор' : 'Использовать'}</button>}
+                {gpu && canRemove && <div style={{display:'grid',gap:8,justifyItems:'start'}}>
+                  {weightsMb > 0 && <label>
+                    <input type="checkbox" checked={removeModel} disabled={busy} onChange={e=>setRemoveWeights(e.target.checked)}/> {gpuMb ? 'Также удалить модель ИИ MuQ' : 'Удалить модель ИИ MuQ'} ({fmtSize(weightsMb)})
+                  </label>}
+                  <span>Освободится примерно {fmtSize(reclaim)}</span>
                   <button
                     className="set-hw-remove"
-                    disabled={busy}
+                    disabled={busy || !reclaim || active !== 'onnx' || !hw.options.some(item => item.id === 'onnx' && item.installed)}
                     onClick={async () => {
-                      if (!window.confirm('Удалить быстрый режим? Освободится около 5 ГБ. Векторы и настройки останутся, разбор пойдёт через процессор.')) return
+                      const what = gpuMb ? (removeModel ? 'ускорение NVIDIA и модель MuQ' : 'ускорение NVIDIA') : 'модель MuQ'
+                      if (!window.confirm(`Удалить ${what} (около ${fmtSize(reclaim)})? Музыка и результаты анализа сохранятся.`)) return
                       setBusy(true); setErr(''); setOk('')
-                      const r = await hubInstallRemove()
+                      try { await setAnalysisMode('onnx') } catch (error) { setBusy(false); setErr(String(error)); return }
+                      setPending(active === 'onnx' ? null : 'onnx')
+                      const r = await hubInstallRemove(removeModel)
                       setBusy(false)
-                      if (!r.ok) { setErr(r.error || 'не удалось удалить'); return }
-                      setOk('Удалено ' + Math.round((r.removedMb || 0) / 1024 * 10) / 10 + ' ГБ. Перезапусти приложение.')
+                      if (!r.ok) { setErr(r.error || 'не удалось удалить'); load(); return }
+                      setInstall(null); setRemoveWeights(false)
+                      setOk(`Удалено ${fmtSize(r.removedMb ?? 0)}. Перезапусти приложение.`)
                       load()
                     }}
                   >Удалить</button>
-                )}
+                </div>}
+                {gpu && current && <span className="set-hw-opt-reason">Для удаления выберите процессор и перезапустите приложение.</span>}
               </div>
             )}
           </div>
@@ -127,13 +167,15 @@ export default function HardwareSettings() {
 
       {(err || install?.error) && <div className="set-hw-err">{err || install?.error}</div>}
       {!!ok && <div className="set-hw-ok">{ok}</div>}
-      <div className="set-note">
+      <details className="set-note"><summary>Подробнее</summary>
+        <p>{hw.hardware.cpu} · {hw.hardware.cores} потоков{free !== null ? ` · свободно ${free} ГБ` : ''}</p>
+        {hw.options.map(o => <p key={o.id}>{o.title}: {o.reason}</p>)}
         Быстрый режим требует NVIDIA. torch (2.7 ГБ) идёт с download.pytorch.org,
         веса модели (2.5 ГБ) — с Hugging Face; если HF закрыт, задайте зеркало
         в HF_ENDPOINT.
         Ставится в отдельную папку рядом с эмбеддером: если загрузка оборвётся,
         приложение продолжит работать как раньше. Уже посчитанные векторы остаются годными.
-      </div>
+      </details>
     </div>
   )
 }

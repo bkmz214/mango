@@ -31,6 +31,38 @@ function seedDb(db) {
   return ids;
 }
 
+test('replay: future likes change targets but never the training queue', async () => {
+  const { replayAt } = await import('./wave-eval.mjs');
+  const db = freshDb('cutoff');
+  try {
+    seedDb(db);
+    const before = { type: 'like', artist: 'Love', title: 'good', ts: 10 };
+    const after = { type: 'like', artist: 'Hate', title: 'bad', ts: 20 };
+    const baseline = replayAt(db, [before], 20, 30);
+    const run = replayAt(db, [after, before, {...before, ts: 25, preview: true}, {...before, ts: 30}], 20, 30);
+    assert.deepEqual(run.queue, baseline.queue);
+    assert.equal(run.targets, 1);
+    assert.equal(run.available, 1);
+    assert.equal(run.queue.length, 3);
+    assert.equal(run.hits, 1);
+  } finally { db.close() }
+});
+
+test('replay: defer repeated skips before truncating the personal queue', async () => {
+  const { replayAt } = await import('./wave-eval.mjs');
+  const db = freshDb('reserve');
+  try {
+    seedDb(db);
+    const song = {artist:'Love', title:'good'};
+    const skip = {...song, type:'skip', playedSec:10, duration:180};
+    const events = [{...song, type:'like', ts:10}, {...skip, ts:12}, {...skip, ts:14}];
+    const raw = replayAt(db,events,20,30);
+    assert.equal(raw.queue[0], 'love|good');
+    const run = replayAt(db,events,20,30,{personalQueue:true});
+    assert.equal(run.queue.at(-1), 'love|good');
+  } finally { db.close() }
+});
+
 // --- классификация событий ------------------------------------------------
 
 test('isPositive: лайк всегда, дослушивание — только если реально дослушал', () => {
@@ -245,4 +277,13 @@ test('evaluate: в выдаче есть признак значимости', (
     assert.equal(typeof r.catalog.p, 'number');
     assert.ok(r.catalog.p >= 0 && r.catalog.p <= 1);
   } finally { db.close?.(); rmSync(db.path || '', { force: true }); }
+});
+
+test('parseEvalNow: миллисекунды строкой не становятся NaN, ISO-дата парсится', async () => {
+  const { parseEvalNow } = await import('./wave-eval.mjs');
+  assert.equal(typeof parseEvalNow, 'function');
+  assert.equal(parseEvalNow('1796928000000'), 1796928000000);
+  assert.equal(parseEvalNow('2026-12-10T18:40:00.000Z'), 1796928000000);
+  assert.equal(Number.isNaN(parseEvalNow('')), true);
+  assert.equal(Number.isNaN(parseEvalNow('не-дата')), true);
 });

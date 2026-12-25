@@ -6,17 +6,20 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-const DEFAULT_FILE = path.join(process.cwd(), 'data', 'catalog-playlists.json')
+import { DATA_DIR } from './config.mjs'
 
-function storePath(file) {
+const DEFAULT_FILE = path.join(DATA_DIR, 'catalog-playlists.json')
+
+export function storePath(file) {
   return file || process.env.CATALOG_PLAYLISTS || DEFAULT_FILE
 }
 
-export function readStore(file) {
+export function readStore(file, strict = false) {
   try {
     const raw = JSON.parse(fs.readFileSync(storePath(file), 'utf8'))
     if (raw && Array.isArray(raw.playlists)) return raw
-  } catch { /* файла ещё нет — это нормально */ }
+    if (strict) throw new Error('Некорректный формат каталога плейлистов')
+  } catch (e) { if (strict && e.code !== 'ENOENT') throw e }
   return { playlists: [] }
 }
 
@@ -92,7 +95,10 @@ export function addTrack(id, track, file, name) {
   }
   const idx = pl.tracks.findIndex((t) => t.id === clean.id)
   if (idx >= 0) pl.tracks[idx] = clean
-  else pl.tracks.push(clean)
+  else {
+    pl.tracks.push(clean)
+    pl.autoCoverId = clean.id
+  }
   pl.updatedAt = Date.now()
   writeStore(store, file)
   return pl
@@ -105,6 +111,7 @@ export function removeTrack(id, trackId, file) {
   const before = (pl.tracks || []).length
   pl.tracks = (pl.tracks || []).filter((t) => String(t.id) !== String(trackId))
   if (pl.tracks.length === before) return pl
+  if (pl.autoCoverId === String(trackId)) delete pl.autoCoverId
   pl.updatedAt = Date.now()
   writeStore(store, file)
   return pl
@@ -138,7 +145,35 @@ export function setOrder(id, order, file, name) {
   return pl
 }
 
+// One atomic write for the full playlist. Never replace a user's existing order.
+export function mergeYandex({id, sourceId, name, tracks, copy}, file) {
+  if (!id || typeof id !== 'string' || typeof sourceId !== 'string' || !sourceId.startsWith('ym:') || !Array.isArray(tracks) || !tracks.length) throw new Error('Нет данных плейлиста')
+  const store = readStore(file, true)
+  let pl = store.playlists.find(p => p.id === id)
+  if (pl && (copy || pl.ymSource !== sourceId)) throw new Error('Выбран другой плейлист')
+  if (!pl) {
+    if (!copy && store.playlists.some(p => p.ymSource === sourceId)) throw new Error('Плейлист уже импортирован. Обновите список')
+    pl = {id, name: String(name || 'Яндекс'), createdAt: Date.now(), tracks: []}
+    if (!copy) pl.ymSource = sourceId
+    store.playlists.push(pl)
+  }
+  const known = new Set(pl.tracks.map(t => t.id))
+  let firstNew
+  for (const t of tracks) {
+    if (!/^\d+$/.test(t?.id) || !t.title) throw new Error('Неполные данные трека')
+    const key = 'ym:' + t.id
+    if (known.has(key)) continue
+    known.add(key)
+    firstNew ??= key
+    pl.tracks.push({id:key, artist:String(t.artist || ''), title:String(t.title), album:String(t.album || ''), cover:String(t.cover || ''), duration:Number(t.duration) || 0})
+  }
+  if (firstNew) pl.autoCoverId = firstNew
+  pl.updatedAt = Date.now()
+  writeStore(store, file)
+  return pl
+}
+
 /** Сводка для списка плейлистов: без самих треков. */
 export function summary(pl) {
-  return { id: pl.id, name: pl.name, catalogCount: (pl.tracks || []).length, createdAt: pl.createdAt, updatedAt: pl.updatedAt }
+  return { id: pl.id, name: pl.name, catalogCount: (pl.tracks || []).length, createdAt: pl.createdAt, updatedAt: pl.updatedAt, ...(pl.ymSource ? {ymSource:pl.ymSource} : {}) }
 }

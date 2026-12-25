@@ -1,3 +1,72 @@
+import { pickBest, stripCredits, tokens } from './yt-resolve.mjs'
+
+export function unavailableTracks(now = Date.now) {
+  const until = new Map()
+  return {
+    record(key, noMatch, reserveOffline) {
+      if (!noMatch || reserveOffline) return false
+      if (until.size >= 300) until.delete(until.keys().next().value)
+      until.set(key, now() + 120000)
+      return true
+    },
+    has(key, retry = false) {
+      if (retry || until.get(key) <= now()) until.delete(key)
+      return until.has(key)
+    },
+  }
+}
+
+export async function searchScImport(search, query) {
+  const started = performance.now()
+  try { return await search(query, 12, 8000) }
+  catch (error) {
+    const left = Math.floor(8000 - (performance.now() - started))
+    if (left < 1000 || error.killed || !/ECONNRESET|ConnectionResetError|connection reset|WinError 10054/i.test(`${error.code} ${error.stderr} ${error.message}`)) throw error
+    return search(query, 12, left)
+  }
+}
+
+export function reserveHealth(now = Date.now) {
+  let lastTimeout = -Infinity, until = 0
+  return {
+    paused: () => now() < until,
+    report(status) {
+      const time = now()
+      if (status === 'timeout' && time - lastTimeout < 60000) until = time + 30000
+      if (status === 'ok') until = 0
+      lastTimeout = status === 'timeout' ? time : -Infinity
+    },
+  }
+}
+
+// Только для одного разрешения трека. Ошибки транспорта не запоминаем.
+export function searchOnce(search) {
+  let pending
+  return () => pending ??= Promise.resolve().then(search).catch(error => {
+    pending = undefined
+    throw error
+  })
+}
+
+export function verifiedReserve(row, release) {
+  const norm = s => String(s || '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ')
+  const credits = s => norm(s).replace(/, | & /g, ',')
+  return !!release && !!row?.artist && !!row.title && release.duration > 30 &&
+    Number.isFinite(row.duration) && Math.abs(row.duration - release.duration) <= 3 &&
+    credits(row.artist) === credits(release.artist) && norm(row.title) === norm(release.title)
+}
+
+export function exactRelease(rows, artist, title) {
+  const norm = s => String(s || '').normalize('NFC').toLowerCase().trim().replace(/\s+/g, ' ')
+  const credits = s => norm(s).replace(/\s*,\s*|\s+&\s+/g, ',')
+  const candidates = rows.filter(row => /^ym:\d+:\d*$/.test(row.id) && row.duration > 30 && norm(row.title) === norm(title))
+  const requested = credits(artist)
+  const exact = candidates.find(row => credits(row.artist) === requested)
+  if (exact || !requested || requested.includes(',')) return exact
+  const lead = candidates.filter(row => credits(row.artist).startsWith(requested + ','))
+  return lead.length === 1 ? lead[0] : undefined
+}
+
 // tools/yt-query.mjs — варианты поискового запроса для YouTube.
 //
 // Зачем. `ytsearch` возвращает ноль кандидатов, если в запросе два артиста
@@ -24,8 +93,8 @@ export function firstArtist(artist) {
 
 /** Варианты запроса в порядке убывания точности, без повторов. */
 export function ytQueryVariants(artist, title) {
-  const a = String(artist || '').trim()
-  const t = String(title || '').trim()
+  const a = String(artist || '').normalize('NFC').trim()
+  const t = String(title || '').normalize('NFC').trim()
   const out = []
   const push = (s) => {
     const q = String(s || '').replace(/\s+/g, ' ').trim()
@@ -35,9 +104,76 @@ export function ytQueryVariants(artist, title) {
     push(a)
     return out
   }
+  // В поиске «-Us» может исключить слово Us. Меняем только запрос, не данные для pickBest.
+  if (/\s-[\p{L}\p{N}]/u.test(t)) {
+    const plain = t.replace(/\s+-\s*/g, ' ').trim()
+    if (plain) push(a + ' ' + plain)
+  }
   if (a) push(a + ' ' + t)
   const first = firstArtist(a)
+  // Один запасной запрос с артистом. Версию и исходные данные для pickBest сохраняем.
+  const plain = s => s.replace(/[’‘ʼ]/g, "'").replace(/[“”«»]/g, ' ').replace(/[–—]/g, ' ')
+  const short = stripCredits(plain(t))
+  if (short) push(plain(a) + ' ' + short)
   if (first && first.toLowerCase() !== a.toLowerCase()) push(first + ' ' + t)
   push(t)
   return out
+}
+
+// Запасной ролик тоже должен пройти проверку артиста и названия.
+// Сравниваем с лучшим по длительности, чтобы не переключиться на другую версию.
+export function alternateIds(rows, best, artist, title) {
+  const ids = new Set()
+  for (const row of rows) {
+    if (!row.id || row.id === best.id) continue
+    if (Math.abs(row.duration - best.duration) > Math.max(12, best.duration * 0.1)) continue
+    if (pickBest([row], artist, title)) ids.add(row.id)
+  }
+  return [...ids]
+}
+
+// В выдаче по одному названию проверяем и запасные записи до ранжирования.
+export function artistCandidates(rows, query, artist, title) {
+  const normalize = s => String(s || '').normalize('NFC').trim().replace(/\s+/g, ' ')
+  if (!artist || normalize(query) !== normalize(title)) return rows
+  const names = normalize(artist).split(/\s*(?:,|&|\s+x\s+|\s+feat\.?\s+|\s+ft\.?\s+)\s*/i)
+    .map(name => tokens(name).join(' ')).filter(Boolean)
+  if (!names.length) return []
+  return rows.filter(row => [row.channel || row.uploader, row.title].some(field => {
+    const text = ` ${tokens(field || '').join(' ')} `
+    return names.some(name => text.includes(` ${name} `))
+  }))
+}
+
+// Один общий бюджет на резервный CLI. null означает только подтверждённый промах.
+export async function searchCliVariants(artist, title, search, now = Date.now) {
+  const deadline = now() + 8000
+  let failure
+  for (const q of ytQueryVariants(artist, title)) {
+    const timeout = Math.min(4000, deadline - now())
+    if (timeout <= 0) throw new Error('yt-dlp: таймаут поиска')
+    let rows
+    try { rows = await search(q, timeout) } catch (error) { failure = error; continue }
+    rows = artistCandidates(rows, q, artist, title)
+    const best = pickBest(rows, artist, title)
+    if (best) {
+      const alt = alternateIds(rows, best, artist, title)
+      const hit = { ...best, alt }
+      if (alt.length) hit.alternatives = rows.filter(row => alt.includes(row.id))
+      return hit
+    }
+  }
+  if (failure) throw failure
+  return null
+}
+
+// Резерв ищет только метаданные. Промах не перебивает ещё работающий каталог.
+export async function catalogOrBackup(catalog, backup, delay = 2500) {
+  let timer
+  try {
+    const slow = new Promise(resolve => { timer = setTimeout(()=>resolve(true),delay) })
+    if (!await Promise.race([catalog.then(()=>false),slow])) return await catalog
+    const other = Promise.resolve().then(backup).catch(()=>null)
+    return await Promise.race([catalog.then(hit=>hit || other),other.then(hit=>hit || catalog)])
+  } finally { clearTimeout(timer) }
 }

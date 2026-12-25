@@ -1,0 +1,862 @@
+[
+ [
+  {
+   "id": "dz:1617024092",
+   "artist": "Kordhell",
+   "title": "Murder In My Mind",
+   "duration": 145,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/63390e141158f4cfd0b30b86040a0218/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1526559702",
+   "artist": "Kordhell",
+   "title": "Live Another Day",
+   "duration": 133,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/9017f521102d1c661be83ec7934f8db5/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1526560062",
+   "artist": "Kordhell",
+   "title": "Killers From The Northside",
+   "duration": 187,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/d24556c191f8ea09c302b3eeeb0cc239/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1526559682",
+   "artist": "Kordhell",
+   "title": "Death Bound",
+   "duration": 139,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/9017f521102d1c661be83ec7934f8db5/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1526565232",
+   "artist": "Kordhell",
+   "title": "9mm",
+   "duration": 146,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/b44663765604d5ec95c005fe1a78193a/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1670910022",
+   "artist": "Dxrk ダーク",
+   "title": "RAVE",
+   "duration": 169,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/4a703565455e0eae67623504d18f0d01/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1776184957",
+   "artist": "MoonDeity",
+   "title": "NEON BLADE",
+   "duration": 265,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/55178061b8813959cbcba89cbc6f631e/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1724884627",
+   "artist": "Mupp",
+   "title": "vendetta!",
+   "duration": 107,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/61f7f08a89c96f96dfbfbc52c8a6fa07/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2186612337",
+   "artist": "KSLV Noh",
+   "title": "Disaster",
+   "duration": 84,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/07dca03bce24f7c85bd1684308f7e3c2/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1759910867",
+   "artist": "PLAYAMANE",
+   "title": "MIDNIGHT",
+   "duration": 121,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/0bdb5e6aac1a6bac79d44904a54c57b4/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1413655312",
+   "artist": "DVRST",
+   "title": "Close Eyes",
+   "duration": 132,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/927d033421b24eb3ba981d8551cdcbde/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1858242517",
+   "artist": "Freddie Dredd",
+   "title": "Limbo",
+   "duration": 169,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/8d6f292af7ee776d4669d79124b835f5/250x250-000000-80-0-0.jpg"
+  }
+ ],
+ [
+  {
+   "id": "dz:424023672",
+   "artist": "Christmas Hits",
+   "title": "Here Comes Santa Claus",
+   "duration": 119,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/30b95db5a6ff1d6035499fa990a77ecb/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1014416",
+   "artist": "Johnny Mathis",
+   "title": "Sleigh Ride (Album Version)",
+   "duration": 177,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/57c3978bb898f462bbb28ab0100c06b4/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1012806",
+   "artist": "Johnny Mathis",
+   "title": "Winter Wonderland",
+   "duration": 194,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/57c3978bb898f462bbb28ab0100c06b4/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:585870",
+   "artist": "Johnny Mathis",
+   "title": "It's Beginning to Look a Lot Like Christmas",
+   "duration": 135,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/2db91c8a4a59edebcf55ccb484f56470/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:585876",
+   "artist": "Johnny Mathis",
+   "title": "It's The Most Wonderful Time of the Year",
+   "duration": 166,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/2db91c8a4a59edebcf55ccb484f56470/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1012803",
+   "artist": "Johnny Mathis",
+   "title": "Silver Bells (with Percy Faith & His Orchestra) (Album Version)",
+   "duration": 212,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/57c3978bb898f462bbb28ab0100c06b4/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1015315",
+   "artist": "Johnny Mathis",
+   "title": "Have Yourself a Merry Little Christmas",
+   "duration": 214,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/57c3978bb898f462bbb28ab0100c06b4/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:414216832",
+   "artist": "Christmas Hits",
+   "title": "Santa Claus Is Coming to Town",
+   "duration": 162,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/859f141cc87fc3ffd30a42043d8470f4/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:110954638",
+   "artist": "The Braxtons",
+   "title": "Last Christmas",
+   "duration": 261,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/d9ef267f6843053b2f906a395ade554a/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:61700771",
+   "artist": "Michael Bublé",
+   "title": "Jingle Bells (feat. The Puppini Sisters)",
+   "duration": 159,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/4c4cc2b19696959334b95bc6cb4688b1/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:62710442",
+   "artist": "Mariah Carey",
+   "title": "All I Want for Christmas Is You",
+   "duration": 241,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/60d8f7635ead9b3c5e571aec47a8c73e/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:420827872",
+   "artist": "Sia",
+   "title": "Santa's Coming for Us",
+   "duration": 206,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/e6e520deb462978037bc0810a24cfb98/250x250-000000-80-0-0.jpg"
+  }
+ ],
+ [
+  {
+   "id": "dz:136145500",
+   "artist": "Mr.Kitty",
+   "title": "After Dark",
+   "duration": 259,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/f8d20862103e45fc517efbfaf7bd1fdf/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2408079105",
+   "artist": "VØJ",
+   "title": "Memory Reboot",
+   "duration": 209,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/975169dea6a7eb98dc73bef4b31ec824/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:569177142",
+   "artist": "W O L F C L U B",
+   "title": "Tears",
+   "duration": 192,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/ef92cc0a9b3be3cf08604bfeb6b31bbc/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1144909952",
+   "artist": "Rosa Walton",
+   "title": "I Really Want to Stay at Your House",
+   "duration": 246,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/d3e3fd3a1d2360511eb43bee4c786028/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:62496771",
+   "artist": "Kavinsky",
+   "title": "Nightcall",
+   "duration": 259,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/7f9ecda862091716e4e8f74a7e115f93/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:3848530521",
+   "artist": "Temper City",
+   "title": "Self Aware",
+   "duration": 181,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/4e803aeb014d512c960b5cc7ccaa1800/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:908604652",
+   "artist": "The Weeknd",
+   "title": "After Hours",
+   "duration": 362,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/fd00ebd6d30d7253f813dba3bb1c66a9/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1579438382",
+   "artist": "Tory Lanez",
+   "title": "The Color Violet",
+   "duration": 227,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/0448c9f88b2b4f63def99d86622e6157/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:66770158",
+   "artist": "Fitz and The Tantrums",
+   "title": "Out of My League",
+   "duration": 209,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/ef4ad9fe8b62e91a60886bcb6751c17d/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:142328215",
+   "artist": "Kygo",
+   "title": "It Ain't Me",
+   "duration": 220,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/e9ec7d8f75708f9a9de5de403cf205c0/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:124550860",
+   "artist": "Mike Posner",
+   "title": "I Took A Pill In Ibiza (Seeb Remix)",
+   "duration": 198,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/0c33e334175aa036276374ebe76de8f9/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:3857724261",
+   "artist": "Vicetone",
+   "title": "Nevada",
+   "duration": 208,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/aed2566220f4f4c5a4e06feb157b21ee/250x250-000000-80-0-0.jpg"
+  }
+ ],
+ [
+  {
+   "id": "dz:1848475477",
+   "artist": "MC Orsen",
+   "title": "WARNING (Sped Up)",
+   "duration": 108,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/1ba432011fef43cd3055d7f9fca25439/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2184801767",
+   "artist": "GVV",
+   "title": "Echo Of The Past",
+   "duration": 154,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/2524f48023704b59398c0cb476843203/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2430479605",
+   "artist": "ZWE1HVNDXR",
+   "title": "LOVELY BASTARDS",
+   "duration": 116,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/7b5d2d193c90624baab4d5120da05064/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:3053681911",
+   "artist": "LXGHTXNG",
+   "title": "AUTOMOTIVO DECORADA - Super Slowed",
+   "duration": 110,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/44018bfdf8d8da66fec3df21c22fb53c/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2695961872",
+   "artist": "Eternxlkz",
+   "title": "SLAY!",
+   "duration": 107,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/908ea9a840041af0311baabb1f3b81a9/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2650124812",
+   "artist": "SHADXWBXRN",
+   "title": "READY TO FLY",
+   "duration": 98,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/85145d82e81eaa7538e30f6335c34e13/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2632551232",
+   "artist": "6YNTHMANE",
+   "title": "Ashi Ashi",
+   "duration": 110,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/356491c5706710424529183b90408e03/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2012010877",
+   "artist": "Corpse",
+   "title": "MISA MISA!",
+   "duration": 85,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/9a04c9fbe4a0ab2f3d8ab421108372f8/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2094846277",
+   "artist": "phonk.me",
+   "title": "GHOST!",
+   "duration": 231,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/06b3fdf628d6eeb0e0209775e87fb716/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:3261264941",
+   "artist": "1NOKA",
+   "title": "LA PASIÓN FUNK (Slowed)",
+   "duration": 122,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/1acea83470c5dabf083cac351e8d3093/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2430351675",
+   "artist": "GVV",
+   "title": "Infinity",
+   "duration": 153,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/d62bc614b1033194babe0aa12da134aa/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2607383722",
+   "artist": "GVV",
+   "title": "NIGHT DRIVE",
+   "duration": 144,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/87e3ebf02c158747ca1bef09650714ee/250x250-000000-80-0-0.jpg"
+  }
+ ],
+ [
+  {
+   "id": "dz:382907541",
+   "artist": "Toneshifterz",
+   "title": "PSYSTYLE (Radio Edit)",
+   "duration": 205,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/b96126c84a37d897087390829e493ef2/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:382907551",
+   "artist": "KELTEK",
+   "title": "Down To Earth (Radio Edit)",
+   "duration": 264,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/b96126c84a37d897087390829e493ef2/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:382908451",
+   "artist": "Ncrypta",
+   "title": "Helix",
+   "duration": 314,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/b96126c84a37d897087390829e493ef2/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:427553572",
+   "artist": "Ran-D",
+   "title": "Zombie",
+   "duration": 290,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/ac5219614ddea37e18da866cfbb9b791/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:125350476",
+   "artist": "Brennan Heart",
+   "title": "In The End (Dailucia Remix)",
+   "duration": 230,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/4c4637e8aeffb08c6e03737b738ecb08/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:382907491",
+   "artist": "Dj Isaac",
+   "title": "Down with Me (Radio Edit)",
+   "duration": 148,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/b96126c84a37d897087390829e493ef2/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:539436912",
+   "artist": "Ran-D",
+   "title": "Hurricane (Radio Edit)",
+   "duration": 295,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/d41d8cd98f00b204e9800998ecf8427e/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:145136526",
+   "artist": "Zwirek",
+   "title": "Rebel",
+   "duration": 235,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/85b87e3f31ed4a1fcad2d0ca19a3a59b/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:831984002",
+   "artist": "Slander",
+   "title": "Love Is Gone (feat. Dylan Matthew) (Kompany Remix)",
+   "duration": 294,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/279f98b421c65ef9b10184292e0a3af5/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1508675712",
+   "artist": "Basstrologe",
+   "title": "Mthrfckr",
+   "duration": 397,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/d8eafc36ff1ddd2ca61a0847078bd70e/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:674068372",
+   "artist": "Angerfist",
+   "title": "Impact",
+   "duration": 235,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/740515ff184e8d007b8da349e49e495c/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1728971337",
+   "artist": "Sickmode",
+   "title": "CLUB BANGER",
+   "duration": 216,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/46a03ae63d05888696c11bcfc74e6338/250x250-000000-80-0-0.jpg"
+  }
+ ],
+ [
+  {
+   "id": "dz:703496412",
+   "artist": "Ed Sheeran",
+   "title": "Beautiful People (feat. Khalid)",
+   "duration": 197,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/28b9299902c9cc9cd40f00507a3d1f13/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:118190300",
+   "artist": "Rihanna",
+   "title": "Desperado",
+   "duration": 186,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/4fc5f387624c25de0ec96b4719e3a36d/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:710164342",
+   "artist": "Ed Sheeran",
+   "title": "Best Part of Me (feat. YEBBA)",
+   "duration": 243,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/1d809f545fb9ecea849cf45fc8bcc681/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:687131312",
+   "artist": "Katy Perry",
+   "title": "Never Really Over",
+   "duration": 224,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/c1a86211260449a1e893890768735506/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:687057472",
+   "artist": "Mut4y",
+   "title": "Issokay",
+   "duration": 196,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/eded6eaa4c4a7aa7a3629c25eb885cdf/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:133584912",
+   "artist": "OneRepublic",
+   "title": "Wherever I Go",
+   "duration": 170,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/5673c9183a2e0615d44eee01472436f8/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:613138092",
+   "artist": "Sam Smith",
+   "title": "Dancing With A Stranger",
+   "duration": 171,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/d0d05906fbe4effeae6bfb8797939342/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:574147632",
+   "artist": "Jeremih",
+   "title": "Imitate",
+   "duration": 207,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/19669ec2bd41c5b6b2d45fbbb6a4024f/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:75768877",
+   "artist": "AKA",
+   "title": "Congratulate",
+   "duration": 228,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/a275be3efb34b4ec41455a600d6c58a5/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:542743042",
+   "artist": "French Montana",
+   "title": "Famous (feat. Adam Levine) (Remix)",
+   "duration": 225,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/91c803c340db990cc980c2b2cd1bce36/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:572480172",
+   "artist": "Jon Bellion",
+   "title": "JT",
+   "duration": 268,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/590ffcb3cf12673ca9af09d3a630ce48/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:564332982",
+   "artist": "James Arthur",
+   "title": "Empty Space",
+   "duration": 213,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/d58cbee621268e6c334c60eeb5693dae/250x250-000000-80-0-0.jpg"
+  }
+ ],
+ [
+  {
+   "id": "dz:1917299447",
+   "artist": "Bárbara Tinoco",
+   "title": "chamada não Atendida",
+   "duration": 205,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/52045467a41f39d3f92c18ef6c66f975/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2111936577",
+   "artist": "Lisandro Cuxi",
+   "title": "Karma (Kriolu Version)",
+   "duration": 185,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/db4003d70d95c25e506dea0026079ee0/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1507788732",
+   "artist": "Bárbara Bandeira",
+   "title": "Onde Vais (feat. Carminho)",
+   "duration": 238,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/ab6872968c957c42f136a91866c7a2ac/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2269636587",
+   "artist": "YEИDRY",
+   "title": "La Puerta",
+   "duration": 214,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/a903e6afc18ab777fe32652bafbbe048/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1089233942",
+   "artist": "Nena",
+   "title": "portas do sol",
+   "duration": 228,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/b3e136de175f4ccef442488cdfd26df9/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1474534502",
+   "artist": "Stephen Sanchez",
+   "title": "Until I Found You",
+   "duration": 177,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/8a6477b222dac17081d9b9b1729a1ca4/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1988270837",
+   "artist": "Rihanna",
+   "title": "Lift Me Up (From Black Panther: Wakanda Forever - Music From and Inspired By)",
+   "duration": 197,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/99a8eb360d6b04b1f9b8c205c22ae88d/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:781563052",
+   "artist": "Olivia Newton-John",
+   "title": "Hopelessly Devoted To You (From “Grease”)",
+   "duration": 185,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/337355fa64d7bb7cb64dec282415488d/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1655576492",
+   "artist": "Ivandro",
+   "title": "Lua",
+   "duration": 193,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/dbd6e272141e5e23874ac69d8f8cefec/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1883335177",
+   "artist": "Bárbara Bandeira",
+   "title": "Como Tu (feat. Ivandro)",
+   "duration": 207,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/89139380c61444af651372b7d045e676/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:1144025002",
+   "artist": "Duncan Laurence",
+   "title": "Arcade",
+   "duration": 187,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/3b040d5bce0e0d1bf80619c5a54a22bc/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:582143242",
+   "artist": "Lewis Capaldi",
+   "title": "Someone You Loved",
+   "duration": 182,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/9a49265adb09ef5c1ae4920f8420e5ae/250x250-000000-80-0-0.jpg"
+  }
+ ],
+ [
+  {
+   "id": "dz:4441205521",
+   "artist": "Kanslor",
+   "title": "Turn Me Up",
+   "duration": 213,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/c0e2aa2bcc386b7025c043c46a42e2ac/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4328205412",
+   "artist": "Mima",
+   "title": "Falling for You",
+   "duration": 158,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/5c3f3683eafc49f7bfd304dc8387c948/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4465063302",
+   "artist": "Not Kiddin",
+   "title": "Cloud Nine",
+   "duration": 123,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/f2415cd085552cd04e0023d4712ac48d/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4436297651",
+   "artist": "Hatbros",
+   "title": "Change",
+   "duration": 155,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/792a0721b60e80fc4fcfe639857863d7/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4402774551",
+   "artist": "Clyrox",
+   "title": "Make You Mine",
+   "duration": 147,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/889eded1b1d790a2f82f76f049405854/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4435936021",
+   "artist": "Mannymore",
+   "title": "Feel It Now",
+   "duration": 180,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/781ed16badecc4725f25a5d2684fb9d0/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4352634782",
+   "artist": "PEKE",
+   "title": "Ona Mi",
+   "duration": 160,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/d47f5885f661d9d73c94c082eae445b5/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4319499982",
+   "artist": "Naji Arun",
+   "title": "Peace & Many Good Vibes",
+   "duration": 152,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/c17119719109fbc5085e7c1880879e3e/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4314882152",
+   "artist": "Vegaboh",
+   "title": "Sunset on Your Skin",
+   "duration": 231,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/fd7461942294e8d01a9401fb5351fb86/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4465063122",
+   "artist": "Nic Johnston",
+   "title": "It's My Life (Hard Edit)",
+   "duration": 193,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/bf7a74fb277a264cfe9363b8605b125a/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4315378732",
+   "artist": "Klass",
+   "title": "Yeah! (BL Official Remix)",
+   "duration": 124,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/a8dd894ab9d1c206f28f3aa49276e02c/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4388354511",
+   "artist": "Robbe",
+   "title": "New Religion",
+   "duration": 184,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/28a6971627bdf5533b3f1e62ebecd015/250x250-000000-80-0-0.jpg"
+  }
+ ],
+ [
+  {
+   "id": "dz:829184822",
+   "artist": "Yehezkel Raz",
+   "title": "Behind Every Decision",
+   "duration": 105,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/8c8b8777ee6084d8dee66fa106ab5f3c/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4235638712",
+   "artist": "Anthony Jacobus",
+   "title": "Into Stillness",
+   "duration": 151,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/1fe7da7f9a117425202c7e019b4bf82a/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:928265002",
+   "artist": "Stephan Moccio",
+   "title": "Fracture",
+   "duration": 207,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/3b780cedd2bfb5c3008460db106cec02/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4379984121",
+   "artist": "Holly Jones",
+   "title": "Through Winter's Mist",
+   "duration": 163,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/3b4a1986a6a7f7a1a108827bab59b0ff/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4438097791",
+   "artist": "La Louve",
+   "title": "The Path",
+   "duration": 207,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/1620a774837282e27292651f66f2002f/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4185179782",
+   "artist": "Dario Crisman",
+   "title": "Veil of Hush",
+   "duration": 143,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/812eb976471dc39011b5261b1f8db52a/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4411758351",
+   "artist": "La Louve",
+   "title": "A Flower's Dream",
+   "duration": 157,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/9459d8b7735cafc931e3543bd457a997/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4343858802",
+   "artist": "Thalis",
+   "title": "Thimisi",
+   "duration": 153,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/db396aab467b922f9e3b16e0f3945171/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4209670952",
+   "artist": "Lindsey Ray",
+   "title": "Eyes of Pluto",
+   "duration": 124,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/a36b75732855782a0fdf11cab05436fc/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:2602565262",
+   "artist": "Ludovico Einaudi",
+   "title": "Adieux",
+   "duration": 175,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/9fec9933a001c4274c6e9a3dd94b2a07/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4343852402",
+   "artist": "Nils Holst",
+   "title": "Muted Heart",
+   "duration": 137,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/5d7aec1f7042640beb109e6418640fff/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:4360299981",
+   "artist": "Jeroen Granneman",
+   "title": "Following the Star (Jeroen's Version)",
+   "duration": 122,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/e9b3499f14b1c5402555714423f91025/250x250-000000-80-0-0.jpg"
+  }
+ ],
+ [
+  {
+   "id": "dz:14552268",
+   "artist": "Amel Bent",
+   "title": "Délit",
+   "duration": 202,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/e461695fa80392ab36f0dd73aa5e7670/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:75212654",
+   "artist": "Amel Bent",
+   "title": "Regarde-nous",
+   "duration": 172,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/76f546eed89757c86b7212a76f300d3d/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:75212658",
+   "artist": "Amel Bent",
+   "title": "Ma chance",
+   "duration": 204,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/76f546eed89757c86b7212a76f300d3d/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:75212665",
+   "artist": "Amel Bent",
+   "title": "Sans toi",
+   "duration": 181,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/76f546eed89757c86b7212a76f300d3d/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:674807492",
+   "artist": "Amel Bent",
+   "title": "Dis-moi qui tu es",
+   "duration": 192,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/b8579370e45bb1cd711def8da456a666/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:674807522",
+   "artist": "Amel Bent",
+   "title": "Demain",
+   "duration": 190,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/b8579370e45bb1cd711def8da456a666/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:674807572",
+   "artist": "Amel Bent",
+   "title": "Si on te demande",
+   "duration": 208,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/b8579370e45bb1cd711def8da456a666/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:72717406",
+   "artist": "GIMS",
+   "title": "J'me tire",
+   "duration": 250,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/a48a99f7fd9c42d9de770de4543b4b86/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:72717410",
+   "artist": "GIMS",
+   "title": "One Shot (feat. Dry)",
+   "duration": 206,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/a48a99f7fd9c42d9de770de4543b4b86/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:72717414",
+   "artist": "GIMS",
+   "title": "Ça marche (feat. The Shin Sekaï)",
+   "duration": 221,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/a48a99f7fd9c42d9de770de4543b4b86/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:72717415",
+   "artist": "GIMS",
+   "title": "Epuisé",
+   "duration": 225,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/a48a99f7fd9c42d9de770de4543b4b86/250x250-000000-80-0-0.jpg"
+  },
+  {
+   "id": "dz:72717420",
+   "artist": "GIMS",
+   "title": "Bella",
+   "duration": 226,
+   "cover": "https://cdn-images.dzcdn.net/images/cover/a48a99f7fd9c42d9de770de4543b4b86/250x250-000000-80-0-0.jpg"
+  }
+ ]
+]

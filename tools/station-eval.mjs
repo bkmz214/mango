@@ -41,10 +41,11 @@ import path from 'node:path'
 import { openCatalog, listWithVectors } from './catalog.mjs'
 import { matrixFor, centerVector } from './vector-cache.mjs'
 import { buildProfile, rankCatalog, TEMPO_FILTER_BPM } from './wave-catalog.mjs'
-import { catalogGenrePool } from './station-taste.mjs'
+import { activityPool, sleepPool } from './station-selection.mjs'
 import { calmAxis, heavyAxis, negateAxis, orthogonalAxis, rankedByEnergy, rankedByAxis } from './energy-axis.mjs'
 import { ACTIVITIES, tempoBand } from './stations-spec.mjs'
 import { trackKey } from './rank.mjs'
+import { parseEvalNow } from './wave-eval.mjs'
 
 // --- пороги приёмки -------------------------------------------------------
 // Менять только вместе с CONSTRAINTS.md: порог, понижённый молча, — это
@@ -174,13 +175,13 @@ export function buildStations(db, { profile, tempo, top = 60, limit = 0 } = {}) 
   )
   let m = null
   try { m = matrixFor(db) } catch { m = null }
+  const byId = new Map(m?.meta.map(t => [t.id,t.genre]) || [])
   const out = []
   for (const a of ACTIVITIES) {
     const genres = a.genres.filter((g) => genresHave.has(g.toLowerCase()))
     if (!genres.length) continue
     const axisVec = m ? axisFor(a.axis || null, m) : null
-    // Узкий жанровый пул снимаем — как в сервере: иначе выдача пустая.
-    const genreFilter = axisVec && catalogGenrePool(db, genres) < 200 ? null : genres
+    // Hub сохраняет жанровый фильтр даже при небольшом числе кандидатов.
     let skipIds = null
     const skipN = Number(a.skip) || 0
     if (axisVec && skipN > 0 && m) {
@@ -203,8 +204,8 @@ export function buildStations(db, { profile, tempo, top = 60, limit = 0 } = {}) 
     try {
       rows = rankCatalog(db, {
         profile: rankProfile,
-        limit: top + (skipIds ? skipIds.size : 0),
-        genres: genreFilter,
+        limit: Math.max(2 * top, top + (skipIds ? skipIds.size : 0)),
+        genres,
         seedCentered: Boolean(axisVec),
         excludeIds: skipIds || new Set(),
         tempoMults,
@@ -218,6 +219,13 @@ export function buildStations(db, { profile, tempo, top = 60, limit = 0 } = {}) 
     } catch (e) {
       rows = []
     }
+    const bpm = t => bpmOf(tempo,t)
+    rows = activityPool(rows.map(t => ({ ...t, genre: byId.get(t.id) })), genres, bpm)
+    if (a.name === 'Для сна') {
+      const eligible = sleepPool(rows, bpm)
+      const ids = new Set(eligible.map(t => t.id))
+      rows = eligible.concat(sleepPool(m?.meta || [], bpm).filter(t => !ids.has(t.id)))
+    }
     out.push({
       id: 'activity:' + a.name,
       name: a.name,
@@ -226,9 +234,7 @@ export function buildStations(db, { profile, tempo, top = 60, limit = 0 } = {}) 
       genres,
       axis: a.axis || null,
       core: a.core || null,
-      // Жанровый фильтр снят намеренно (узкий пул) — тогда метрика «вне
-      // жанра» бессмысленна и порог к ней не применяется.
-      genreFilter: Boolean(genreFilter),
+      genreFilter: true,
     })
   }
   return out
@@ -279,7 +285,7 @@ export function measureStation(st, tempo, { genreOf }) {
     n: st.rows.length,
     tempo: st.tempo || null,
     axis: st.axis,
-    core: st.core || null,
+    core: core.length ? core : null,
     inBand: band ? (counts.ok / n) : null,
     calmLeak: band ? (counts.calm / n) : null,
     p10Bpm: bpms.length ? bpms[Math.floor(bpms.length * 0.1)] : null,
@@ -323,6 +329,7 @@ export function evaluate(db, events, { now = Date.now(), tempo = new Map(), top 
   }
   const fails = []
   for (const r of rows) {
+    if (!r.n) fails.push(`${r.name}: нет подходящих треков в каталоге`)
     const band = r.tempo ? { target: r.tempo } : null
     if (r.inBand !== null && r.inBand < LIMITS.inBand) {
       fails.push(`${r.name}: в темповом окне ${(r.inBand * 100).toFixed(0)} % < ${(LIMITS.inBand * 100).toFixed(0)} %`)
@@ -405,7 +412,7 @@ if (process.argv[1] && process.argv[1].endsWith('station-eval.mjs')) {
   const tempoPath = arg('tempo', 'data/tempo.json')
   const top = Number(arg('top', '60')) || 60
   const nowRaw = arg('now', '')
-  const now = nowRaw ? Date.parse(nowRaw) : Date.now()
+  const now = nowRaw ? parseEvalNow(nowRaw) : Date.now()
   const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')) } catch { return null } }
   const raw = readJson(eventsPath)
   const events = Array.isArray(raw) ? raw : ((raw && raw.events) || [])

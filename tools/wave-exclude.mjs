@@ -1,3 +1,5 @@
+import { playedRatio } from './rank.mjs';
+
 /**
  * Догрузка волны: фронт перечисляет, что уже в очереди, а хаб вычитает это
  * из новой порции. Хаб ранжирует детерминированно, поэтому без такого списка
@@ -38,4 +40,39 @@ export function dropExcluded(list, excluded) {
 /** Сколько просить у ранжировщика: с фильтром нужен запас, иначе порция выйдет короткой. */
 export function waveWant(limit, excluded) {
   return excluded ? Math.min(50, limit * 2) : limit;
+}
+
+/**
+ * Набор услышанных id для фильтра волны (окно days дней; days == null — вся история).
+ *
+ * Отличие от «смотрим только на последнее событие»: если трек в этом окне
+ * реально дослушали (finish с долей >= 0.5) или лайкнули, последующий одиночный
+ * скип НЕ возвращает его в волну — человек его уже получил. Для обычного start
+ * без дослушивания прежнее правило сохранено: скип не является прослушиванием,
+ * и если последнее событие — скип, трек остаётся в игре. Дизлайк исключает всегда.
+ */
+export function heardIdsFromEvents(events, { now = Date.now(), days = 14, resolveId } = {}) {
+  const dayMs = 86400000
+  const byId = new Map()
+  for (const ev of events || []) {
+    if (!ev || ev.preview || ev.technical) continue
+    const id = resolveId ? resolveId(ev) : (Number(ev.catalogId) || 0)
+    if (!id) continue
+    const type = String(ev.type || ev.kind || '')
+    const ts = Number(ev.ts) || 0
+    if (!byId.has(id)) byId.set(id, { dislike: false, goodTs: 0, last: null })
+    const item = byId.get(id)
+    if (type === 'dislike') item.dislike = true
+    if (!item.last || ts >= item.last.ts) item.last = { type, ts }
+    if (type === 'like' || (type === 'finish' && (playedRatio(ev) == null || playedRatio(ev) >= 0.5))) {
+      if (ts >= item.goodTs) item.goodTs = ts
+    }
+  }
+  const out = new Set()
+  for (const [id, item] of byId) {
+    if (item.dislike) { out.add(id); continue }
+    if (days != null && item.goodTs && now - item.goodTs < days * dayMs) { out.add(id); continue }
+    if (item.last && item.last.type !== 'skip' && (days == null || now - item.last.ts < days * dayMs)) out.add(id)
+  }
+  return out
 }

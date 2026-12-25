@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { waveKeyOf, excludeSetOfParams, dropExcluded, waveWant } from './wave-exclude.mjs';
+import { waveKeyOf, excludeSetOfParams, dropExcluded, waveWant, heardIdsFromEvents } from './wave-exclude.mjs';
 
 const params = (qs) => new URLSearchParams(qs);
 
@@ -55,4 +55,22 @@ test('waveWant: с фильтром просит запас, но не боль�
   assert.equal(waveWant(24, null), 24);
   assert.equal(waveWant(24, new Set(['x'])), 48);
   assert.equal(waveWant(40, new Set(['x'])), 50);
+});
+
+test('heardIdsFromEvents: поздний скип не возвращает дослушанный трек, но скип без дослушивания — не прослушивание', () => {
+  const now = 10 * 86400000;
+  const D = 86400000;
+  const ev = (type, daysAgo, extra = {}) => ({ type, ts: now - daysAgo * D, ...extra });
+  // start 5 дней назад, скип 1 день назад: как и раньше, остаётся в игре.
+  assert.equal(heardIdsFromEvents([ev('start', 5, { catalogId: 1 }), ev('skip', 1, { catalogId: 1 })], { now, days: 14 }).has(1), false);
+  // Дослушал 5 дней назад, вчера смахнул скипом: не возвращаем услышанное.
+  const afterFinish = heardIdsFromEvents([ev('finish', 5, { catalogId: 2, pos: 100, dur: 120 }), ev('skip', 1, { catalogId: 2 })], { now, days: 14 });
+  assert.equal(afterFinish.has(2), true);
+  // Лайк тоже не отменяется поздним скипом.
+  assert.equal(heardIdsFromEvents([ev('like', 3, { catalogId: 3 }), ev('skip', 1, { catalogId: 3 })], { now, days: 14 }).has(3), true);
+  // Дослушивание 20 дней назад вне окна 14 дней + скип вчера — уже можно предлагать.
+  assert.equal(heardIdsFromEvents([ev('finish', 20, { catalogId: 4, ratio: 1 }), ev('skip', 1, { catalogId: 4 })], { now, days: 14 }).has(4), false);
+  // Дизлайк держится без окна, превью не считается прослушиванием.
+  assert.equal(heardIdsFromEvents([ev('dislike', 40, { catalogId: 5 })], { now, days: 14 }).has(5), true);
+  assert.equal(heardIdsFromEvents([ev('start', 1, { catalogId: 6, preview: true })], { now, days: 14 }).has(6), false);
 });

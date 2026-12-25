@@ -19,7 +19,29 @@
 // Громкий край оси спокойствия и ось тяжести — разные направления (косинус
 // 0.28), поэтому «Вечеринка» и «Тяжёлое» разводятся только вместе с
 // вычитанием: на одной оси обе набирали хардтекк.
+export function sleepCandidate(track, genres) {
+  if (!track.artist?.trim() || !track.title?.trim() || !genres.length) return false
+  if (!genres.every(g => /^(ambient|new age|sleep|meditation|instrumental)$/i.test(g))) return false
+  if (track.genre && !genres.some(g => g.toLowerCase() === track.genre.toLowerCase())) return false
+  if ([track.artist, track.title].some(s => /^(unknown.*|неизвест.*|untitled|n\/a|[-?]+)$/i.test(s.trim()))) return false
+  const text = [track.artist,track.title,track.album,track.genre].join(' ')
+  if (/rock|metal|hard|core|techno|trance|dubstep|phonk|drum|bass|remix|speed|dance|рок|метал|хард|рейв|фонк|edm|industrial|punk|rave|trap|house|breakbeat/i.test(text)) return false
+  if (/aggress|scream|thrash|mosh|distort|bring me the horizon|nightcore|breakcore|гитар|крик|панк|техно|транс|драйв/i.test(text)) return false
+  if (track.bpm != null && !(Number(track.bpm) > 0 && Number(track.bpm) <= 95)) return false
+  return /\b(sleep|calm|meditation|ambient|lullaby|quiet|soft piano|relaxing|relaxation|relax)\b|колыбельн|для сна|медитац/i.test(track.title)
+}
+
 export const ACTIVITIES = [
+  {name:'Для чтения',axis:'calm',genres:['Classical','Instrumental'],tempo:70},
+  {name:'Пробежка',axis:null,genres:['Drum & Bass','Dance','Electronic'],tempo:170},
+  {name:'В дорогу',axis:null,genres:['Alternative','Indie Pop','Rock'],tempo:116},
+  {name:'Доброе утро',axis:null,genres:['Pop','Acoustic','Folk'],tempo:102},
+  {name:'Мечтательное',axis:'calm',genres:['Ambient','Dream Pop','Downtempo'],tempo:82},
+  {name:'Лёгкая грусть',axis:'calm',genres:['Singer/Songwriter','Blues','Alternative'],tempo:72},
+  {name:'Романтика',axis:null,genres:['R&B/Soul','Soul','Jazz'],tempo:84},
+  {name:'Радость',axis:'party',genres:['Pop','Disco','Funk'],tempo:118},
+  { name: 'Ностальгия', axis: null, genres: [], yearFrom: 1970, yearTo: 2009 },
+  {name:'Вдохновение',axis:null,genres:['Soundtrack','Classical','New Age'],tempo:96},
   // tempo — целевой темп для мягкой добавки (см. TEMPO_BONUS_MAX). Он нужен
   // только станциям, где «быстрее/медленнее» и есть смысл занятия: тренировка
   // и вечеринка. Сну и работе темп ничего не добавляет — их разводит ось.
@@ -36,7 +58,7 @@ export const ACTIVITIES = [
   // трип-хоп, даунтемпо. «Lamb — overkill» (161 BPM по замеру, но пульс
   // октавно неоднозначен, на слух ~80) пришёл именно оттуда.
   { name: 'Для тренировки', axis: null, tempo: 150, genres: ['Hardcore', 'Fitness & Workout', 'Techno', 'Dance'], core: ['Hardcore', 'Techno'] },
-  { name: 'Для сна', axis: 'calm', genres: ['Ambient', 'New Age', 'Easy Listening', 'Instrumental'] },
+  { name: 'Для сна', axis: 'calm', genres: ['Ambient', 'New Age', 'Sleep', 'Meditation', 'Instrumental'] },
   // skip 150: без него станция брала тот же лоу-фай, что «Для сна» — 20
   // треков из 40 совпадали, пулы пересекаются на Instrumental и Ambient.
   // С skip=150 пересечений нет ни со «Сном», ни со «Спокойным», и остаётся

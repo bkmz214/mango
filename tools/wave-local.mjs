@@ -15,6 +15,28 @@
 /** Потолок доли библиотеки. Выше половины волна начнёт повторяться. */
 export const LOCAL_SHARE_MAX = 0.6
 
+import { eventWeight, trackKey } from './rank.mjs'
+import { sessionEvents } from './session-context.mjs'
+
+// Мягкое понижение без удаления: при нехватке кандидатов очередь не опустеет.
+export function deferSkipped(rows, events, now = Date.now(), personal = false) {
+  const counts = new Map()
+  const recent = events.filter(e => e && !e.preview && !e.technical && e.ts <= now && now - e.ts < 7 * 86400000)
+  const since = personal ? sessionEvents(recent, now)[0]?.ts : undefined
+  for (const e of recent.sort((a,b) => a.ts - b.ts)) {
+    const key = trackKey(e.artist, e.title)
+    if (e.type === 'like' || e.type === 'finish') counts.delete(key)
+    else if (e.type === 'skip' && eventWeight(e) < 0) counts.set(key, (counts.get(key) || 0) + (e.ts >= since ? 2 : 1))
+  }
+  const first = [], later = []
+  for (const row of rows) {
+    const count = counts.get(trackKey(row.artist, row.title)) || 0
+    if (count >= 2) later.push(row)
+    else first.push(row)
+  }
+  return first.concat(later)
+}
+
 /** Доля по умолчанию: четверть слотов. */
 export const LOCAL_SHARE_DEFAULT = 0.25
 

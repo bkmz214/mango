@@ -130,6 +130,29 @@ test('buildClusters ограничивает samples через perCluster', (t)
   for (const c of clusters) assert.ok(c.samples.length <= 2);
 });
 
+test('точное совпадение импортированной записи и больший вес лайка', async t => {
+  const {matchTasteTracks} = await import('./onboarding.mjs');
+  const db = tempDb(t, [{artist:'X',title:'One',vec:vec([1,0,0])},{artist:'Y',title:'Two',vec:vec([0,1,0])}]);
+  const rows = db.prepare('SELECT id,artist,title FROM tracks ORDER BY id').all();
+  assert.equal(matchTasteTracks([...rows,rows[0]],rows).length,1);
+  assert.equal(matchTasteTracks(rows,[{artist:'Z',title:'One'}]).length,0);
+  const p = buildOnboardingProfile(db,{likedIds:[rows[0].id],playlistIds:rows.map(r=>r.id)});
+  assert.ok(p.vec[0] > p.vec[1]);
+  assert.equal(p.evidence,2);
+});
+
+test('выбор записи учитывает точный ID версии без повторного голоса', t => {
+  const db = tempDb(t, [
+    { artist: 'A', title: 'Song (Original)', vec: vec([1, 0, 0]) },
+    { artist: 'A', title: 'Song (Nightcore)', vec: vec([0, 1, 0]) },
+  ]);
+  const id = db.prepare('SELECT id FROM tracks WHERE title = ?').get('Song (Nightcore)').id;
+  const profile = buildOnboardingProfile(db, { trackIds: [id, id, -1] });
+  assert.equal(profile.evidence, 1);
+  assert.equal(profile.vec[1], 1);
+  assert.equal(profile.vec[0], 0);
+});
+
 test('buildOnboardingProfile: пустой выбор даёт null', (t) => {
   const db = tempDb(t, [{ artist: 'A', title: 'a', vec: vec([1, 0, 0]) }]);
   for (const choice of [null, {}, { clusterIds: [], artists: [] }]) {

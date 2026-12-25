@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { rmSync } from 'node:fs';
 import {
   eventWeight, playedRatio, dislikedTracks, dislikedArtistCounts, annotateSkips,
-  SKIP_STEPS, skipWeight, rankMix, trackKey, ARTIST_DISLIKE_BAN, localDateKey, SKIP_IGNORE_SEC,
+  SKIP_STEPS, skipWeight, skipPenalties, rankMix, trackKey, ARTIST_DISLIKE_BAN, localDateKey, SKIP_IGNORE_SEC,
 } from './rank.mjs';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
 import { rankCatalog } from './wave-catalog.mjs';
@@ -82,7 +82,8 @@ test('eventWeight: скип после половины — не сигнал', 
 
 test('eventWeight: finish масштабируется долей, like — нет', () => {
   assert.equal(eventWeight({ type: 'finish', ratio: 1 }), 1);
-  assert.equal(eventWeight({ type: 'finish', ratio: 0.6 }), 0.8);
+  assert.equal(eventWeight({ type: 'finish', ratio: 0.6 }), 0.3);
+  assert.equal(eventWeight({ type: 'finish', ratio: 0.8 }), 0.8);
   assert.equal(eventWeight({ type: 'finish' }), 1);
   assert.equal(eventWeight({ type: 'like', ratio: 0.1 }), 2);
 });
@@ -243,7 +244,7 @@ test('быстрый скип: start не весит, скип остаётся 
   assert.ok(eventWeight(start) + eventWeight(skip) < 0);
 });
 
-test('долгое прослушивание: start весит как раньше', () => {
+test('пропуск после 15% трека: старт не перевешивает отказ', () => {
   const events = [
     { ts: 1000, type: 'start', artist: 'Hardstyle', title: 'Banger', pos: 0 },
     { ts: 31000, type: 'skip', artist: 'Hardstyle', title: 'Banger', pos: 30, dur: 200 },
@@ -251,7 +252,9 @@ test('долгое прослушивание: start весит как рань�
   const out = annotateSkips(events, 60000);
   const start = out.find((e) => e.type === 'start');
   assert.equal(start.quickSkip, undefined);
-  assert.equal(eventWeight(start), 0.15);
+  assert.equal(eventWeight(events[0]), 0.15, 'исходный журнал не изменяется');
+  assert.equal(eventWeight(start), 0);
+  assert.equal(out.reduce((sum,e) => sum + eventWeight(e), 0), SKIP_STEPS[0]);
 });
 
 test('порог быстрого скипа: 4.9 с — пролистал, 5.1 с — слушал', () => {
@@ -292,4 +295,38 @@ test('поздний start не отменяет ранний: берётся б
   const starts = out.filter((e) => e.type === 'start');
   assert.equal(starts[0].quickSkip, undefined, 'старый start не трогаем');
   assert.equal(starts[1].quickSkip, true, 'обнуляется тот, что перед скипом');
+});
+
+test('skipPenalties: погашенные, быстрые и старые скипы не штрафуются, повторы ограничены потолком', () => {
+  const now = 50 * 86400000;
+  const D = 86400000;
+  // Погашенный дослушиванием скип.
+  const forgiven = [
+    { type: 'skip', ts: now - 2 * D, artist: 'A', title: 'One', pos: 10, dur: 200 },
+    { type: 'finish', ts: now - 1 * D, artist: 'A', title: 'One', pos: 180, dur: 200 },
+  ];
+  assert.equal(skipPenalties(forgiven, now).size, 0);
+  // Быстрый скип (<5 с).
+  assert.equal(skipPenalties([{ type: 'skip', ts: now - 3600000, artist: 'A', title: 'One', pos: 2, dur: 200 }], now).size, 0);
+  // Старый скип за окном 45 дней.
+  assert.equal(skipPenalties([{ type: 'skip', ts: now - 60 * D, artist: 'A', title: 'One', pos: 10, dur: 200 }], now).size, 0);
+  // Одиночный скип мягче повторного, но оба в пределах потолка 0.25.
+  const one = skipPenalties([{ type: 'skip', ts: now - 3600000, artist: 'A', title: 'One', pos: 10, dur: 200 }], now);
+  const many = skipPenalties([
+    { type: 'skip', ts: now - 5 * D, artist: 'A', title: 'One', pos: 10, dur: 200 },
+    { type: 'skip', ts: now - 2 * D, artist: 'A', title: 'One', pos: 10, dur: 200 },
+    { type: 'skip', ts: now - 3600000, artist: 'A', title: 'One', pos: 10, dur: 200 },
+  ], now);
+  const pOne = one.get(trackKey('A', 'One')) || 0;
+  const pMany = many.get(trackKey('A', 'One')) || 0;
+  assert.ok(pOne > 0.02 && pOne < 0.25, `одиночный штраф в разумных пределах: ${pOne}`);
+  assert.ok(pMany > pOne && pMany <= 0.25, `повторный больше, но не выше потолка: ${pMany}`);
+  // Два старых скипа (40 дней назад, но в окне 45) держат минимальный штраф, один — уже почти растаял.
+  const agedTwo = skipPenalties([
+    { type: 'skip', ts: now - 40 * D, artist: 'A', title: 'One', pos: 10, dur: 200 },
+    { type: 'skip', ts: now - 39 * D, artist: 'A', title: 'One', pos: 10, dur: 200 },
+  ], now);
+  const agedOne = skipPenalties([{ type: 'skip', ts: now - 40 * D, artist: 'A', title: 'One', pos: 10, dur: 200 }], now);
+  assert.ok((agedTwo.get(trackKey('A', 'One')) || 0) >= 0.12, 'порог для повторного скипа');
+  assert.ok((agedOne.get(trackKey('A', 'One')) || 0) < 0.12, 'одиночный старый скип ниже порога');
 });

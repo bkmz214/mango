@@ -156,7 +156,8 @@
 }
 
 .set-hw-opt.on {
-  border-color: var(--orange);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-2));
 }
 
 .set-hw-opt.off {
@@ -190,7 +191,8 @@
 
 .set-hw-opt-on {
   font-size: 11.5px;
-  color: var(--orange);
+  color: color-mix(in srgb, var(--accent) 70%, white);
+  flex-wrap: wrap;
 }
 
 .set-hw-opt-progress,

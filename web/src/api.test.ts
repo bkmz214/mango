@@ -1,9 +1,11 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   HUB_BASE,
   hubAudioUrl,
+  hubListen,
   hubPlayUrl,
   hubScStreamUrl,
+  hubWarm,
   hubImg,
   featureKey,
   aiKeyOf,
@@ -219,5 +221,28 @@ describe('rankByTitle', () => {
     const bare = {}
     const named = { title: 'fatalism' }
     expect(rankByTitle([bare, named], 'fatalism')[0]).toBe(named)
+  })
+})
+
+describe('hubWarm качество и hubListen technical', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('hubWarm передаёт выбранное качество q', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => '{"ready":true}' })
+    vi.stubGlobal('fetch', fetchMock)
+    await hubWarm('Thomas Mraz', 'Song', 'abc123XYZ09', 'eco')
+    const url = new URL(String(fetchMock.mock.calls[0][0]))
+    expect(url.pathname).toBe('/yt-warm')
+    expect(url.searchParams.get('q')).toBe('eco')
+    expect(url.searchParams.get('ytId')).toBe('abc123XYZ09')
+  })
+
+  it('hubListen передаёт technical: true только для технических событий', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => 'ok' })
+    vi.stubGlobal('fetch', fetchMock)
+    await hubListen({ type: 'skip', artist: 'A', title: 'B', technical: true })
+    await hubListen({ type: 'skip', artist: 'A', title: 'B' })
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).technical).toBe(true)
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body)).technical).toBeUndefined()
   })
 })

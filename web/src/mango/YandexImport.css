@@ -1,0 +1,39 @@
+.ym-transfer, .ym-progress, .ym-transfer fieldset {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 0;
+}
+.ym-transfer { width: min(100%, 710px); font-size: 14px; overflow-wrap: anywhere; }
+.ym-transfer .ym-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ym-transfer > form .field { flex: 1 1 270px; min-width: 0; }
+.ym-transfer button:disabled { opacity: .55; cursor: default; }
+.ym-transfer .ym-caption, .ym-transfer small { color: var(--txt-2); font-size: 13px; line-height: 1.45; }
+.ym-transfer .ym-caption button, .ym-transfer summary { color: var(--accent); cursor: pointer; }
+.ym-transfer [role="alert"] { color: var(--orange); }
+.ym-transfer progress { width: 100%; height: 8px; }
+.ym-transfer details { max-height: 180px; overflow: auto; line-height: 1.65; }
+.ym-progress { padding: 16px; border-radius: var(--r-md); background: var(--card); }
+.ym-transfer input, .ym-transfer progress { accent-color: var(--accent); }
+.ym-transfer dialog {
+  margin: auto;
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100vh - 40px);
+  padding: clamp(16px, 4vw, 24px);
+  background: var(--card);
+  color: var(--txt);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+}
+.ym-transfer dialog::backdrop { background: rgb(0 0 0 / 58%); }
+.ym-transfer dialog h2 { font-size: 21px; line-height: 1.25; margin-bottom: 5px; }
+.ym-transfer dialog fieldset { margin: 18px 0; }
+.ym-transfer dialog fieldset fieldset { margin: 0; border-block: 1px solid var(--line); padding: 12px 0; }
+.ym-transfer dialog legend { font-weight: 600; padding-right: 10px; }
+.ym-transfer dialog label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.ym-transfer .ym-choice { padding: 14px; border: 1px solid var(--line-2); border-radius: var(--r-md); }
+.ym-transfer .ym-choice:has(:checked) { border-color: var(--accent); background: var(--selection); }
+.ym-transfer small { display: block; margin-top: 4px; }
+.ym-transfer input[type="number"] { width: 108px; margin-left: auto; }
+.ym-transfer dialog form > .ym-row { justify-content: flex-end; margin-top: 18px; }

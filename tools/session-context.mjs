@@ -86,7 +86,7 @@ const firstArtist = (s) => String(s || '').split(',')[0].trim()
  */
 export function sessionEvents(events = [], now = Date.now(), { gapMs = SESSION_GAP_MS } = {}) {
   const list = (Array.isArray(events) ? events : [])
-    .filter((e) => e && Number.isFinite(Number(e.ts)) && Number(e.ts) > 0)
+    .filter((e) => e && !e.preview && !e.technical && Number(e.ts) > 0 && Number(e.ts) <= now)
   if (!list.length) return []
   const sorted = list.slice().sort((a, b) => Number(a.ts) - Number(b.ts))
   const lastTs = Number(sorted[sorted.length - 1].ts)
@@ -157,9 +157,15 @@ export function sessionState(rows = [], now = Date.now(), opts = {}) {
   const bannedArtists = new Set()
   if (quick.length) {
     const perArtist = new Map()
-    for (const r of quick) {
+    for (const r of [...list].sort((a,b) => a.ts - b.ts)) {
       const a = normKey(firstArtist(r.artist))
       if (!a) continue
+      if (r.type === 'like' || (r.type === 'finish' && r.weight > 0)) {
+        perArtist.delete(a)
+        bannedArtists.delete(a)
+        continue
+      }
+      if (r.type !== 'skip' || !r.quickSkip) continue
       const n = (perArtist.get(a) || 0) + 1
       perArtist.set(a, n)
       if (n >= artistBan) bannedArtists.add(a)
@@ -167,7 +173,7 @@ export function sessionState(rows = [], now = Date.now(), opts = {}) {
   }
 
   if (!accepted.length) {
-    return { ...empty, quickSkips: quick.length, tracks: list.length, bannedArtists, lastTs }
+    return { ...empty, explore: quick.length >= steerMin ? .5 : 0, quickSkips: quick.length, tracks: list.length, bannedArtists, lastTs }
   }
 
   // Центроид принятых с затуханием: «сейчас» весит больше, чем полчаса назад.
@@ -236,7 +242,10 @@ export function sessionState(rows = [], now = Date.now(), opts = {}) {
 
   // Доверие к сессии: сколько принятых треков, насколько они цельные и —
   // главное — насколько принятие перевешивает отказы.
-  const volume = Math.min(1, accepted.length / Math.max(1, fullTracks))
+  // Лайк и дослушивание одной песни не подтверждают направление дважды.
+  const confirmed = new Set(accepted.filter(r => r.track && r.track !== '|' &&
+    (r.type === 'like' || r.type === 'finish') && now - r.ts <= tauMs).map(r => r.track))
+  const volume = Math.min(1, (accepted.length + (confirmed.size >= 2 ? 2 : 0)) / Math.max(1, fullTracks))
   const focus = 0.5 + 0.5 * coherence
   // Доля принятия в общем сигнале сессии. Без неё нормированный вектор весил
   // полные проценты даже там, где положительного сигнала почти нет. На живой

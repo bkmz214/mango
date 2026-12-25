@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Mango Music",
-  "version": "0.1.0",
+  "version": "2.0.13",
   "identifier": "com.bkmz214.mangomusic",
   "build": {
     "beforeBuildCommand": "npm run build",
@@ -13,6 +13,9 @@
       "csp": null
     },
     "withGlobalTauri": true
+  },
+  "plugins": {
+    "updater": { "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZERkNCQzFFNDkyQzdFMDAKUldRQWZpeEpIcno4L2FjTkdmVWxYYzZJcDRpWEhaQjFGaUdzMktIMSs3RGk5UHlxeHZUOVg0TU8K", "endpoints": ["https://github.com/bkmz214/mango/releases/latest/download/latest.json"], "requireSignedVersion": true }
   },
   "bundle": {
     "active": true,
@@ -28,20 +31,30 @@
     "resources": {
       "../../build/mango-hub.exe": "mango-hub.exe",
       "../../build/embedder/mango-embedder/": "embedder/",
-      "../../embedder/models/": "embedder/models/",
       "../../bin/": "bin/",
       "../../navidrome.exe": "navidrome.exe",
       "../../navidrome-seed.db": "navidrome-seed.db",
       "../../seeds.txt": "seeds.txt",
       "../../embedder/requirements-torch.txt": "embedder/requirements-torch.txt",
       "../../data/tempo.json": "tempo-seed.json",
-      "../../tools/yt-extract.py": "yt-extract.py"
+      "../../tools/yt-extract.py": "yt-extract.py",
+      "../../tools/yt-extract-webm.py": "yt-extract-webm.py"
     },
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "compression": "lzma",
-        "installerHooks": "installer-hooks.nsh"
+        "compression": "zlib",
+        "languages": ["Russian", "English"],
+        "customLanguageFiles": {
+          "Russian": "installer/Russian.nsh",
+          "English": "installer/English.nsh"
+        },
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "installer/vinyl-hd.bmp",
+        "headerImage": "installer/wave-hd.bmp",
+        "uninstallerHeaderImage": "installer/wave-hd.bmp",
+        "installerHooks": "installer/Mango.nsh"
       }
     }
   }

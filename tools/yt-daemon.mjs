@@ -78,6 +78,7 @@ export function createExtractor({ python, script, env = {}, idleMs = IDLE_MS } =
         reject(new Error('экстрактор не стартовал'))
       }, 30000)
       rl.on('line', (line) => {
+        if (my !== gen) return
         let msg
         try { msg = JSON.parse(line) } catch { return }
         if (msg.ready) { clearTimeout(timer); resolve(true); return }
@@ -88,6 +89,7 @@ export function createExtractor({ python, script, env = {}, idleMs = IDLE_MS } =
       // трогать новый, иначе его 'exit' гасит только что запущенный.
       c.on('exit', () => {
         clearTimeout(timer)
+        if (my !== gen) return
         const pend = waiting.splice(0)
         for (const job of pend) job({ ok: false, error: 'экстрактор упал' })
         if (my === gen) { cleanup(); reject(new Error('экстрактор упал')) }
@@ -112,16 +114,27 @@ export function createExtractor({ python, script, env = {}, idleMs = IDLE_MS } =
     if (busy || !queue.length) return
     const job = queue.shift()
     busy = true
+    let settled = false
     const settle = (msg) => {
+      if (settled) return
+      settled = true
+      job.signal?.removeEventListener('abort', job.cancel)
       // busy снимается ДО resolve: иначе вызывающий код ещё кадр видит занятость.
       busy = false
       touchIdle()
       job.resolve(msg)
       pump()
     }
+    job.interrupt = () => {
+      // Только текущий запрос владеет процессом. Остальная очередь сохраняется.
+      cleanup()
+      waiting.shift()?.({ ok: false, cancelled: true })
+      settle({ ok: false, cancelled: true })
+    }
     Promise.resolve()
-      .then(() => start())
+      .then(() => !settled && start())
       .then(() => new Promise((res) => {
+        if (settled) return res(null)
         let done = false
         const limit = timeoutFor(job.req)
         const timer = setTimeout(() => {
@@ -153,9 +166,18 @@ export function createExtractor({ python, script, env = {}, idleMs = IDLE_MS } =
 
   return {
     /** { id } или { artist, title } -> { ok, url, ext, id, ms, error } */
-    extract(req) {
+    extract(req, signal) {
       return new Promise((resolve) => {
-        queue.push({ req, resolve })
+        const job = { req, resolve, signal }
+        if (signal?.aborted) return resolve({ ok: false, cancelled: true })
+        job.cancel = () => {
+          if (job.interrupt) return job.interrupt()
+          const index = queue.indexOf(job)
+          if (index >= 0) queue.splice(index, 1)
+          resolve({ ok: false, cancelled: true })
+        }
+        signal?.addEventListener('abort', job.cancel, { once: true })
+        queue.push(job)
         pump()
       })
     },

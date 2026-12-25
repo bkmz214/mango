@@ -81,6 +81,9 @@ def gpu_dir(frozen: bool | None = None, app_dir: pathlib.Path | None = None,
             here: pathlib.Path | None = None) -> pathlib.Path:
     """Куда ставится torch. В бандле __file__ лежит в embedder/_internal, а хаб
     кладёт .venv-gpu рядом с exe — поэтому в замороженном режиме считаем от APP_DIR."""
+    override = os.environ.get('EMBEDDER_GPU_DIR')
+    if override:
+        return pathlib.Path(override)
     is_frozen = FROZEN if frozen is None else frozen
     base = (app_dir or APP_DIR) if is_frozen else (here or HERE)
     return base / ".venv-gpu"
@@ -217,18 +220,6 @@ class MuqEmbedder:
             print(f"embedder: torch {torch.cuda.get_device_name(0)} (без текстовой башни)", flush=True)
         else:
             print("embedder: torch cpu (без текстовой башни)", flush=True)
-        # Прогрев: первый инференс компилирует CUDA-ядра и стоит ~16 с.
-        # Пользователь не должен платить это на первом же треке.
-        try:
-            dummy = torch.zeros(1, CLIP_SAMPLES, device=self.device)
-            t0 = time.time()
-            with torch.no_grad():
-                self.model.extract_audio_latents(dummy)
-            if self.device == "cuda":
-                torch.cuda.synchronize()
-            print(f"embedder: прогрев {time.time() - t0:.1f} с", flush=True)
-        except Exception as err:  # noqa: BLE001 — прогрев не критичен
-            print(f"embedder: прогрев не удался: {err}", flush=True)
 
     def embed(self, audio: bytes) -> list[float]:
         import torch
@@ -294,15 +285,6 @@ class OnnxEmbedder:
         self.model = ort.InferenceSession(str(self.path), sess_options=opts, providers=["CPUExecutionProvider"])
         self.input_name = self.model.get_inputs()[0].name
         print(f"embedder: onnx {self.path.name}, потоков {threads}", flush=True)
-        # Прогрев: первый прогон поднимает арены и оптимизации графа.
-        try:
-            import numpy as _np
-
-            t0 = time.time()
-            self.model.run(None, {self.input_name: _np.zeros((1, CLIP_SAMPLES), dtype="float32")})
-            print(f"embedder: прогрев {time.time() - t0:.1f} с", flush=True)
-        except Exception as err:  # noqa: BLE001 — прогрев не критичен
-            print(f"embedder: прогрев не удался: {err}", flush=True)
 
     def embed(self, audio: bytes) -> list[float]:
         import numpy as np
@@ -450,8 +432,17 @@ def get_model():
             app.state.model = OnnxEmbedder(str(onnx_path))
         else:
             model_id = os.environ.get("EMBEDDER_MODEL", MODEL_DEFAULT)
-            app.state.model = MuqEmbedder(model_id, os.environ.get("EMBEDDER_DEVICE"))
+            try:
+                app.state.model = MuqEmbedder(model_id, os.environ.get("EMBEDDER_DEVICE"))
+            except Exception:
+                if not auto_fallback_available():
+                    raise
+                app.state.model = OnnxEmbedder(str(onnx_path))
     return app.state.model
+
+
+def auto_fallback_available() -> bool:
+    return os.environ.get('EMBEDDER_BACKEND', 'auto') == 'auto' and model_path().is_file()
 
 
 def fetch_audio(url: str) -> bytes:
@@ -462,26 +453,55 @@ def cache_path(sha: str) -> pathlib.Path:
     return CACHE_DIR / f"{sha}.json"
 
 
-@app.on_event("startup")
-def warm_up_in_background() -> None:
-    """Грузим модель сразу при старте, в отдельном потоке.
+_last_inference = 0.0
 
-    Загрузка + прогрев CUDA занимают ~25 с. Лучше заплатить это на запуске
-    приложения, чем на первом треке, который пользователь попросил.
-    Ошибка загрузки не валит сервис: /embed попробует ещё раз.
-    """
 
-    def run() -> None:
-        try:
-            model = get_model()
-            with _infer_lock:
-                model.load()
-            app.state.state = "ok"
-        except Exception as err:  # noqa: BLE001 — сервис должен подняться
-            app.state.state = "error"
-            print(f"embedder: прогрев не удался: {err}", flush=True)
+def release_idle(seconds: int) -> bool:
+    # Не ждём окончания расчёта и не выгружаем модель из-под него.
+    if not _infer_lock.acquire(blocking=False):
+        return False
+    try:
+        model = app.state.model
+        if getattr(model, 'model', None) is None or time.monotonic() - _last_inference < seconds:
+            return False
+        model.model = None
+        import gc
+        gc.collect()
+        if isinstance(model, MuqEmbedder) and str(model.device).startswith('cuda'):
+            import torch
+            torch.cuda.empty_cache()
+        return True
+    finally:
+        _infer_lock.release()
 
-    threading.Thread(target=run, daemon=True).start()
+
+@app.on_event('startup')
+def prepare_service() -> None:
+    # Для /healthz нужен выбранный бэкенд, а веса — только при промахе кэша.
+    try:
+        model = get_model()
+        if isinstance(model, OnnxEmbedder) and not model.path.is_file():
+            raise FileNotFoundError(model.path)
+        app.state.state = 'ok'
+    except Exception as err:
+        app.state.state = 'error'
+        print(f'embedder: {err}', flush=True)
+
+    raw = os.environ.get('EMBEDDER_IDLE_SECONDS', '300')
+    seconds = int(raw) if raw.isdecimal() and len(raw) <= 6 else 300
+    stop = app.state.idle_stop = threading.Event()
+
+    def reap() -> None:
+        while not stop.wait(min(seconds, 30)):
+            release_idle(seconds)
+
+    if seconds:
+        threading.Thread(target=reap, daemon=True).start()
+
+
+@app.on_event('shutdown')
+def stop_reaper() -> None:
+    app.state.idle_stop.set()
 
 
 @app.get("/healthz")
@@ -493,6 +513,7 @@ def healthz():
         "device": getattr(model, "device", None),
         "backend": "onnx" if isinstance(model, OnnxEmbedder) else ("torch" if isinstance(model, MuqEmbedder) else None),
         "cached": app.state.cache_hits,
+        'loaded': getattr(model, 'model', None) is not None,
     }
 
 
@@ -512,22 +533,34 @@ def embed_one(url: str) -> dict:
 
     sha = hashlib.sha256(audio).hexdigest();
     path = cache_path(sha)
-    if path.exists():
-        import json
+    with _lock:
+        if path.exists():
+            import json
 
-        data = json.loads(path.read_text(encoding="utf-8"))
-        app.state.cache_hits += 1
-        return {**data, "cached": True}
+            data = json.loads(path.read_text(encoding="utf-8"))
+            app.state.cache_hits += 1
+            return {**data, "cached": True}
 
-    model = app.state.model or get_model()
+    global _last_inference
     t0 = time.time()
-    try:
-        with _infer_lock:
-            vec = model.embed(audio)
-    except Exception as err:  # noqa: BLE001
-        app.state.state = "error"
-        raise HTTPException(status_code=422, detail=f"model: {err}") from err
-    app.state.state = "ok"
+    with _infer_lock:
+        guard_paused()
+        try:
+            model = get_model()
+            try:
+                vec = model.embed(audio)
+            except Exception:
+                if not isinstance(model, MuqEmbedder) or not auto_fallback_available():
+                    raise
+                print('embedder: GPU недоступен, повтор на CPU', flush=True)
+                model = app.state.model = OnnxEmbedder(str(model_path()))
+                vec = model.embed(audio)
+            app.state.state = 'ok'
+        except Exception as err:  # noqa: BLE001
+            app.state.state = 'error'
+            raise HTTPException(status_code=422, detail=f'model: {err}') from err
+        finally:
+            _last_inference = time.monotonic()
 
     payload = {
         "dim": len(vec),

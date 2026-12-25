@@ -21,6 +21,63 @@ def make_client(tmp: pathlib.Path) -> TestClient:
     return TestClient(server.app)
 
 
+def test_packaged_gpu_dir_override(tmp_path, monkeypatch):
+    target = tmp_path / 'embedder' / '.venv-gpu'
+    monkeypatch.setenv('EMBEDDER_GPU_DIR', str(target))
+    assert server.gpu_dir(True, tmp_path / 'build') == target
+
+
+def test_gpu_load_failure_retries_on_cpu(tmp_path, monkeypatch):
+    weights = tmp_path / 'audio.onnx'
+    weights.write_bytes(b'onnx')
+    monkeypatch.setenv('EMBEDDER_BACKEND', 'auto')
+    monkeypatch.setattr(server, 'model_path', lambda: weights)
+    monkeypatch.setattr(server, 'CACHE_DIR', tmp_path)
+    monkeypatch.setattr(server, 'fetch_audio', str.encode)
+    from types import SimpleNamespace
+    monkeypatch.setattr(server.app, 'state', SimpleNamespace(paused=False, cache_hits=0, model=object.__new__(server.MuqEmbedder)))
+    monkeypatch.setattr(server.MuqEmbedder, 'embed', lambda *_: (_ for _ in ()).throw(RuntimeError('CUDA failed')))
+    monkeypatch.setattr(server.OnnxEmbedder, 'embed', lambda *_: [0.25])
+    assert server.embed_one('http://e/1')['vec'] == [0.25]
+    assert server.healthz()['backend'] == 'onnx'
+
+
+def test_lazy_lifecycle(tmp_path, monkeypatch):
+    weights = tmp_path / 'audio.onnx'
+    weights.touch()
+    monkeypatch.setattr(server, 'model_path', lambda: weights)
+    monkeypatch.setattr(server, 'pick_backend', lambda: 'onnx')
+    monkeypatch.setattr(server, 'CACHE_DIR', tmp_path)
+    monkeypatch.setattr(server, 'fetch_audio', str.encode)
+    monkeypatch.setattr(server.app.state, 'model', None)
+    monkeypatch.setattr(server.app.state, 'paused', False)
+    calls = []
+
+    def infer(self, audio):
+        if self.model is None:
+            calls.append(audio)
+            self.model = object()
+        return [0.1] * 512
+
+    monkeypatch.setattr(server.OnnxEmbedder, 'embed', infer)
+    with TestClient(server.app) as client:
+        health = client.get('/healthz').json()
+        assert health['state'] == 'ok' and health['backend'] == 'onnx'
+        assert not health['loaded']
+        url = {'url': 'http://e/1'}
+        assert not client.post('/embed', json=url).json()['cached']
+        assert client.get('/healthz').json()['loaded']
+        assert not server.release_idle(300)
+        with server._infer_lock:
+            assert not server.release_idle(0)
+        assert server.release_idle(0)
+        assert not client.get('/healthz').json()['loaded']
+        assert client.post('/embed', json=url).json()['cached']
+        assert not client.get('/healthz').json()['loaded']
+        assert not client.post('/embed', json={'url': 'http://e/2'}).json()['cached']
+        assert calls == [b'http://e/1', b'http://e/2']
+
+
 def test_embed_returns_vector_of_model_dim():
     with tempfile.TemporaryDirectory() as tmp:
         client = make_client(pathlib.Path(tmp))

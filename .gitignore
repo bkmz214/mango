@@ -5,6 +5,8 @@ web/node_modules/
 # build output
 web/dist/
 web/src-tauri/target/
+embedder/mango-embedder/
+navidrome-seed.db-*
 embedder/.venv/
 # Быстрый режим: torch ставится отдельно от рабочего venv (2.7 ГБ)
 embedder/.venv-gpu/

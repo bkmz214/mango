@@ -1,4 +1,9 @@
 #!/usr/bin/env node
+import './gpu-cleanup-cli.mjs'
+import { gpuCleanup, checkCuda } from './gpu-cleanup.mjs'
+import { updateDiscord } from './discord-presence.mjs'
+import { jobs as youtubeJobs, preview as previewYoutube } from './yt-preview.mjs'
+import { catalogOrBackup, exactRelease, firstArtist, verifiedReserve, searchOnce, reserveHealth, unavailableTracks, searchScImport } from './yt-query.mjs'
 // HTTP-обёртка над Hub для приложения. Порт 4540.
 import { spawn } from 'node:child_process'
 import http from 'node:http'
@@ -6,16 +11,19 @@ import { execFile, execFileSync } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
 import crypto from 'node:crypto'
-import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, libraryHas, libraryTitles, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
-import { ytQueryVariants } from './yt-query.mjs'
-import { RESOLVE_VERSION, isMusicCategory, loadResolveCache, parseCandidates, pickBest, saveResolveCache } from './yt-resolve.mjs'
+import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, hasYmRecording, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
+import { createTransfer, selectTracks } from './ym-transfer.mjs'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { alternateIds, artistCandidates, ytQueryVariants, searchCliVariants } from './yt-query.mjs'
+import { RESOLVE_VERSION, isMusicCategory, loadResolveCache, parseCandidates, pickBest, saveResolveCache, tokens } from './yt-resolve.mjs'
 import { parallelFetch } from './yt-fetch.mjs'
+import { CLIENT_GONE, waitForDelivery } from './delivery-wait.mjs'
 import { createLimiter } from './yt-limiter.mjs'
 import { createExtractor } from './yt-daemon.mjs'
 import { embedderShouldPause } from './playback-pause.mjs'
-import { streamToResponse } from './yt-stream.mjs'
+import { raceCold, streamToResponse } from './yt-stream.mjs'
 import { indexAll } from './embed.mjs'
-import { LISTEN_TYPES, WEIGHTS, eventWeight, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, buildWhy, RECENT_DAYS } from './rank.mjs'
+import { LISTEN_TYPES, WEIGHTS, eventWeight, feedbackEvents, skipPenalties, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, buildWhy, RECENT_DAYS } from './rank.mjs'
 import { openCatalog, countTracks, countWithVectors, findByKey, findByDeezerId, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv, cacheFileOk, dropBadCacheFile, sharedCapBytes, ytCacheKey } from './cache-lru.mjs'
@@ -29,18 +37,31 @@ import { eventsForGenres, catalogGenrePool } from './station-taste.mjs'
 // звуку, а не по названию жанра — жанры в каталоге отражают источник, не звук.
 import { calmAxis, heavyAxis, negateAxis, orthogonalAxis, rankedByAxis, rankedByEnergy, blendAxis } from './energy-axis.mjs'
 import { ACTIVITIES, tempoBand } from './stations-spec.mjs'
+import { sleepSearch } from './sleep-search.mjs'
+const searchSleep = sleepSearch(itunesSearch)
+import { deviceLogin } from './ym-device.mjs'
+const ymDevice = deviceLogin(ymLoginStart, ymLoginPoll)
+import { activityPool, sleepPool, stationFill, stationHistory, stationOrder } from './station-selection.mjs'
+const fillStation = stationFill(itunesSearch)
+import { freshWave } from './wave-fresh.mjs'
+const blendNewReleases = freshWave(itunesSearch)
 import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, blendProfiles, cosine, READY_EVIDENCE, sessionRows, TEMPO_FILTER_BPM } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
-import { createListenStore } from './listen-store.mjs'
+import { createListenStore, buildListenEvent } from './listen-store.mjs'
 import { createDebouncedSave } from './debounced-save.mjs'
 import { readTempoCache } from './tempo-scan.mjs'
-import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf } from './wave-exclude.mjs'
+import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf, heardIdsFromEvents } from './wave-exclude.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
-import { parseLocalShare, pickLocalCandidates, mergeLocalInto } from './wave-local.mjs'
+import { parseLocalShare, pickLocalCandidates, mergeLocalInto, deferSkipped } from './wave-local.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
 import { buildWaveLadder } from './wave-ladder.mjs'
-import { matrixFor, centerVector } from './vector-cache.mjs'
+import { rankWaveAsync } from './wave-rank-client.mjs'
+import { ymTasteLists } from './hub.mjs'
+import { matchTasteTracks } from './onboarding.mjs'
+import { matrixFor, centerVector, profileCosine, cosinePair } from './vector-cache.mjs'
+import { buildVersionTaste, addSpeedHints, arrangeVersions, capSpeedVersions } from './version-taste.mjs'
+import { growthBatch, growthTarget } from './wave-growth.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { coldStartPrior, libraryProfile } from './library-seed.mjs'
 import { matchLibraryFiles } from './library-seed.mjs'
@@ -53,15 +74,26 @@ import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed, SEED_FIRST, SE
 import { searchSeeds } from './catalog-seed.mjs'
 import { embedMissing } from './catalog-embed.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
+import { countrySources, loadChart } from './chart-sources.mjs'
 import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
 import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang } from './lang.mjs'
 import { eraStationList, ERA_STATION_MIN } from './release-year.mjs'
 import { yearProfile, yearMultipliers, catalogYearShares } from './year-signal.mjs'
 import { affinityMap, affinitySeeds, graphReserve } from './artist-affinity.mjs'
 import { artistMatches } from './grow-sources.mjs'
+import { mergeYandex, storePath as playlistStorePath } from './catalog-playlists.mjs'
+import { cachedPlaylistTaste, discoveryBonus } from './playlist-taste.mjs'
+import { backgroundLibrary } from './library-background.mjs'
+const analyzeLocal = backgroundLibrary()
+const readPlaylistTaste = cachedPlaylistTaste()
+import { snapshotHub, prepareHubRestore } from './profile-hub.mjs'
+import { recoverHubRestore, hubRestoreDecision, beginHubRestore, finishHubRestore } from './profile-journal.mjs'
+import { isDeepStrictEqual } from 'node:util'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
 
-const PORT = Number(process.env.MANGO_HUB_PORT) || 4540
+const testListen = globalThis.__mangoTestListen
+if (process.argv.slice(2).includes('--test-mode') && !testListen) throw Error('Missing isolated startup')
+const PORT = testListen ? 0 : Number(process.env.MANGO_HUB_PORT) || 4540
 
 // Эмбеддер: один адрес на весь хаб. Без него засев останавливается на треках.
 const EMBED_URL = process.env.EMBEDDER_URL || 'http://127.0.0.1:8090'
@@ -73,6 +105,7 @@ const C = cfg()
 // и без перезапуска хаба новые ffmpeg/python/audioCache должны уже работать.
 const audioCacheDir = () => C.paths.audioCache
 const pyBin = () => C.paths.python || 'python'
+const youtubeImport = youtubeJobs((source, signal) => previewYoutube(source, signal, pyBin()))
 // Файлы фич — в DATA_DIR, а не в ROOT/data.
 //
 // Раньше здесь было path.join(C.root, 'data', ...), и в собранном exe C.root —
@@ -83,14 +116,18 @@ const pyBin = () => C.paths.python || 'python'
 // DATA_DIR — одна и та же папка.
 const FEATURES = path.join(DATA_DIR, 'features.json')
 
+// Recover before migrations can repopulate missing files or clients can write.
+// An unreadable journal must stop startup instead of serving a mixed profile.
+recoverHubRestore(DATA_DIR)
+
 // Перенос из <установка>/data: у тех, кто запускал сборку до этой правки,
 // история и дизлайки лежат там. Копируем только отсутствующее; старые файлы
 // оставляем на месте — удалять чужие данные молча нельзя.
-const legacyMoved = migrateLegacyDataDir(path.join(C.root, 'data'), DATA_DIR)
+const legacyMoved = !testListen && migrateLegacyDataDir(path.join(C.root, 'data'), DATA_DIR)
 if (legacyMoved) console.log(`[data] перенёс ${legacyMoved} файл(ов) из ${path.join(C.root, 'data')} в профиль`)
 // Кэш темпа вложен в установщик: без него станции с целью по темпу
 // на чистой установке ведут себя как раньше (фича есть, эффекта нет).
-if (ensureSeedFile('tempo.json', 'tempo-seed.json')) console.log('[data] разложил вложенный кэш темпа')
+if (!testListen && ensureSeedFile('tempo.json', 'tempo-seed.json')) console.log('[data] разложил вложенный кэш темпа')
 // Пометки «сгенерировано ИИ» объявлены здесь, а не рядом с /dislikes: обработчики
 // вида /search стоят в этом же теле выше по файлу, и объявленный ниже const был для
 // них в TDZ — readAiMarks() молча возвращал пустой список, фильтр не работал.
@@ -101,6 +138,11 @@ const AI_MARKS_FILE = path.join(path.dirname(FEATURES), 'ai-marks.json')
 function readAiMarks() { try { return JSON.parse(fs.readFileSync(AI_MARKS_FILE, 'utf8')) } catch { return [] } }
 function writeAiMarks(list) { try { fs.writeFileSync(AI_MARKS_FILE, JSON.stringify(list)) } catch { /* ignore */ } }
 const jobs = new Map()
+let transfer
+function getTransfer() {
+  return transfer ||= createTransfer({ dir: DATA_DIR, jobs, exists: hasYmRecording, scan: scanLibrary, getCatalogPlaylist,
+    download: (track, log, pct) => downloadTrack({ ...track, ymImportId: track.id }, log, pct) })
+}
 const searchCache = new Map()
 function cacheGet(k) {
   const v = searchCache.get(k)
@@ -371,45 +413,7 @@ function audioCacheStats() {
 }
 
 // --- каталог: много песен, похожих по названию ---
-const STOP_WORDS = new Set(['feat', 'ft', 'featuring', 'remix', 'remaster', 'remastered', 'version', 'edit', 'radio', 'extended', 'mix', 'official', 'audio', 'lyrics', 'prod', 'the', 'and', 'и', 'в'])
-const normWords = (s) => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/gi, ' ').trim()
-const wordList = (s) => normWords(s).split(' ').filter((w) => w.length > 0 && !STOP_WORDS.has(w) && !/^\d{4}$/.test(w))
-
-function bigrams(s) {
-  const t = ' ' + normWords(s) + ' '
-  const set = new Set()
-  for (let i = 0; i < t.length - 1; i++) set.add(t.slice(i, i + 2))
-  return set
-}
-
-function diceSim(a, b) {
-  const A = bigrams(a)
-  const B = bigrams(b)
-  if (!A.size || !B.size) return 0
-  let n = 0
-  for (const x of A) if (B.has(x)) n++
-  return (2 * n) / (A.size + B.size)
-}
-
-function titleSim(want, cand) {
-  const w = normWords(want)
-  const c = normWords(cand)
-  if (!w || !c) return 0
-  if (w === c) return 1
-  let s = diceSim(want, cand) * 0.8
-  if (c.startsWith(w + ' ')) s = Math.max(s, 0.9)
-  else if (c.includes(w)) s = Math.max(s, 0.78)
-  const wt = wordList(want)
-  if (wt.length) {
-    const ct = wordList(cand)
-    let hit = 0
-    for (const t of wt) if (ct.some((x) => x === t || (t.length > 3 && x.startsWith(t)) || (x.length > 3 && t.startsWith(x)))) hit++
-    s = Math.max(s, (hit / wt.length) * 0.85)
-  }
-  return s
-}
-
-const SRC_BONUS = { deezer: 0.05, yandex: 0.07, itunes: 0.04 }
+import { rankCatalog as rankSearchResults, normWords, diceSim } from './catalog-search.mjs'
 
 // медленный источник не должен задерживать весь поиск
 function within(promise, ms) {
@@ -435,22 +439,7 @@ async function catalogSearch(q, opts = {}) {
     within(ymSearch(v, lim.ym), 2000),
   ]).then((g) => g.flat())))
 
-  const qTokens = wordList(q)
-  const seen = new Map()
-  for (const item of groups.flat()) {
-    if (!item || !item.title) continue
-    const key = normWords(item.title) + '|' + normWords(item.artist).slice(0, 20)
-    const titleScore = titleSim(q, item.title)
-    let artistScore = 0
-    for (const t of qTokens) artistScore = Math.max(artistScore, titleSim(t, item.artist))
-    const score = titleScore * 3 + artistScore * 0.9 + (SRC_BONUS[item.source] || 0)
-    const prev = seen.get(key)
-    if (!prev || prev.score < score) seen.set(key, { item, score, titleScore })
-  }
-  return [...seen.values()]
-    .sort((a, b) => b.score - a.score)
-    .slice(0, max)
-    .map((x) => ({ ...x.item, match: Math.round(Math.min(1, x.titleScore / 1.15) * 100) }))
+  return rankSearchResults(q, groups.flat(), max)
 }
 
 const CATALOG_FILE = path.join(DATA_DIR, 'catalog.db')
@@ -489,7 +478,26 @@ process.on('unhandledRejection', (e) => {
   console.error('hub unhandled:', String((e && e.stack) || e).slice(0, 400))
 })
 
-const server = http.createServer((req, res) => {
+// Keep the advertised idle timeout short, but allow a queued request to reach
+// the parser during a burst of catalog work. This does not extend request deadlines.
+let restoring = null
+let activeWrites = 0
+const profileActions = new Set(['/profile/snapshot', '/profile/decision', '/profile/begin', '/profile/commit', '/profile/rollback'])
+const server = http.createServer({ keepAliveTimeoutBuffer: 15000 }, (req, res) => {
+  if (testListen) {
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Connection', 'close')
+    const gain = req.url.startsWith('/yt-gain?') && /^[A-Za-z0-9_-]{11}$/.test(new URLSearchParams(req.url.slice(9)).get('ytId') || '')
+    const profile = profileActions.has(req.url) && req.method === 'POST' && process.argv.includes('--test-profile')
+    if (!profile && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain))) return json(res, 404, {})
+  }
+  if (restoring && !['/profile/decision', '/profile/commit', '/profile/rollback', '/health'].includes(req.url)) {
+    return json(res, 409, { error: 'Идёт восстановление профиля' })
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !profileActions.has(req.url)) {
+    activeWrites++
+    res.once('close', () => { activeWrites-- })
+  }
   // Обработчик async, и любая ошибка внутри убивала процесс целиком:
   // http.createServer не ловит reject промиса. Ловили это на /artists —
   // одна опечатка в коде гасила весь сервис вместе с музыкой.
@@ -503,11 +511,76 @@ const server = http.createServer((req, res) => {
   })
 })
 
+function ytCachePath(dir, key, videoId, currentId) {
+  const webm = path.join(dir, key + '.webm')
+  if (cacheFileOk(webm)) {
+    if (videoId) return webm
+    try {
+      const stamp = JSON.parse(fs.readFileSync(webm + '.json', 'utf8'))
+      const resolvedId = currentId?.()
+      if (stamp?.v === RESOLVE_VERSION && stamp.id && (!resolvedId || resolvedId === stamp.id)) return webm
+    } catch { /* Каталожный WebM готов только после записи паспорта. */ }
+  }
+  return path.join(dir, key + '.m4a')
+}
+
+function ytFileKey(artist, title, quality, ytId) {
+  // Windows не различает регистр имён файлов, а идентификаторы YouTube различают.
+  if (ytId) return 'video.' + Buffer.from(ytId).toString('hex') + (quality === 'eco' ? '.eco' : '')
+  return ytCacheKey(artist, title, quality)
+}
+
+function ytDirectKey(artist, title, ytId) {
+  return ytId ? 'video:' + ytId : (artist + '|' + title).toLowerCase()
+}
+
+const playback = new AsyncLocalStorage()
+const validTrace = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,36}$/.test(id)
+function deliveryEvent(stage, fields = {}, ctx = playback.getStore()) {
+  if (ctx?.trace) console.log('[delivery]', JSON.stringify({ trace: ctx.trace, at: Date.now(), stage, ...fields }))
+}
+
+// Доступно и фоновому таймеру, который работает вне handle().
+async function embedTrackUrl(srcUrl, background = false) {
+  if (!background) try { await fetch(EMBED_URL + '/resume', { method: 'POST', signal: AbortSignal.timeout(3000) }) } catch { /* сервис недоступен */ }
+  const r = await fetch(EMBED_URL + '/embed', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: srcUrl }), signal: AbortSignal.timeout(60000),
+  })
+  if (!r.ok) throw new Error('embed ' + r.status)
+  const j = await r.json()
+  if (!Array.isArray(j?.vec) || !j.vec.length) throw new Error('embed: пустой вектор')
+  return Float32Array.from(j.vec)
+}
+
+// Внутренний вызов планировщика: HTTP-запрос не может совпасть по ссылке.
+const catalogTickRequest = Object.assign(new http.IncomingMessage(null), { method: 'GET', url: '/grow' })
 async function handle(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1:' + PORT)
+  const ytId = url.searchParams.get('ytId')
+  if (req.method === 'GET' && url.pathname === '/yt-audio' && !url.searchParams.has('prepare') && !playback.getStore()) {
+    const trace = url.searchParams.get('trace')
+    const ctx = { trace: validTrace(trace) ? trace : null, retry: url.searchParams.get('retry') === '1' }
+    if (ctx.trace || ctx.retry) {
+      req.deliveryTrace = ctx.trace
+      deliveryEvent('request', { retry: ctx.retry }, ctx)
+      res.once('close', () => deliveryEvent('response', { status: res.headersSent ? res.statusCode : 0, clientClosed: !res.headersSent, finished: res.writableFinished, type: res.getHeader('content-type')?.split(';')[0] }, ctx))
+      return playback.run(ctx, () => handle(req, res))
+    }
+  }
+  if (testListen && url.pathname === '/yt-audio') {
+    if (!ytId || !/^[A-Za-z0-9_-]{11}$/.test(ytId) || url.searchParams.getAll('ytId').length !== 1) return json(res, 400, {})
+    const key = 'video.' + Buffer.from(ytId).toString('hex')
+    const base = path.join(audioCacheDir(), 'yt', key)
+    return sendPublishedAudio(req, res, url, key, base + (fs.existsSync(base + '.webm') ? '.webm' : '.m4a'))
+  }
+  if (url.pathname.startsWith('/yt-') && ytId !== null &&
+      (!/^[A-Za-z0-9_-]{11}$/.test(ytId) || url.searchParams.getAll('ytId').length !== 1)) {
+    return json(res, 400, {error:'invalid ytId'})
+  }
 
   // --- отладочный лог запросов (HUB_DEBUG=1) ---
-  if (process.env.HUB_DEBUG) {
+  if (process.env.HUB_DEBUG && req !== catalogTickRequest) {
     const t0 = Date.now()
     res.on('finish', () => {
       try {
@@ -728,7 +801,7 @@ async function handle(req, res) {
     // Профиль — из каталога: 84 события матчатся в 4705 треков, а не в 49 локальных.
     // seedVecs: векторы треков вне каталога (SoundCloud). Без них прослушивание
     // SC-трека не влияло на профиль — событие есть, вектора не находилось.
-    const built = buildProfile(db, eventsWithDislikes(events), { libVectors: cache, seedVectors: seedVecs })
+    const built = localSessionProfile(db, events, cache)
     const profile = built.vec ? { v: centerVector(m, built.vec) || built.vec, evidence: built.evidence } : null
     const mix = rankMix({
       events,
@@ -773,26 +846,40 @@ async function handle(req, res) {
    * Фильтры те же, что у каталога: не повторять услышанное за окно, не отдавать
    * дизлайкнутое, не больше perArtist треков одного артиста.
    */
+  function localSessionProfile(db, events, libVectors, now = Date.now()) {
+    const opts = { libVectors, seedVectors: seedVecs, now }
+    const built = buildProfile(db, eventsWithDislikes(events), opts)
+    const recentEvents = sessionEvents(events, now)
+    if (built?.vec && recentEvents.length) {
+      const session = sessionState(sessionRows(db, recentEvents, opts), now)
+      if (session.active) return blendSession(built, session)
+    }
+    return built
+  }
+
   async function localWaveCandidates(events, { limit = 12, perArtist = 2, profileVec = null, heardDays = RECENT_DAYS } = {}) {
-    const { db, m, index, size } = await localIndex()
+    const { db, m, index, size, cache } = await localIndex()
     if (!db || !size) return []
-    const built = profileVec || buildProfile(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+    const now = Date.now()
+    const built = profileVec || localSessionProfile(db, events, cache, now)
     if (!built || !built.vec) return []
     // Профиль центрируем той же границей, что rankCatalog: матрица центрирована.
     const pv = centerVector(m, built.vec) || built.vec
     const badTracks = dislikedTracks(events, readDislikes())
+    const pens = skipPenalties(events, now)
     const all = Object.values(index)
       .filter((row) => !badTracks.has(row.key))
-      .map((row) => ({ ...row, sim: cosine(pv, row.v) }))
+      .map((row) => ({ ...row, sim: cosine(pv, row.v) - (pens.get(row.key) || 0) }))
     // По убыванию близости: библиотека маленькая, сортировка дешёвая.
     all.sort((a, b) => b.sim - a.sim)
+    const ordered = deferSkipped(all, events, now)
 
     const pick = (days) => {
       // days = 0 — фильтр услышанного снят (только дизлайки остаются в силе).
       const recent = days > 0 ? listenedRecently(events, Date.now(), days) : null
       const out = []
       const usedArtist = new Map()
-      for (const r of all) {
+      for (const r of ordered) {
         if (out.length >= limit) break
         if (recent && recent.has(r.key)) continue
         const a = normStr(String(r.artist || '').split(',')[0])
@@ -869,22 +956,6 @@ async function handle(req, res) {
     })
   }
 
-  /** Один трек -> 512-мерный вектор через сервис эмбеддингов (принимает только http(s)). */
-  async function embedTrackUrl(srcUrl) {
-    // Это фон, но эмбеддер мог стоять на паузе после воспроизведения и ответить 503.
-    // Без resume половина треков пополнения оставалась без вектора — и была невидима волне.
-    try { await fetch('http://127.0.0.1:8090/resume', { method: 'POST', signal: AbortSignal.timeout(3000) }) } catch { /* эмбеддер не поднят */ }
-    const r = await fetch('http://127.0.0.1:8090/embed', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: srcUrl }),
-      signal: AbortSignal.timeout(60000),
-    })
-    if (!r.ok) throw new Error('embed ' + r.status)
-    const j = await r.json()
-    if (!j || !Array.isArray(j.vec) || !j.vec.length) throw new Error('embed: пустой вектор')
-    return Float32Array.from(j.vec)
-  }
   /**
    * Векторы треков выбранных артистов из библиотеки Navidrome.
    * @returns {Promise<Map<string, {vecs: Float32Array[]}>>} ключ — имя в нижнем регистре
@@ -1073,7 +1144,11 @@ async function handle(req, res) {
           if (missing.length) styleExtras = await styleVectors(missing)
         } catch (e) { console.error('onboarding style extras:', String((e && e.message) || e)) }
         const p = buildOnboardingProfile(db, choice, { artistExtras: extras, styleExtras })
-        if (p && p.vec) saveProfile(path.join(DATA_DIR, 'taste-onboarding.json'), p)
+        if (job !== globalThis.__onbJob) return
+        if (p && p.vec) {
+          saveProfile(path.join(DATA_DIR, 'taste-onboarding.json'), p)
+          saveChoice(path.join(DATA_DIR, 'onboarding.json'), choice)
+        }
         job.artists = p.artists || 0
         job.evidence = p.evidence || 0
         job.saved = Boolean(p && p.vec)
@@ -1233,9 +1308,10 @@ async function handle(req, res) {
     const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
     const ndAuth = C.navidrome.query
     const plKey = url.searchParams.get('liked') === '1' ? 'liked' : (url.searchParams.get('id') || '')
-    const plCached = plCoverCache.get(plKey)
+    const version = url.searchParams.get('v') || ''
+    const plCached = plCoverCache.get(plKey)?.version === version ? plCoverCache.get(plKey) : null
     if (plCached && Date.now() - plCached.t < 30 * 60 * 1000) {
-      res.writeHead(200, { 'Content-Type': plCached.type, 'Cache-Control': 'public, max-age=3600' })
+      res.writeHead(200, { 'Content-Type': plCached.type, 'Cache-Control': 'no-cache' })
       return res.end(plCached.buf)
     }
     try {
@@ -1262,7 +1338,8 @@ async function handle(req, res) {
       // 3) чисто каталожный плейлист: обложка последнего добавленного трека
       if (!target && plKey && plKey !== 'liked') {
         const cp = getCatalogPlaylist(plKey)
-        const last = cp && Array.isArray(cp.tracks) && cp.tracks.length ? cp.tracks[cp.tracks.length - 1] : null
+        const tracks = cp?.tracks || []
+        const last = tracks.find(t => t.id === cp.autoCoverId) || (cp?.ymSource || tracks[0]?.id?.startsWith('ym:') ? tracks[0] : tracks.at(-1))
         target = (last && (last.cover || last.cover_url)) || ''
         if (!target && last && last.id) {
           // Старые записи хранят пустой cover: спрашиваем каталог по id трека.
@@ -1278,8 +1355,8 @@ async function handle(req, res) {
       const got = await curlImage(target)
       if (!got) return json(res, 502, { error: 'upstream' })
       if (plCoverCache.size > 200) plCoverCache.delete(plCoverCache.keys().next().value)
-      plCoverCache.set(plKey, { t: Date.now(), type: got.type, buf: got.buf })
-      res.writeHead(200, { 'Content-Type': got.type, 'Cache-Control': 'public, max-age=3600' })
+      plCoverCache.set(plKey, { version, t: Date.now(), type: got.type, buf: got.buf })
+      res.writeHead(200, { 'Content-Type': got.type, 'Cache-Control': 'no-cache' })
       return res.end(got.buf)
     } catch (e) {
       return json(res, 502, { error: String((e && e.message) || e).slice(0, 120) })
@@ -1297,6 +1374,88 @@ async function ndRestJson(base, auth, q) {
   }
 
   // --- каталожные плейлисты: треки добавляются без скачивания ---
+  if (url.pathname === '/catalog-playlists/yandex' && req.method === 'POST') {
+    try {
+      const pl = mergeYandex(await readJsonBody(req, 8 * 1024 * 1024))
+      globalThis.plCoverCache?.delete(pl.id)
+      return json(res, 200, {ok:true, playlist:catalogPlaylistSummary(pl)})
+    } catch (e) { return json(res, 400, {error:e.message}) }
+  }
+  if (profileActions.has(url.pathname)) {
+    // Native loopback requests only. Never expose a combined user profile via CORS.
+    if (req.method !== 'POST' || req.headers.origin || req.headers['sec-fetch-site'] ||
+        !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) {
+      res.writeHead(403).end()
+      return
+    }
+    if (schemaBlock) return json(res, 409, { error: 'Несовместимая версия профиля' })
+    if (url.pathname === '/profile/begin') {
+      try {
+        const { grant, songs, lists } = await readJsonBody(req, 32 * 1024 * 1024)
+        if (restoring || activeWrites) return json(res, 409, { error: 'Профиль занят' })
+        if (typeof grant !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(grant)) return json(res, 400, {})
+        const stage = path.join(DATA_DIR, `.mango-restore-${grant}.json`)
+        const stat = fs.lstatSync(stage)
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size > 64 * 1024 * 1024) return json(res, 400, {})
+        const { incoming, expected } = JSON.parse(fs.readFileSync(stage, 'utf8'))
+        fs.unlinkSync(stage)
+        const catalog = getCatalog()
+        const file = playlistStorePath()
+        if (!isDeepStrictEqual(snapshotHub(DATA_DIR, catalog, file), expected)) return json(res, 409, { error: 'Профиль изменился' })
+        const profile = prepareHubRestore(incoming, catalog, new Map(songs), new Map(lists))
+        const id = beginHubRestore(DATA_DIR, file, profile)
+        const timeout = setTimeout(() => {
+          if (restoring?.id !== id) return
+          try { recoverHubRestore(DATA_DIR); restoring = null }
+          catch { console.error('Не удалось вернуть профиль после тайм-аута') }
+        }, 120000)
+        timeout.unref()
+        restoring = { id, timeout }
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ id, localLikes: profile.localLikes, localPlaylists: profile.localPlaylists }))
+      } catch { return json(res, 409, { error: 'Не удалось подготовить замену профиля' }) }
+      return
+    }
+    if (url.pathname === '/profile/commit' || url.pathname === '/profile/rollback') {
+      try {
+        const { id } = await readJsonBody(req, 128)
+        if (!restoring || restoring.id !== id) return json(res, 409, {})
+        if (url.pathname === '/profile/commit') finishHubRestore(DATA_DIR, id)
+        else recoverHubRestore(DATA_DIR)
+        clearTimeout(restoring.timeout)
+        restoring = null
+        globalThis.plCoverCache?.clear()
+        return json(res, 200, { id, decision: hubRestoreDecision(DATA_DIR, id) })
+      } catch { return json(res, 409, { error: 'Не удалось завершить восстановление' }) }
+    }
+    if (url.pathname === '/profile/decision') {
+      let raw = ''
+      for await (const chunk of req) {
+        if (raw.length + chunk.length > 128) return json(res, 413, {})
+        raw += chunk
+      }
+      let id
+      try { id = JSON.parse(raw)?.id } catch { return json(res, 400, {}) }
+      if (typeof id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)) {
+        return json(res, 400, {})
+      }
+      try {
+        const decision = hubRestoreDecision(DATA_DIR, id)
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ id, decision }))
+      } catch { json(res, 500, { error: 'Не удалось проверить журнал восстановления' }) }
+      return
+    }
+    try {
+      const data = JSON.stringify(snapshotHub(DATA_DIR, getCatalog(), playlistStorePath()))
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+      res.end(data)
+    } catch {
+      json(res, 500, { error: 'Не удалось прочитать данные профиля Hub' })
+    }
+    return
+  }
+
   if (url.pathname === '/catalog-playlists') {
     return json(res, 200, { playlists: listCatalogPlaylists().map(catalogPlaylistSummary) })
   }
@@ -1388,6 +1547,21 @@ async function ndRestJson(base, auth, q) {
     return pl ? json(res, 200, { playlist: pl }) : json(res, 404, { error: 'нет такого плейлиста' })
   }
 
+  if (url.pathname === '/api/discord' && req.method === 'POST') {
+    const data = await readJsonBody(req, 8192).catch(() => null)
+    if (!data || (data.clear !== true && !(typeof data.clientId === 'string' && /^\d{17,20}$/.test(data.clientId) &&
+      typeof data.title === 'string' && typeof data.artist === 'string' && typeof data.cover === 'string' &&
+      Number.isFinite(data.position) && Number.isFinite(data.duration)))) return json(res, 400, {})
+    updateDiscord(data.clear === true ? null : data)
+    return json(res, 200, {})
+  }
+  if (url.pathname === '/api/playback-trace' && req.method === 'POST') {
+    const body = await readJsonBody(req, 256).catch(() => null)
+    if (!validTrace(body?.trace) || !['playing', 'progress', 'error'].includes(body.stage)) return json(res, 400, {})
+    deliveryEvent(body.stage, {}, body)
+    return json(res, 200, {})
+  }
+
   if (url.pathname === '/health') {
     // Состояние трёх сервисов пишет приложение (lib.rs, service_state): без него
     // «Navidrome не поднялся» видно только в логе, а человек видит пустую библиотеку.
@@ -1421,7 +1595,7 @@ async function ndRestJson(base, auth, q) {
       const INST0 = (globalThis.__hwInstall ||= { lines: [] })
       Object.assign(INST0, {
         running: true, backend, startedAt: Date.now(), lines: [], done: false,
-        error: '', needsRestart: false, verified: true, dir: gpuDir(),
+        error: '', needsRestart: false, verified: false, dir: gpuDir(),
       })
       beginWeights(INST0)
       return json(res, 202, { ok: true, started: true, backend, weightsOnly: true })
@@ -1528,12 +1702,12 @@ async function ndRestJson(base, auth, q) {
           execFile(py, ['-c', probe], { timeout: 180000, windowsHide: true, encoding: 'utf8' },
             (err, stdout) => (err ? reject(err) : resolve(stdout)))
         })
-        detail = String(out || '').trim()
+        detail = checkCuda(out)
         ok = true
       } catch (e) {
         detail = String((e && e.message) || e)
       }
-      if (!ok) return fail('torch не импортируется: ' + detail)
+      if (!ok) return fail('Проверка PyTorch не пройдена: ' + detail)
       try {
         fs.rmSync(target, { recursive: true, force: true })
         fs.renameSync(staging, target)
@@ -1587,21 +1761,20 @@ if (url.pathname === '/seed') {
   return json(res, 200, { ...publicSeed(), needed: Boolean(db && needsSeed(countTracks(db))) })
 }
 
-  // --- удаление быстрого режима ---
-  // Человек поставил и передумал — должен уметь вернуть. Удаляем ТОЛЬКО свою
-  // папку .venv-gpu: рабочий venv и уже посчитанные векторы остаются как были.
-  if (url.pathname === '/hardware/install' && req.method === 'DELETE') {
+  // Tauri forwards bodies via POST. Keep DELETE for older clients.
+  if ((url.pathname === '/hardware/remove' && req.method === 'POST') ||
+      (url.pathname === '/hardware/install' && req.method === 'DELETE')) {
+    if (req.headers.origin) return json(res, 403, { ok:false, error:'Удаление доступно из приложения' })
+    const body = req.method === 'POST' ? await readJsonBody(req) : {}
+    if (req.method === 'POST' && typeof body?.weights !== 'boolean') return json(res, 400, { ok:false, error:'Не указан выбор моделей' })
     const INST = (globalThis.__hwInstall ||= {})
-    if (INST.running) return json(res, 409, { ok: false, error: 'установка ещё идёт — дождись или перезапусти приложение' })
-    const dir = gpuDir()
-    if (!fs.existsSync(dir)) return json(res, 200, { ok: true, already: true, removedMb: 0 })
-    const before = dirSizeMb(dir)
-    try { fs.rmSync(dir, { recursive: true, force: true }) }
-    catch (e) { return json(res, 500, { ok: false, error: 'не смог удалить: ' + String((e && e.message) || e).slice(0, 160) }) }
-    Object.assign(INST, { done: false, verified: false, needsRestart: true, dir: '', error: '' })
-    // Кэш /hardware помнил «torch установлен» — после удаления он обязан пересчитаться.
+    if (INST.running) return json(res, 409, { ok:false, error:'Дождитесь завершения установки' })
     globalThis.__hwCache = null
-    return json(res, 200, { ok: true, removed: true, removedMb: before, needsRestart: true })
+    try {
+      const {gpuMb,weightsMb} = gpuCleanup(ROOT,{remove:true,weights:body.weights === true})
+      Object.assign(INST, { done:false, verified:false, needsRestart:true, dir:'', error:'', downloadedMb:0, lines:[] })
+      return json(res, 200, { ok:true, removed:true, removedMb:gpuMb+weightsMb, needsRestart:true })
+    } catch (e) { return json(res, 500, { ok:false, error:'Не удалось удалить: '+String(e.message).slice(0,160) }) }
   }
 
   // --- комплект: ffmpeg, Python, yt-dlp ---
@@ -1638,7 +1811,9 @@ if (url.pathname === '/hardware/install') return json(res, 200, publicInstall())
   // nvidia-smi — подпроцесс, поэтому ответ кэшируется; железо за сессию не меняется.
   if (url.pathname === '/hardware') {
     if (!globalThis.__hwCache || Date.now() - globalThis.__hwCache.at > 10 * 60 * 1000) {
-      globalThis.__hwCache = { at: Date.now(), body: { ...hardwareReport(), weights: hasWeights({ root: ROOT }) } }
+      let cleanup = null
+      try { cleanup = gpuCleanup(ROOT) } catch { /* fail closed for redirected or inaccessible directories */ }
+      globalThis.__hwCache = { at: Date.now(), body: { ...hardwareReport(), cleanup, weights: hasWeights({ root: ROOT }) } }
     }
     return json(res, 200, globalThis.__hwCache.body)
   }
@@ -1656,30 +1831,10 @@ if (url.pathname === '/hardware/install') return json(res, 200, publicInstall())
   }
 
 
-// Состояние входа и флага «Стоп» обязано быть общим для всех запросов:
-// /ym-stop ставит флаг в области СВОЕГО запроса, а цикл импорта живёт в
-// замыкании другого — кнопка «Стоп» физически не могла остановить импорт.
-// По той же причине /ym-status всегда отдавал пустой code, а /ym-login
-// на каждый вызов запускал ещё одну цепочку опроса.
-const YM = (globalThis.__ymBox ||= { cancel: false, code: '', url: 'https://ya.ru/device', polling: false })
-
 if (url.pathname === '/ym-login' && req.method === 'POST') {
-  if (ymToken()) return json(res, 200, { ok: true, already: true })
-  const start = await ymLoginStart().catch((e) => ({ error: e.message }))
-  if (start.error) return json(res, 500, { error: start.error })
-  YM.code = start.userCode
-  YM.url = start.url
-  if (!YM.polling) {
-    YM.polling = true
-    const tick = async () => {
-      if (!YM.code) { YM.polling = false; return }
-      const r = await ymLoginPoll(start.deviceCode).catch(() => ({ ok: false, pending: true }))
-      if (r.ok) { YM.code = ''; YM.polling = false; return }
-      setTimeout(tick, start.interval || 5000)
-    }
-    setTimeout(tick, start.interval || 5000)
-  }
-  return json(res, 200, { code: YM.code, url: YM.url })
+  if (ymToken() && ymAuthState().state !== 'expired') return json(res, 200, { ok: true, already: true })
+  try { return json(res, 200, await ymDevice.start()) }
+  catch { return json(res, 500, { error: 'Не удалось получить код Яндекса' }) }
 }
 
 
@@ -1732,6 +1887,10 @@ if (url.pathname === '/audio') {
   // прокси внешнего аудио с CORS: без него Web Audio (эквалайзер) отдаёт тишину на кросс-доменный поток
   const target = url.searchParams.get('u') || ''
   if (!/^https?:\/\//.test(target)) return json(res, 400, { error: 'bad url' })
+  return proxyAudio(target)
+}
+
+async function proxyAudio(target, fallback = false) {
   try {
     const upHeaders = {}
     if (req.headers.range) upHeaders.Range = req.headers.range
@@ -1740,8 +1899,20 @@ if (url.pathname === '/audio') {
     const ctrl = new AbortController()
     const kill = setTimeout(() => ctrl.abort(), 30 * 60 * 1000)
     res.on('close', () => { clearTimeout(kill); try { ctrl.abort() } catch { /* уже закрыт */ } })
-    const up = await fetch(target, { headers: upHeaders, signal: ctrl.signal })
-    const upType = (up.headers.get('content-type') || '').toLowerCase();
+    const startup = setTimeout(() => ctrl.abort(), 20000)
+    let up, first, reader, upType
+    try {
+      up = await fetch(target, { headers: upHeaders, signal: ctrl.signal })
+      upType = (up.headers.get('content-type') || '').toLowerCase()
+      if (![200, 206].includes(up.status) || !up.body || /^(text\/|application\/(json|xml|problem\+json))/.test(upType)) {
+        ctrl.abort()
+        if (fallback) return false
+        return json(res, 502, { error: 'Источник не вернул аудио' })
+      }
+      reader = up.body.getReader()
+      first = await reader.read()
+      if (first.done || !first.value?.length) return fallback ? false : json(res, 502, { error: 'Пустой аудиопоток' })
+    } finally { clearTimeout(startup) }
     // audio/x-m4p (защищённый AAC от Apple) Chromium не играет: отдаём как audio/mp4.
     const mime = upType.includes('m4p') || upType.includes('m4a') ? 'audio/mp4' : upType || 'audio/mpeg';
     const h = {
@@ -1756,86 +1927,84 @@ if (url.pathname === '/audio') {
     const cl = up.headers.get('content-length')
     if (cl) h['Content-Length'] = cl
     res.writeHead(up.status === 206 ? 206 : 200, h)
-    if (!up.body) { res.end(); return }
-    const reader = up.body.getReader()
     try {
-      for (;;) {
-        const { done, value } = await reader.read()
+      for (let part = first; ; part = await reader.read()) {
+        const { done, value } = part
         if (done) break
-        if (!res.write(Buffer.from(value))) await new Promise((r) => res.once('drain', r))
+        if (res.destroyed) break
+        if (!res.write(Buffer.from(value))) await new Promise(resolve => {
+          const resume = () => { res.off('drain', resume); res.off('close', resume); resolve() }
+          res.once('drain', resume); res.once('close', resume)
+        })
       }
       res.end()
     } catch { try { res.destroy() } catch { /* ignore */ } }
     return
   } catch (e) {
-    return json(res, 502, { error: String((e && e.message) || e).slice(0, 120) })
+    if (fallback && !res.headersSent) return false
+    if (!res.destroyed && !res.headersSent) return json(res, 502, { error: 'Аудиопоток недоступен' })
+    if (!res.destroyed) res.destroy()
+    return
   }
 }
+if (url.pathname === '/onboarding/collections' && req.method === 'POST') {
+  if (!originAllowed(req, url)) return json(res, 403, { error: 'forbidden' })
+  try { return json(res, 200, { lists: await ymTasteLists() }) }
+  catch { return json(res, 200, { error: 'Коллекция недоступна' }) }
+}
+
 if (url.pathname === '/ym-status') {
   // state: none | ok | expired | unknown — фронт показывает это точкой в сайдбаре.
   const auth = ymAuthState()
-  return json(res, 200, { authed: !!ymToken(), state: auth.state, reason: auth.reason, code: YM.code, url: YM.url })
+  return json(res, 200, { authed: !!ymToken(), state: auth.state, reason: auth.reason, ...ymDevice.status() })
 }
 
 if (url.pathname === '/ym-stop' && req.method === 'POST') {
-  // Отмена импорта. Клиент (api.ts:ymStop) звал этот адрес, а роута не было:
-  // кнопка «Стоп» молча ничего не делала. Флаг YM.cancel цикл импорта читает сам.
-  YM.cancel = true
+  if (['running', 'paused'].includes(getTransfer().status().status)) getTransfer().control('cancel')
   return json(res, 200, { ok: true })
 }
 
-if (url.pathname === '/ym-import' && req.method === 'POST') {
-  let raw = ''
-  let over = false
-  req.on('data', (c) => {
-    if (over) return
-    raw += c
-    if (raw.length > 64 * 1024) { over = true; raw = ''; json(res, 413, { error: 'слишком большое тело' }) }
-  })
-  req.on('end', async () => {
-    if (over) return
-    try {
-      const body = JSON.parse(raw || '{}')
-      const pl = await ymPlaylistTracks(body.url)
-      const have = await libraryTitles()
-      const limit = Number(body.limit || 0)
-      if (limit > 0) { pl.tracks = pl.tracks.slice(0, limit); pl.count = pl.tracks.length }
-      YM.cancel = false
-      pruneJobs()
-      const id = 'ymjob' + ++seq
-      jobs.set(id, { status: 'running', progress: 0, total: pl.count, done: 0, skipped: 0, downloaded: [], log: 'плейлист: ' + pl.title + ' (' + pl.count + ')', title: pl.title })
-      json(res, 200, { jobId: id, title: pl.title, count: pl.count })
-      ;(async () => {
-        let done = 0
-        for (const track of pl.tracks) {
-          const j = jobs.get(id)
-          if (!j || YM.cancel) return
-          j.log = '[' + (done + 1) + '/' + pl.count + '] ' + track.artist + ' — ' + track.title
-          try {
-            const normT = String(track.title || '').toLowerCase().replace(/[^a-zа-я0-9]+/gi, ' ').trim()
-            const already = have.has(normT) || await libraryHas(track.title, track.artist)
-            if (already) {
-              const k0 = jobs.get(id)
-              if (k0) { k0.skipped = (k0.skipped || 0) + 1; k0.downloaded.push({ title: track.title, artist: track.artist, skipped: true }) }
-            } else {
-              await downloadTrack({ ...track, album: pl.title, albumArtist: pl.title }, () => {}, (pct) => { const k = jobs.get(id); if (k) { k.trackPct = pct; k.progress = Math.round(((done + pct / 100) / pl.count) * 100) } })
-              const k1 = jobs.get(id)
-              if (k1) k1.downloaded.push({ title: track.title, artist: track.artist })
-            }
-            done++
-            const k = jobs.get(id)
-            if (k) k.done = done
-          } catch { /* пропуск трека */ }
-        }
-        await scanLibrary()
-        const k = jobs.get(id)
-        if (k) { k.status = 'done'; k.progress = 100; k.log = 'скачано ' + (done - (k.skipped || 0)) + ', уже было ' + (k.skipped || 0) }
-      })()
-    } catch (e) {
-      json(res, 500, { error: e.message })
+if (url.pathname === '/ym-import-status' && req.method === 'GET') return json(res, 200, getTransfer().status())
+if (url.pathname === '/playlist-download' && req.method === 'POST') {
+  try {
+    const body = await readJsonBody(req, 1024 * 1024)
+    pruneJobs()
+    return json(res, 200, getTransfer().startPlaylist(body, 'pljob' + Date.now() + '-' + ++seq))
+  } catch (e) {
+    return json(res, 200, { error: e.message || 'Не удалось скачать плейлист' })
+  }
+}
+if (url.pathname.startsWith('/youtube-import/')) {
+  try {
+    if (req.method === 'GET' && url.pathname === '/youtube-import/status') return json(res, 200, youtubeImport.status(url.searchParams.get('id')))
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req, 131072)
+      if (url.pathname === '/youtube-import/preview') return json(res, 200, youtubeImport.start(body))
+      if (url.pathname === '/youtube-import/cancel') return json(res, 200, youtubeImport.cancel(body.id))
     }
-  })
-  return
+    return json(res, 404, {error:'Неизвестная операция'})
+  } catch (e) { return json(res, 200, {error:e.message}) }
+}
+if (['/ym-import', '/ym-import-preview', '/ym-import-control'].includes(url.pathname) && req.method === 'POST') {
+  try {
+    const body = await readJsonBody(req, 65536)
+    if (url.pathname === '/ym-import-control') {
+      if (body.playlistId && getTransfer().status().playlistId !== body.playlistId) throw new Error('Очередь загрузки изменилась')
+      return json(res, 200, getTransfer().control(body.action))
+    }
+    const playlist = await ymPlaylistTracks(body.url)
+    if (url.pathname === '/ym-import-preview') {
+      const db = body.taste && getCatalog()
+      return json(res, 200, db ? { ...playlist, matched: matchTasteTracks(matrixFor(db).meta, playlist.tracks) } : playlist)
+    }
+    const pl = selectTracks(playlist, body)
+    pruneJobs()
+    const id = 'ymjob' + Date.now() + '-' + ++seq
+    getTransfer().start(pl, id, body.playlistId)
+    return json(res, 200, { jobId: id, title: pl.title, count: pl.count })
+  } catch (e) {
+    return json(res, 200, { error: e.message || 'Не удалось импортировать плейлист' })
+  }
 }
 
 if (url.pathname === '/search') {
@@ -1869,6 +2038,19 @@ const SEED_VEC_FILE = path.join(DATA_DIR, 'seed-vectors.json')
 const seedVecs = (globalThis.__seedVectors ||= (() => {
   try { return JSON.parse(fs.readFileSync(SEED_VEC_FILE, 'utf8')) } catch { return {} }
 })())
+function currentPlaylistTaste(db) {
+  if (!db) return null
+  try {
+    const stamp = [playlistStorePath(), LIB_VECTORS_FILE, SEED_VEC_FILE].map(file => {
+      const stat = fs.statSync(file, {throwIfNoEntry:false})
+      return stat ? `${stat.mtimeMs}:${stat.size}:${stat.ino}` : '-'
+    }).join('|')
+    return readPlaylistTaste(matrixFor(db), loadLibVectors(), seedVecs, stamp, listCatalogPlaylists, globalThis.__ndCache?.songs, artistGraph())
+  } catch (err) {
+    console.error('playlist taste:', err.message)
+    return null
+  }
+}
 function rememberSeedVec(key, vec, model, source) {
   seedVecs[key] = { vec, model, source, at: Date.now() }
   // Таймер общий на процесс: локальная переменная жила один запрос, поэтому
@@ -1900,15 +2082,15 @@ function markPlayback() { globalThis.__playbackAt = Date.now() }
 async function syncEmbedderPause() {
   const shouldPause = embedderShouldPause(Date.now(), globalThis.__playbackAt)
   if (shouldPause === globalThis.__embedderPaused) return
-  globalThis.__embedderPaused = shouldPause
   try {
-    await fetch('http://127.0.0.1:8090/' + (shouldPause ? 'pause' : 'resume'), { method: 'POST', signal: AbortSignal.timeout(4000) })
+    const result = await fetch(EMBED_URL + (shouldPause ? '/pause' : '/resume'), { method: 'POST', signal: AbortSignal.timeout(4000) })
+    if (result.ok) globalThis.__embedderPaused = shouldPause
   } catch { /* эмбеддер не запущен — не наша печаль */ }
 }
 // Один таймер на процесс, а не один на запрос: тело handle выполняется
 // заново на каждый запрос, и раньше после N запросов работали N интервалов,
 // каждый дёргал эмбеддер по сети каждые 20 с.
-if (!globalThis.__embedderPauseTimer) {
+if (!testListen && !globalThis.__embedderPauseTimer) {
   // 3 с, а не 20: окно удержания теперь 5 с, и опрос раз в 20 с его бы
   // просто не увидел — пауза не встала бы никогда. Сам тик дешёвый: пока
   // состояние не меняется, сеть не трогается (guard в syncEmbedderPause).
@@ -1924,7 +2106,7 @@ if (!globalThis.__embedderPauseTimer) {
 // результат НЕ кэшируется: python могли поставить позже, и тогда поиск
 // должен повториться.
 let sslCertFile = globalThis.__sslCertFile || process.env.SSL_CERT_FILE || ''
-if (!sslCertFile) {
+if (!testListen && !sslCertFile) {
   try {
     const found = String(execFileSync(pyBin(), ['-c', 'import certifi;print(certifi.where())'], { timeout: 20000, windowsHide: true }) || '').trim()
     if (found) { sslCertFile = found; globalThis.__sslCertFile = found }
@@ -1952,8 +2134,8 @@ const YT_WARM_PY = Number(process.env.YT_WARM_PY || 1)
 const ytPlayLimiter = (globalThis.__ytPlayLimiter ||= createLimiter({ parallel: YT_PY_PARALLEL }))
 const ytWarmLimiter = (globalThis.__ytWarmLimiter ||= createLimiter({ parallel: YT_WARM_PY }))
 const ytLimiter = {
-  run(fn, prio = YT_PRIO_WARM) {
-    return (prio >= YT_PRIO_WARM ? ytWarmLimiter : ytPlayLimiter).run(fn, prio)
+  run(fn, prio = YT_PRIO_WARM, deadline) {
+    return (prio >= YT_PRIO_WARM ? ytWarmLimiter : ytPlayLimiter).run(fn, prio, deadline)
   },
   yieldTo(prio, stepMs = 150) {
     return ytPlayLimiter.yieldTo(prio, stepMs)
@@ -1977,7 +2159,73 @@ const YT_WARM_PARALLEL = Number(process.env.YT_WARM_PARALLEL ?? 4)
 // Состояние прогрева объявляем ЗДЕСЬ: const не поднимается, и обращение из
 // warmYtFiles падало с «Cannot access before initialization». Из-за этого
 // прогрев не работал вообще, а выглядело как «прогрев не помогает».
-const ytWarmPending = (globalThis.__ytWarm ||= new Set())
+const warmLimit = Math.min(2, Math.max(1, YT_WARM_PARALLEL || 1))
+// Один читатель на HTTP-ответ. Не держим загрузку при медленном клиенте.
+// После смены попытки нельзя склеивать байты двух источников.
+function followWarm(warm, res, ranged, probe = false) {
+  let attempt = null
+  let offset = 0
+  let timer, reader
+  const stop = () => {
+    clearTimeout(timer)
+    reader?.destroy()
+    res.off('close', stop)
+  }
+  const pump = () => {
+    if (res.destroyed || res.writableEnded) return stop()
+    if (!attempt && warm.attempt?.end >= (probe ? 4096 : 1)) attempt = warm.attempt
+    if (attempt && attempt !== warm.attempt) {
+      stop()
+      return res.destroy()
+    }
+    if (!attempt || attempt.end <= offset) {
+      timer = setTimeout(pump, 40)
+      return
+    }
+    const { size, file } = attempt
+    const length = probe ? 4096 : size
+    const end = Math.min(attempt.end, length)
+    if (!res.headersSent) {
+      // Проба читает только префикс. После неё ещё можно сменить транспорт;
+      // начавшийся полный поток нельзя переключать даже при повторной пробе.
+      if (!probe) warm.started = true
+      res.writeHead(ranged ? 206 : 200, {
+        'Access-Control-Allow-Origin': '*',
+        'Content-Type': 'audio/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': length,
+        ...(probe ? { 'X-Mango-Complete': '0', 'Access-Control-Expose-Headers': 'Content-Range, X-Mango-Complete', 'Cache-Control': 'no-store' } : {}),
+        ...(ranged ? { 'Content-Range': `bytes 0-${length - 1}/${size}` } : {}),
+      })
+    }
+    reader = fs.createReadStream(file, { start: offset, end: end - 1 })
+    reader.once('error', err => {
+      // Между выбором пути и асинхронным open прогрев мог опубликовать файл.
+      if (err.code === 'ENOENT' && file !== attempt.file && !reader.bytesRead) return pump()
+      res.destroy()
+    })
+    reader.once('end', () => {
+      if (reader.bytesRead !== end - offset) return res.destroy()
+      offset = end
+      if (offset === length) res.end()
+      else pump()
+    })
+    reader.pipe(res, { end: false })
+  }
+  res.once('close', stop)
+  pump()
+  return stop
+}
+
+function warmFile(key, artist, title, file, quality, videoId = null) {
+  const existing = ytDownloading.get(key) || ytWarming.get(key)
+  if (existing) return existing
+  if (ytWarming.size >= warmLimit) return null
+  const warm = { attempt: null }
+  const job = ytDownload(artist, title, file, quality, YT_PRIO_WARM, null, warm, videoId)
+  job.warm = warm
+  ytWarming.set(key, job)
+  job.catch(() => {}).finally(() => { if (ytWarming.get(key) === job) ytWarming.delete(key) })
+  return job
+}
 
 // Живой python-процесс с yt_dlp. CLI стоит ~0.9 с на старт интерпретатора и
 // заново тянет player JS; один процесс отвечает за 1.3-1.6 с (замер 2026-12-05).
@@ -1990,22 +2238,27 @@ const ytExtractors = (globalThis.__ytExtractors ||= new Map())
  * в логе extract доходил до 5 с вместо 1.4 с. Два процесса — и очередь общая
  * только внутри своего класса задач.
  */
+function extractorScript() {
+  const dirs = [path.dirname(process.execPath), path.join(process.cwd(), 'tools')]
+  try { dirs.unshift(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([a-z]:)/i, '$1'))) } catch { /* SEA */ }
+  for (const dir of dirs) {
+    const script = path.join(dir, 'yt-extract.py')
+    if (!fs.existsSync(script)) continue
+    const webm = path.join(dir, 'yt-extract-webm.py')
+    return fs.existsSync(webm) ? webm : script
+  }
+}
 function extractor(prio = YT_PRIO_PLAY) {
   const lane = prio >= YT_PRIO_WARM ? 'warm' : 'play'
   const hit = ytExtractors.get(lane)
   if (hit) return hit
   // В собранном exe (Node SEA) import.meta.url может быть недоступен, поэтому
   // ищем скрипт в трёх местах: рядом с модулем, рядом с exe, в tools/ от cwd.
-  const here = (() => {
-    const cands = []
-    try { cands.push(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([a-z]:)/i, '$1'))) } catch { /* SEA */ }
-    cands.push(path.dirname(process.execPath))
-    cands.push(path.join(process.cwd(), 'tools'))
-    return cands.find((d) => { try { return fs.existsSync(path.join(d, 'yt-extract.py')) } catch { return false } }) || cands[0]
-  })()
+  const script = extractorScript()
+  if (!script) throw new Error('Нет локального скрипта поиска')
   const ex = createExtractor({
     python: pyBin(),
-    script: path.join(here, 'yt-extract.py'),
+    script,
     env: { SSL_CERT_FILE: sslCertFile || process.env.SSL_CERT_FILE || '' },
   })
   ytExtractors.set(lane, ex)
@@ -2024,7 +2277,9 @@ const resolveCache = (globalThis.__resolveCache ||= loadResolveCache(RESOLVE_FIL
 function rememberResolve(artist, title, hit) {
   // v — версия ранжирования. Старые записи без неё не загрузятся: выбор,
   // сделанный сломанным сравнением артиста, иначе живёт в кэше 30 дней.
-  resolveCache[(artist + '|' + title).toLowerCase()] = { id: hit.id, dur: hit.duration, title: hit.title, at: Date.now(), v: RESOLVE_VERSION }
+  deliveryEvent('selected', { duration: hit.duration })
+  resolveCache[(artist + '|' + title).toLowerCase()] = { id: hit.id, dur: hit.duration, title: hit.title, channel: hit.channel || hit.uploader, at: Date.now(), v: RESOLVE_VERSION, artistCheck: 1, versionCheck: 2 }
+  if (hit.alternatives) Object.defineProperty(resolveCache[(artist + '|' + title).toLowerCase()], 'alternatives', { value: hit.alternatives })
   if (!globalThis.__resolveFlush) {
     globalThis.__resolveFlush = setTimeout(() => {
       globalThis.__resolveFlush = null
@@ -2057,25 +2312,56 @@ const ytSearchSrc = (globalThis.__ytSearchSrc ||= new Map())
 function ytmCandidates(artist, title, prio) {
   if (YT_SEARCH_SOURCE === 'video') return Promise.resolve([])
   if (Date.now() < ytmState.downUntil) return Promise.resolve([])
-  return ytLimiter.run(async () => {
-    const r = await extractor(prio).extract({ mode: 'ytm', artist, title, n: 8 })
+  // ytPick уже держит слот: второе ожидание при двух запросах блокирует оба.
+  return (async () => {
+    const r = await extractor(prio).extract({ mode: 'ytm', artist: artist.normalize('NFC'), title: title.normalize('NFC'), n: 8 })
     if (!r.ok) {
       // Нет пакета или сеть отвалилась: не долбим каталог на каждом треке.
       ytmState.downUntil = Date.now() + MISS_TTL
       console.log('[yt] каталог недоступен, поиск по видео: ' + String(r.error || '').slice(0, 90))
       return []
     }
-    return (r.candidates || []).map((c) => ({
+    // В songs поле channel — исполнители релиза, а не канал перезалившего видео.
+    // Отсеиваем чужие релизы до выбора как основного, так и запасных ID.
+    const wanted = tokens(artist)
+    return (r.candidates || []).filter(c => {
+      if (!wanted.length) return true
+      const credited = new Set(tokens(c.channel || c.title))
+      return wanted.every(word => credited.has(word))
+    }).map((c) => ({
       id: c.id,
       duration: c.duration || 0,
       title: c.title || '',
       channel: c.channel || '',
     }))
-  }, prio)
+  })()
 }
 const NO_MATCH = 'ни один кандидат не подошёл под трек'
 
-function ytPick(artist, title, prio = YT_PRIO_PLAY) {
+let earlySearchBusy = false
+const releaseRefs = (globalThis.__releaseRefs ||= new Map())
+function releaseRef(artist, title) {
+  if (!/, | & /.test(artist)) return null
+  const key = scReleaseKey(artist, title, 'metadata')
+  const hit = releaseRefs.get(key)
+  if (hit?.until > Date.now()) return hit.job
+  const entry = { until: Date.now() + 60000 }
+  entry.job = itunesSearch(firstArtist(artist) + ' ' + title, 8).then(rows => {
+    const exact = rows.filter(row => verifiedReserve(row, { artist, title, duration: row.duration }))
+    if (!exact.length || exact.some(r => Math.abs(r.duration - exact[0].duration) > 3)) return null
+    entry.until = Date.now() + 6 * 3600000
+    return exact[0]
+  }).catch(() => null)
+  if (releaseRefs.size >= 300) releaseRefs.delete(releaseRefs.keys().next().value)
+  releaseRefs.set(key, entry)
+  return entry.job
+}
+function ytPick(artist, title, prio = YT_PRIO_PLAY, deadline = Infinity) {
+  const reference = releaseRef(artist, title)
+  const matching = async rows => {
+    const release = await reference
+    return release ? rows.filter(row => Math.abs(row.duration - release.duration) <= 3) : rows
+  }
   const rkey = (artist + '|' + title).toLowerCase()
   const cached = resolveCache[rkey]
   // Кэш не отдаёт ролик, уже признанный не музыкой.
@@ -2084,25 +2370,67 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY) {
   // отвергнутый id (его записал rememberResolve ДО извлечения), и каждый
   // следующий запрос снова начинал с него, тратил 2-3 с на отказ и только
   // потом брал альтернативу. Замер: 2.9 с вместо 1.4 на трек.
-  if (cached && cached.id && !deadVideos.has(cached.id)) return Promise.resolve(cached)
-  // Уже искали и не нашли: не повторяем 78 секунд поиска.
-  if (cached && cached.miss && Date.now() - (cached.at || 0) < MISS_TTL) {
+  // Старые сопоставления без проверки артиста пересматриваем при поиске, без сброса файлов.
+  if (cached?.artistCheck === 1 && cached.versionCheck === 2 && cached.id && !deadVideos.has(cached.id)) {
+    deliveryEvent('resolve-hit')
+    return Promise.resolve(cached)
+  }
+  const manual = playback.getStore()?.retry
+  if (cached?.miss && !manual && Date.now() - cached.at < MISS_TTL) {
+    deliveryEvent('cached-miss', { reason: cached.reason })
     return Promise.reject(new Error(NO_MATCH))
   }
+  let hadCandidates = false
+  deliveryEvent('search')
   // Сначала живой процесс: он отдаёт весь список кандидатов за ~1.3 с, тогда как
   // CLI-поиск стоит 2.9 с и запускается на каждый трек заново.
+  const checked = new Set()
+  const cli = searchOnce(() => searchCliVariants(artist, title, (query, timeout) => new Promise((resolve, reject) => {
+      // Оба пути запрашивают ytsearch8. Не повторяем уже проверенную непустую выдачу.
+      if (checked.has(query)) return resolve([])
+      timeout = Math.min(timeout, deadline - Date.now())
+      if (timeout <= 0) return reject(Object.assign(new Error('Истёк срок поиска'), { code: 'YT_QUEUE_EXPIRED' }))
+      execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--skip-download', '--flat-playlist',
+        '--print', '%(id)s\t%(duration)s\t%(title)s\t%(channel)s', 'ytsearch8:' + query],
+        { timeout, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile, PYTHONIOENCODING: 'utf-8' } },
+        (err, stdout) => {
+          if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
+          const rows = parseCandidates(stdout)
+          hadCandidates ||= rows.length > 0
+          resolve(matching(rows.filter(c => !deadVideos.has(c.id))))
+        })
+    })))
   const viaDaemon = () => ytLimiter.run(async () => {
     // Первый заход — каталог YouTube Music. Он отвечает за ~0.6 с и знает
     // артистов списком, поэтому на «A, B — трек» не спотыкается. Промахи у
     // каталога и у поиска по видео РАЗНЫЕ: вместе 39 треков из 40 против
     // 30-32 поодиночке, поэтому каскад ниже остаётся фолбэком.
     if (YT_SEARCH_SOURCE !== 'video') {
-      const rows = (await ytmCandidates(artist, title, prio)).filter((c) => !deadVideos.has(c.id))
+      const catalog = ytmCandidates(artist, title, prio).then(rows => {
+        const usable = rows.filter(c => !deadVideos.has(c.id))
+        return usable.length ? usable : null
+      })
+      const found = prio === YT_PRIO_PLAY && !earlySearchBusy
+        ? await catalogOrBackup(catalog, async () => {
+            if (earlySearchBusy) return null
+            earlySearchBusy = true
+            try { return await cli() } finally { earlySearchBusy = false }
+          })
+        : await catalog
+      if (found && !Array.isArray(found)) {
+        rememberResolve(artist, title, found)
+        if (resolveCache[rkey]) resolveCache[rkey].alt = found.alt
+        deliveryEvent('search-backup')
+        return found
+      }
+      const rows = await matching(found || [])
+      hadCandidates ||= rows.length > 0
       const best = rows.length ? pickBest(rows, artist, title) : null
       if (best) {
         if (ytSearchSrc.size > 500) ytSearchSrc.clear()
         ytSearchSrc.set((artist + '|' + title).toLowerCase(), 'каталог')
-        const rest = rows.filter((c) => c.id !== best.id).map((c) => c.id)
+        const rest = alternateIds(rows, best, artist, title)
+        best.alternatives = rows.filter(row => rest.includes(row.id))
         rememberResolve(artist, title, best)
         const key = (artist + '|' + title).toLowerCase()
         if (resolveCache[key]) resolveCache[key].alt = rest
@@ -2124,14 +2452,17 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY) {
     for (const q of ytQueryVariants(artist, title)) {
       tries += 1
       const r = await extractor(prio).extract({ mode: 'search', q, n: 8 })
-      if (!r.ok) { lastErr = String(r.error || ''); continue }
+      if (!r.ok) { lastErr = String(r.error || 'ошибка поиска'); continue }
       const rows = (r.candidates || []).map((c) => ({
         id: c.id,
         duration: c.duration || 0,
         title: c.title || '',
         channel: c.channel || '',
       }))
-      usable = rows.filter((c) => !deadVideos.has(c.id))
+      usable = await matching(rows.filter((c) => !deadVideos.has(c.id)))
+      if (rows.length && await reference) checked.add(q)
+      hadCandidates ||= rows.length > 0
+      usable = artistCandidates(usable, q, artist, title)
       best = pickBest(usable, artist, title)
       if (best) { won = q; break }
     }
@@ -2145,43 +2476,37 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY) {
     }
     // Ни один вариант не дал подходящего ролика — трек пропускаем. Раньше здесь
     // брался usable[0], и на «Для сна» вместо музыки играл обзор проектора.
-    if (!best) {
-      // Запоминаем промах: трека нет на YouTube, повторный поиск бесполезен.
-      resolveCache[rkey] = { miss: true, at: Date.now() }
-      if (!globalThis.__resolveFlush) {
-        globalThis.__resolveFlush = setTimeout(() => {
-          globalThis.__resolveFlush = null
-          saveResolveCache(RESOLVE_FILE, resolveCache)
-        }, 2000)
-      }
-      throw new Error(NO_MATCH)
-    }
-    const rest = usable.filter((c) => c.id !== best.id).map((c) => c.id)
+    if (!best) throw new Error(lastErr || NO_MATCH)
+    const rest = alternateIds(usable, best, artist, title)
+    best.alternatives = usable.filter(row => rest.includes(row.id))
     rememberResolve(artist, title, best)
     const key = (artist + '|' + title).toLowerCase()
     if (resolveCache[key]) resolveCache[key].alt = rest
     return { ...best, alt: rest }
-  }, prio)
-  return viaDaemon().catch(() => ytLimiter.run(() => new Promise((resolve, reject) => {
-    const q = 'ytsearch8:' + ((artist + ' ' + title).trim() || title)
-    execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--skip-download', '--flat-playlist',
-      '--print', '%(id)s\t%(duration)s\t%(title)s\t%(channel)s', q],
-      { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
-      (err, stdout) => {
-        if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
-        const list = parseCandidates(stdout).filter((c) => !deadVideos.has(c.id))
-        // Только подходящий ролик. «Лучше сыграть, чем пропустить» давало
-        // случайную песню вместо нужной — тишина честнее.
-        const best = pickBest(list, artist, title)
-        if (!best) return reject(new Error('yt-dlp: ни один кандидат не подошёл под трек'))
-        const rest = list.filter((c) => c.id !== best.id).map((c) => c.id)
-        rememberResolve(artist, title, best)
-        // Альтернативы храним рядом: при отказе пробуем их, не повторяя поиск.
-        const key = (artist + '|' + title).toLowerCase()
-        if (resolveCache[key]) resolveCache[key].alt = rest
-        resolve({ ...best, alt: rest })
-      })
-  }), prio))
+  }, prio, deadline)
+  return viaDaemon().catch((cause) => ytLimiter.run(async () => {
+    const hit = await cli()
+    if (hit) {
+      rememberResolve(artist, title, hit)
+      if (resolveCache[rkey]) resolveCache[rkey].alt = hit.alt
+      return hit
+    }
+    // Только оба чистых промаха: таймаут или сброс не закрывают трек на 30 минут.
+    if (checked.size || cause?.message !== NO_MATCH || (YT_SEARCH_SOURCE !== 'video' && Date.now() < ytmState.downUntil)) throw cause
+    const reason = hadCandidates ? 'rejected' : 'empty'
+    deliveryEvent('miss', { reason })
+    resolveCache[rkey] = { miss: true, reason, at: Date.now() }
+    if (!globalThis.__resolveFlush) {
+      globalThis.__resolveFlush = setTimeout(() => {
+        globalThis.__resolveFlush = null
+        saveResolveCache(RESOLVE_FILE, resolveCache)
+      }, 2000)
+    }
+    throw cause
+  }, prio, deadline)).catch(error => {
+    if (error?.message !== NO_MATCH) deliveryEvent('search-failed')
+    throw error
+  })
 }
 
 function ytWatch(id) {
@@ -2200,29 +2525,43 @@ function tryIds(ids, run) {
       if (i >= queue.length) return reject(new Error('все кандидаты недоступны'))
       run(queue[i], (err, value) => {
         if (err) {
-          deadVideos.add(queue[i])
+          if (err.code === 'YT_QUEUE_EXPIRED' || err.responseStarted || (err.transportExhausted && i + 1 === queue.length)) return reject(err)
+          // Таймаут и сброс соединения не означают, что ролик умер до перезапуска.
+          if (err.code === 'NOT_MUSIC') deadVideos.add(queue[i])
           return next(i + 1)
         }
         resolve(value)
-      })
+      }, i + 1 < queue.length)
     }
     next(0)
   })
 }
 
 /** Если кэш знал только один ролик и он умер — один раз переискиваем, уже без мёртвых. */
-async function withFallback(artist, title, run, prio = YT_PRIO_PLAY) {
-  const hit = await ytPick(artist, title, prio)
+async function withFallback(artist, title, run, prio = YT_PRIO_PLAY, videoId = null, publishing = false, deadline = Infinity) {
+  if (videoId) return new Promise((resolve, reject) => run(videoId, (err, value) => err ? reject(err) : resolve(value)))
+  const attempt = selection => tryIds([selection.id, ...(selection.alt || [])], (id, done, more) => {
+    run(id, (err, value) => {
+      // Только завершённая запись файла меняет выбор, не извлечение ссылки.
+      if (!err && publishing && id !== selection.id) {
+        const winner = selection.alternatives?.find(row => row.id === id)
+        const current = resolveCache[(artist + '|' + title).toLowerCase()]
+        if (winner && current?.id === selection.id) rememberResolve(artist, title, winner)
+      }
+      done(err, value)
+    }, more)
+  })
+  const hit = await ytPick(artist, title, prio, deadline)
   try {
-    return await tryIds([hit.id, ...(hit.alt || [])], run)
+    return await attempt(hit)
   } catch (e) {
     // «Не нашлось» — не повод искать второй раз: результат будет тот же, а
     // каждый круг стоит десятки секунд тишины.
-    if (String((e && e.message) || e) === NO_MATCH) throw e
+    if (e?.code === 'YT_QUEUE_EXPIRED' || Date.now() >= deadline || e?.responseStarted || e?.transportExhausted || String((e && e.message) || e) === NO_MATCH) throw e
     if (hit.alt && hit.alt.length) throw e
     delete resolveCache[(artist + '|' + title).toLowerCase()]
-    const fresh = await ytPick(artist, title, prio)
-    return tryIds([fresh.id, ...(fresh.alt || [])], run)
+    const fresh = await ytPick(artist, title, prio, deadline)
+    return attempt(fresh)
   }
 }
 
@@ -2246,11 +2585,32 @@ class NotMusicError extends Error {
 }
 
 /** Ссылка на аудио + расширение. Сначала android, при отказе — клиент по умолчанию. */
-function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY) {
+function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null, deadline = Infinity) {
   // Формат задаёт CLI; живой процесс всегда берёт bestaudio m4a — этого достаточно
   // для воспроизведения и для «экономного» качества тоже (это тот же поток).
+  function extractFailureCode(err) {
+    if (['NOT_MUSIC', 'NO_ORIGINAL', 'YT_ID_MISMATCH', 'YT_QUEUE_EXPIRED', 'ENOENT', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND'].includes(err?.code)) return err.code
+    if (/timeout|timed out|таймаут/i.test(err?.message)) return 'TIMEOUT'
+    if (/ModuleNotFoundError|No module named/i.test(err?.message)) return 'PY_DEPENDENCY'
+    if (/network|connection|certificate|HTTP Error/i.test(err?.message)) return 'NETWORK'
+    return 'EXTRACT_FAILED'
+  }
+  const startedAt = Date.now()
+  let facts = {}
   const viaDaemon = () => ytLimiter.run(async () => {
-    const r = await extractor(prio).extract({ id })
+    if (queue?.expired) throw Object.assign(new Error('Истёк срок ожидания в очереди'), { code: 'YT_QUEUE_EXPIRED' })
+    if (queue && !queue.started) queue.controller ??= new AbortController()
+    const r = await extractor(prio).extract({ id, webm: true }, queue?.controller?.signal)
+    facts = {
+      duration: Number.isFinite(r.duration) ? r.duration : null,
+      category: r.categories?.includes('Gaming') ? 'Gaming' : r.categories?.length ? (isMusicCategory(r.categories) ? 'Music' : 'other') : null,
+      idMatch: r.id ? r.id === (videoId || id) : null,
+      original: r.noOriginal ? false : r.multi ? true : null,
+      m4a: !!r.url && r.ext === 'm4a', webm: !!r.webm?.url,
+    }
+    if (queue?.expired) throw Object.assign(new Error('Истёк срок извлечения'), { code: 'YT_QUEUE_EXPIRED' })
+    if (r.noOriginal) throw Object.assign(new Error('Не определена исходная дорожка'), { code: 'NO_ORIGINAL' })
+    if (r.ok && r.id !== (videoId || id)) throw Object.assign(new Error('другой ролик YouTube'), { code: 'YT_ID_MISMATCH' })
     if (!r.ok || !r.url) throw new Error(String(r.error || 'экстрактор: пусто'))
     // Категория приходит в том же ответе, что и ссылка, — бесплатно.
     //
@@ -2260,45 +2620,63 @@ function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY) {
     // он упирался в свой таймаут, слот освобождался, процесс перезапускался —
     // и так по кругу. Замер: /yt-url висел 120+ секунд вместо 4.4, в системе
     // висело 13 python-процессов. Один запрос вместо двух решил и то, и другое.
-    if (Array.isArray(r.categories) && r.categories.length && !isMusicCategory(r.categories)) {
+    // Автор может опубликовать музыку в People & Blogs. Метка отсеивает
+    // случайные совпадения при поиске, но не отменяет явный выбор ролика.
+    if (id !== videoId && Array.isArray(r.categories) && r.categories.length && !isMusicCategory(r.categories)) {
       throw new NotMusicError(id)
     }
-    return { url: r.url, ext: r.ext || 'm4a', client: 'daemon', categories: r.categories || [] }
-  }, prio)
+    if (queue) queue.started = true
+    return { url: r.url, webm: r.webm?.id === id ? r.webm : undefined, multi: r.multi, ext: r.ext || 'm4a', client: 'daemon', categories: r.categories || [] }
+  }, prio, deadline)
   const run = (client) => ytLimiter.run(() => new Promise((resolve, reject) => {
+    if (queue?.expired) return reject(Object.assign(new Error('Истёк срок извлечения'), { code: 'YT_QUEUE_EXPIRED' }))
     const extra = client ? ['--extractor-args', 'youtube:player_client=' + client] : []
     execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', fmt, ...extra,
       '--print', '%(ext)s\t%(url)s', ytWatch(id)],
-      { timeout: 90000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
-      (err, stdout) => {
-        if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 120)))
+      { timeout: Math.max(1, Math.min(90000, deadline - Date.now())), signal: queue?.controller?.signal, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
+      (err, stdout, stderr) => {
+        if (queue?.expired) return reject(Object.assign(new Error('Истёк срок извлечения'), { code: 'YT_QUEUE_EXPIRED' }))
+        if (err) {
+          const text = String(stderr || '').split(/\r?\n/).find(line => line.startsWith(`ERROR: [youtube] ${id}:`)) || ''
+          const unavailableReason = /not available in your country|not made this video available in your country/i.test(text) ? 'region'
+            : /blocked .*copyright|copyright grounds|copyright claim/i.test(text) ? 'rights'
+            : /video unavailable|video has been removed|private video/i.test(text) ? 'unavailable' : null
+          if (videoId === id && unavailableReason) return reject(Object.assign(new Error('Ролик недоступен'), { unavailableReason }))
+          return reject(new Error('Не удалось получить ссылку YouTube'))
+        }
         const line = String(stdout).split('\n').map((x) => x.trim()).filter(Boolean)[0] || ''
         const cut = line.indexOf('\t')
         const ext = cut > 0 ? line.slice(0, cut) : ''
         const url = cut > 0 ? line.slice(cut + 1).trim() : ''
         if (!url) return reject(new Error('yt-dlp: пусто'))
+        if (queue) queue.started = true
         resolve({ url, ext })
       })
-  }), prio)
-  return viaDaemon().catch(() => {
+  }), prio, deadline)
+  return viaDaemon().catch((err) => {
+    console.log('[yt-extract]', JSON.stringify({ code: extractFailureCode(err), ms: Date.now() - startedAt, ...facts }))
+    if (['YT_QUEUE_EXPIRED', 'NOT_MUSIC', 'NO_ORIGINAL', 'YT_ID_MISMATCH'].includes(err.code)) throw err
     if (!YT_PLAYER_CLIENT) return run('').then((x) => ({ ...x, client: 'default' }))
-    return run(YT_PLAYER_CLIENT).then((x) => ({ ...x, client: YT_PLAYER_CLIENT })).catch(() => run('').then((x) => ({ ...x, client: 'default' })))
+    return run(YT_PLAYER_CLIENT).then((x) => ({ ...x, client: YT_PLAYER_CLIENT })).catch(e => {
+      if (e.unavailableReason || e.code === 'YT_QUEUE_EXPIRED') throw e
+      return run('').then((x) => ({ ...x, client: 'default' }))
+    })
   })
 }
 
 /** Положить прямую ссылку в кэш: живёт 3 часа, как у /yt-url. */
-function rememberUrl(artist, title, url) {
+function rememberUrl(artist, title, url, videoId, id = videoId) {
   if (!url) return
-  const ckey = (artist + '|' + title).toLowerCase()
+  const ckey = ytDirectKey(artist, title, videoId)
   if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
-  ytUrlCache.set(ckey, { url, at: Date.now() })
+  ytUrlCache.set(ckey, { url, id, at: Date.now() })
 }
 
-function ytDirect(artist, title, prio = YT_PRIO_PLAY) {
+function ytDirect(artist, title, prio = YT_PRIO_PLAY, videoId = null) {
   return withFallback(artist, title, (id, done) => {
-    ytExtractUrl(id, 'bestaudio[ext=m4a]/bestaudio', prio)
-      .then((x) => { rememberUrl(artist, title, x.url); done(null, x.url) }, (e) => done(e))
-  }, prio)
+    ytExtractUrl(id, 'bestaudio[ext=m4a]/bestaudio', prio, videoId)
+      .then((x) => { rememberUrl(artist, title, x.url, videoId, id); done(null, x.url) }, (e) => done(e))
+  }, prio, videoId)
 }
 
 function ytFormat(quality) {
@@ -2329,18 +2707,148 @@ const SC_FALLBACK_BUDGET_MS = Number(process.env.SC_FALLBACK_BUDGET_MS || 4000)
 // частые запросы проходит за секунды, а полный путь через yt-dlp стоит 5-10 с.
 const YT_403_PAUSE_MS = Number(process.env.YT_403_PAUSE_MS || 1200)
 
-/** Старый путь: yt-dlp сам ищет ролик и качает одним потоком. Фолбэк. */
-function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY) {
-  ytLimiter.run(() => new Promise((resolve) => {
-    execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', ytFormat(quality), '-o', out, ytWatch(id)],
-      { timeout: 180000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
+// Только выбранный ролик: публикуем WebM после проверки полного файла.
+async function ytWebmReserve(id, out, prio, deadline, attempt = 1, meta, sink, preferred = false, race = null) {
+  const started = Date.now()
+  const minRetryMs = 4000
+  const report = (status, retry = false) => console.log('[yt-reserve]', JSON.stringify({
+    trace: sink?.trace,
+    attempt, status, retry, elapsedMs: Date.now() - started, remainingMs: Math.max(0, deadline - Date.now()),
+  }))
+  // Предпочтительный WebM пробуем только по свежим метаданным, без CLI.
+  const compatible = m => m?.id === id && (m.format === '251' ||
+    (/^251-\d+$/.test(m.format) && m.original === true && !!m.language)) && Number.isSafeInteger(m.size)
+    && m.size >= 32768 && m.url?.startsWith('https://')
+  if (preferred && !compatible(meta)) throw new Error('нет подходящего WebM')
+  if (attempt === 1 && compatible(meta)) {
+    const file = out.replace(/\.m4a$/, '.webm')
+    const tmp = file + '.' + process.pid + '.stream.tmp'
+    try {
+      const direct = async () => {
+        const left = Math.min(7500, deadline - Date.now())
+        if (left < 1000) throw new Error('нет времени для WebM')
+        // До первого блока действует бюджет старта, затем остаются лимит передачи и таймаут сокета.
+        const controller = new AbortController()
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000), ...(race ? [race.signal] : [])])
+        const startup = setTimeout(() => controller.abort(), left)
+        await streamToResponse(meta.url, tmp, sink?.response, {
+          webmSize: meta.size, signal, timeout: 3000, headerTimeout: 3000, claim: race?.claim,
+          onFirstByte() {
+            if (sink?.response) {
+              clearTimeout(startup)
+              sink.started = true
+            }
+          },
+          async refresh(start, cause) {
+            if (preferred && !start) throw cause
+            if (cause?.httpStatus) report('http-' + cause.httpStatus, true)
+            if ((start && !meta.modified) || signal.aborted) throw new Error('нет версии WebM')
+            const next = await Promise.race([
+              extractor(prio).extract({ id, webm: true }),
+              new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
+            ])
+            const m = next.webm
+            if (!next.ok || next.id !== id || !compatible(m) || m.format !== meta.format || m.language !== meta.language ||
+                m.size !== meta.size || m.modified !== meta.modified) {
+              throw new Error('изменилась версия WebM')
+            }
+            return m.url
+          },
+        }).finally(() => clearTimeout(startup))
+        if (fs.statSync(tmp).size !== meta.size) throw new Error('неполный WebM')
+        fs.renameSync(tmp, file)
+      }
+      if (race) await direct() // отдельный лимит raceCold; не ждём слот извлечения после отмены
+      else await ytLimiter.run(direct, prio, deadline)
+      report('stream-ok')
+      return file
+    } catch (err) {
+      try { fs.rmSync(tmp, { force:true }) } catch {}
+      if (race?.signal.aborted) throw err
+      const status = err.httpStatus
+      if (err.code === 'YT_QUEUE_EXPIRED') { report('budget'); throw err }
+      report(status ? 'http-' + status : err.code === 'EBADLINK' ? 'stream-link' : err.code === 'ECONNRESET' ? 'reset' :
+        /таймаут|не ответил за/i.test(err.message) || err.name === 'AbortError' ? 'timeout' : 'stream-failed')
+      if (sink?.started) {
+        sink.response.destroy()
+        throw err
+      }
+      if (preferred) throw err
+      // До первых байтов CLI заново извлечёт ссылку для того же ID.
+    }
+  }
+  const numbered = compatible(meta) && meta.format !== '251'
+  const wanted = numbered ? meta.format : '251'
+  return ytLimiter.run(() => new Promise((resolve, reject) => {
+    const timeout = Math.min(7500, deadline - Date.now())
+    if (timeout < (attempt === 1 ? 1000 : minRetryMs)) return reject(new Error('нет времени для WebM'))
+    const file = out.replace(/\.m4a$/, '.webm')
+    const tmp = file + '.' + process.pid + '.tmp'
+    execFile(pyBin(), ['-m', 'yt_dlp', '--ignore-config', '--no-cache-dir', '--no-warnings', '--no-playlist',
+      '--quiet', '--socket-timeout', '3', '--retries', '1', '--extractor-retries', '0', '--no-simulate',
+      '--print', 'after_move:%(id)s %(format_id)s %(filesize)s %(language)s %(format_note)s', '-f', wanted, '-o', tmp, ytWatch(id)],
+    { timeout, windowsHide:true, env:{...process.env, SSL_CERT_FILE:sslCertFile} }, (err, stdout, stderr) => {
+      try {
+        if (err) {
+          // Наружу не передаём команду, ссылку, stderr или название трека.
+          const text = String(stderr || err.message || '')
+          const http = /HTTP(?: Error)?\s*:?\s*(\d{3})\b/i.exec(text)?.[1]
+          const status = err.killed ? 'deadline' : http ? 'http-' + http
+            : /timed out|ETIMEDOUT/i.test(text) ? 'timeout'
+            : /ECONNRESET|ConnectionReset|10054|connection reset/i.test(text) ? 'reset'
+            : 'extractor'
+          throw Object.assign(new Error('WebM: ' + status), { reserveStatus: status })
+        }
+        const [actual, format, size, language, ...note] = String(stdout).trim().split(/\s+/)
+        if (numbered && (language !== meta.language || !/\boriginal\b/i.test(note.join(' ')))) throw new Error('не оригинал WebM')
+        if (actual !== id || format !== wanted || !(Number(size) >= 32768) || fs.statSync(tmp).size !== Number(size)) throw new Error('неверный WebM')
+        const header = Buffer.alloc(4)
+        const fd = fs.openSync(tmp, 'r')
+        try { fs.readSync(fd, header, 0, 4, 0) } finally { fs.closeSync(fd) }
+        if (header.readUInt32BE() !== 0x1a45dfa3) throw new Error('не WebM')
+        fs.renameSync(tmp, file)
+        resolve(file)
+      } catch (error) { reject(error) }
+      finally {
+        for (const name of [tmp, tmp + '.part']) try { fs.rmSync(name, {force:true}) } catch {}
+      }
+    })
+  }), prio, deadline).then(file => {
+    report('ok')
+    return file
+  }, async error => {
+    const status = error.reserveStatus || (error.message === 'нет времени для WebM' ? 'budget'
+      : error.code ? 'file' : 'validation')
+    const delay = 300
+    const temporary = /^(http-(403|408|500|502|503|504)|timeout|reset|deadline)$/.test(status)
+    const retry = attempt === 1 && temporary && deadline - Date.now() >= minRetryMs + delay
+    report(status, retry)
+    if (!retry) throw error
+    // Отпускаем слот на паузу; после очереди снова сверяем общий срок.
+    await new Promise(resolve => setTimeout(resolve, delay))
+    return ytWebmReserve(id, out, prio, deadline, 2, numbered ? meta : undefined)
+  })
+}
+
+function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY, trace, hasAlternative = false, deadline = Date.now() + 14000) {
+  const queuedAt = Date.now()
+  ytLimiter.run(() => new Promise((resolve, reject) => {
+    const startedAt = Date.now()
+    if (trace) trace.ytdlpQueueMs = startedAt - queuedAt
+    const timeout = deadline - startedAt
+    if (timeout <= 0) return reject(Object.assign(new Error('Истёк срок загрузки'), { code: 'YT_QUEUE_EXPIRED' }))
+    const args = ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '--no-continue', '-f', ytFormat(quality), '-o', out]
+    args.push('--retries', hasAlternative ? '0' : '1', '--socket-timeout', '8')
+    execFile(pyBin(), [...args, ytWatch(id)],
+      { timeout, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err) => {
-        if (err) return done(new Error(String(err.message || 'yt-dlp').slice(0, 140)))
-        if (!fs.existsSync(out)) return done(new Error('yt-dlp: файл не создан'))
-        done(null, out)
-        resolve()
+        if (trace) trace.ytdlp = Date.now() - startedAt
+        if (err?.killed) return reject(Object.assign(new Error('Истёк срок загрузки'), { code: 'YT_QUEUE_EXPIRED' }))
+        if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 140)))
+        if (!fs.existsSync(out)) return reject(new Error('yt-dlp: файл не создан'))
+        resolve(out)
       })
-  }), prio).catch(() => { /* ошибку уже отдали в done */ })
+  }), prio, deadline).then(file => done(null, file), err => done(err))
 }
 
 /**
@@ -2358,20 +2866,39 @@ function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY) {
 // когда файл докачан (4.9 с), хотя ссылка была уже на 1.5 с. Если sink
 // вернул true, он забрал отдачу себе и файл пишет сам — второго писателя
 // в тот же файл быть не должно.
-function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = null) {
+function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = null, warm = null, videoId = null, until = Infinity) {
   // Поиск ролика идёт ДО колбэка withFallback, поэтому раньше он вообще не
   // попадал в трейс: «10 секунд» раскладывались на extract+fetch, которых
   // было меньше. Теперь отсчёт от входа, а время поиска — отдельная стадия.
   const tSearch = Date.now()
-  return withFallback(artist, title, (id, done) => {
-    const ckey = (artist + '|' + title).toLowerCase()
-    const hit = ytUrlCache.get(ckey)
-    const ready = hit && Date.now() - hit.at < 3 * 3600 * 1000 ? hit.url : ''
+  const expires = Math.min(until, tSearch + Number(process.env.YT_AUDIO_BUDGET || 14000))
+  const expired = () => Object.assign(new Error('Истёк срок запуска'), { code: 'YT_QUEUE_EXPIRED' })
+  const queue = videoId && !warm ? { waiters: 0, started: false, expired: false } : null
+  let previousEnd = tSearch, attemptNo = 0
+  const job = withFallback(artist, title, (id, complete, hasAlternative) => {
+    const attemptStart = Date.now()
+    if (attemptStart >= expires) return complete(expired())
+    const done = (err, value) => {
+      previousEnd = Date.now()
+      console.log('[yt-timing]', JSON.stringify({ trace: sink?.trace, attempt: attemptNo, searchWaitMs: trace.search, attemptMs: previousEnd - attemptStart, totalMs: previousEnd - tSearch, ytdlpQueueMs: trace.ytdlpQueueMs, ytdlpMs: trace.ytdlp, failed: !!err }))
+      complete(err, value)
+    }
+    attemptNo++
+    const waitForPick = attemptStart - previousEnd
+    let reserveTried = false
+    const ckey = ytDirectKey(artist, title, videoId)
+    const preferences = (globalThis.__ytWebmUntil ||= new Map())
+    const exact = videoId && id === videoId && out.endsWith('.m4a')
+    const prefer = exact && preferences.get(id) > Date.now()
+    if (exact && !prefer) preferences.delete(id)
+    const hit = !prefer && ytUrlCache.get(ckey)
+    const ready = hit && (exact || hit.id === id) && Date.now() - hit.at < 3 * 3600 * 1000 ? hit.url : ''
     // Стадии по отдельности: без них «10 секунд» не разложить на причины.
     const t0 = tSearch
     const trace = { search: Date.now() - tSearch, cache: 0, extract: 0, fetch: 0, ytdlp: 0, host: '', kb: 0, client: '' }
     // Откуда взят ролик: 'каталог' (YouTube Music) или 'видео' (каскад).
     trace.src = ytSearchSrc.get((artist + '|' + title).toLowerCase()) || ''
+    trace.search = waitForPick
     const finish = async () => {
       // Тело в try: раньше хаб падал от необработанного reject в фоновой
       // цепочке. Теперь функция асинхронная, и это стало бы легче повторить.
@@ -2401,32 +2928,61 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
       }
     }
     const viaYtdlp = () => {
+      if (sink?.trace) console.log('[delivery]', JSON.stringify({ trace: sink.trace, stage: 'ytdlp', at: Date.now() }))
       try { fs.rmSync(out, { force: true }) } catch { /* чистить нечего */ }
       const t = Date.now()
       ytDownloadViaYtdlp(id, out, quality, (err) => {
-        trace.ytdlp = Date.now() - t
-        if (err) return done(err)
+        trace.ytdlpTotalMs = Date.now() - t
+        if (err) return done(Object.assign(err, { transportExhausted: true }))
         finish().catch(() => {})
-      }, prio)
+      }, prio, trace, hasAlternative, expires)
     }
     // Извлечь ссылку на аудио и запомнить её (живёт 3 часа: повторный клик,
     // перемотка и возврат к треку больше не платят за извлечение).
+    let webmMeta, multi = false
     const extractUrl = () => {
       const t = Date.now()
-      return ytExtractUrl(id, ytFormat(quality), prio).then((x) => {
+      return ytExtractUrl(id, ytFormat(quality), prio, videoId, queue, expires).then((x) => {
+        if (Date.now() >= expires) throw expired()
+        webmMeta = x.webm
+        multi ||= !!x.multi
         trace.extract = Date.now() - t
-        rememberUrl(artist, title, x.url)
         trace.client = x.client || ''
-        trace.host = String(x.url).replace(/^https:\/\/([^/]+).*/, '$1')
+        trace.host = /^https:\/\/([a-z0-9.-]+)\//i.exec(x.url)?.[1] || ''
         if (x.ext && x.ext !== 'm4a') throw new Error('не m4a: ' + x.ext)
+        rememberUrl(artist, title, x.url, videoId, id)
         return x.url
       })
     }
     // watchdog: рвать ли соединение, если нода отдаёт меньше 500 КБ за 2 с.
+    const download = async (url, options) => {
+      options.deadline = expires
+      options.started = () => warm?.started || sink?.started
+      if (!warm) return parallelFetch(url, out, options)
+      const tmp = out + '.' + process.pid + '.warm'
+      const attempt = { file: tmp, end: 0, size: 0 }
+      warm.attempt = attempt
+      try {
+        const result = await parallelFetch(url, tmp, {
+          ...options,
+          onPrefix(end, size) { attempt.end = end; attempt.size = size },
+        })
+        if (!result.bytes) throw new Error('пустой файл')
+        fs.renameSync(tmp, out)
+        attempt.file = out
+        return result
+      } catch (e) {
+        warm.attempt = null
+        try { fs.rmSync(tmp, { force: true }) } catch { /* файл уже убран */ }
+        throw e
+      }
+    }
     const fetchUrl = (url, watchdog) => {
       const t2 = Date.now()
-      return parallelFetch(url, out, {
+      return download(url, {
         parallel: YT_FETCH_PARALLEL,
+        failFastProbe: true,
+        headerMs: 3000,
         timeout: 30000,
         // Переезд на другую ноду делает хаб (ниже, через новую ссылку), а не
         // модуль: повтор по той же ссылке приходит на тот же rr-хост.
@@ -2448,6 +3004,49 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
     // таймаута. Сработало ли — видно по trace.host и trace.retryExtract.
     const viaDirect = () => extractUrl()
       .then(async (url) => {
+        if (sink?.race && !videoId && !multi && webmMeta?.id === id && out.endsWith('.m4a')) {
+          const deadline = expires - 250
+          const preferWebm = preferences.get('catalog') > Date.now()
+          try {
+            const result = await sink.race(
+              async options => {
+                if (!await sink(url, options)) throw new Error('поток уже занят')
+                return { bytes: 1, viaSink: true }
+              },
+              async options => ({webm: await ytWebmReserve(id, out, prio, deadline, 1, webmMeta, sink, true, options)}),
+              preferWebm,
+            )
+            if (result.webm) {
+              ytUrlCache.delete(ckey)
+              // Два выигрыша WebM подряд меняют порядок только на минуту.
+              if (!preferWebm && preferences.get('last-webm') > Date.now()) preferences.set('catalog', Date.now()+60000)
+              preferences.set('last-webm', Date.now()+60000)
+            } else {
+              preferences.delete('last-webm')
+              preferences.delete('catalog')
+            }
+            return result
+          } catch (error) {
+            // Оба прямых формата уже испытаны. Дальше только штатный CLI того же ID.
+            throw Object.assign(error, { directTried: true })
+          }
+        }
+        if (prefer && webmMeta && !warm?.started && !sink?.started) {
+          const deadline = expires - 3000
+          if (deadline > Date.now() + 1000) {
+            reserveTried = true
+            try {
+              const webm = await ytWebmReserve(id, out, prio, deadline, 1, webmMeta, sink, true)
+              ytUrlCache.delete(ckey)
+              return { webm }
+            } catch (err) {
+              preferences.delete(id)
+              if (sink?.started || warm?.started) throw err
+              // Быстрая проба без CLI не исчерпывает штатный резерв после отказа M4A.
+              reserveTried = false
+            }
+          }
+        }
         // Прогрессивная отдача: ссылка есть, значит первые байты можно отдать
         // сейчас, а не после полной закачки. sink сам пишет файл и отвечает.
         if (sink) {
@@ -2458,49 +3057,102 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
             // sink не справился (не отдал ни байта): идём обычным путём.
             // Если он успел отправить заголовки, он бросает сам — здесь
             // решения о res нет, res живёт в /yt-audio.
-            trace.sinkErr = String((e && e.message) || e).slice(0, 80)
+            trace.sinkErr = 'stream-failed'
+            if (sink.started) throw e
+            if (e?.code === 'EBADLINK' || e?.code === 'ESLOWNODE') throw e
           }
         }
         return fetchUrl(url, true)
       })
       .catch(async (e) => {
+        const http = e?.httpStatus || /(?:CDN ответил |HTTP )(\d{3})\b/.exec(e?.message)?.[1]
+        const status = http ? 'http-' + http : e?.unavailableReason || (e?.code === 'ECONNRESET' ? 'reset' :
+          /таймаут|не ответил за|timed out/i.test(e?.message) || e?.code === 'ENOHEADERS' ? 'timeout' : 'failed')
+        console.log('[yt-attempt]', JSON.stringify({ trace: sink?.trace, stage: sink?.started && reserveTried ? 'webm' : webmMeta || trace.client ? 'm4a' : 'extract', status, elapsedMs: Date.now()-t0 }))
+        if (e?.directTried || e?.unavailableReason || (reserveTried && sink?.started)) throw e
         // EBADLINK — CDN не принял ссылку (403/410): она протухла или её выдал
         // не тот клиент. Повтор по той же ссылке даст тот же отказ, поэтому
         // просим новую — это ~1.5 с против 5-10 с у yt-dlp.
         if (!e || (e.code !== 'ESLOWNODE' && e.code !== 'EBADLINK')) throw e
-        trace.retryExtract = 1
+        if (Date.now() >= expires) throw expired()
+        ytUrlCache.delete(ckey)
+        // До первой выдачи байтов можно сменить контейнер, но не ролик.
+        const catalogReserve = !videoId && webmMeta?.id === id && out.endsWith('.m4a')
+        if ((exact || catalogReserve) && !reserveTried && !warm?.started && !sink?.started && !sink?.response?.headersSent) {
+          try {
+            reserveTried = true
+            if (multi && !webmMeta) throw e
+            // У каталожной записи с одной дорожкой после прямого WebM сразу пробуем обычный yt-dlp.
+            const webm = await ytWebmReserve(id, out, prio, expires - 250, 1, webmMeta, sink, catalogReserve && !multi)
+            if (preferences.size >= 256) preferences.delete(preferences.keys().next().value)
+            preferences.set(id, Date.now() + 10 * 60 * 1000)
+            return { webm }
+          } catch (reserveError) {
+            if (reserveError.code === 'YT_QUEUE_EXPIRED') throw reserveError
+            if (sink?.started || warm?.started || sink?.response?.headersSent) throw e
+            if (catalogReserve && !multi) {
+              reserveTried = false
+              throw reserveError
+            }
+            // Повтор M4A имеет смысл только до истечения общего бюджета.
+            if (Date.now() + 3000 >= expires) throw e
+          }
+        }
         // 403 бывает и кратковременной блокировкой за частые запросы (замер
         // 2026-12-12: серия холодных треков подряд даёт 403 на все, через
         // минуту проходит). Одна пауза дешевле, чем сразу yt-dlp на 5 с.
-        if (e.code === 'EBADLINK') await new Promise((r) => setTimeout(r, YT_403_PAUSE_MS))
+        if (e.code === 'EBADLINK') {
+          if (Date.now() + YT_403_PAUSE_MS >= expires) throw expired()
+          await new Promise((r) => setTimeout(r, YT_403_PAUSE_MS))
+        }
+        trace.retryExtract = 1
         return extractUrl().then((url) => fetchUrl(url, false))
       })
     // Ссылки в кэше нет — это обычный холодный старт, а не сбой. Раньше здесь
     // создавался заранее отклонённый промис, и каждая холодная загрузка писала
     // в трейс «ссылки в кэше нет»: настоящий сбой в логе выглядел как рутина.
+    if (ready && queue) queue.started = true
     const fromCache = ready
-      ? (() => { const t = Date.now(); return parallelFetch(ready, out, { parallel: YT_FETCH_PARALLEL, timeout: 30000, retries: 0 }).then((r) => { trace.cache = Date.now() - t; if (r.restarts) trace.retry = r.restarts; return r }) })()
+      ? (() => { const t = Date.now(); return download(ready, { parallel: YT_FETCH_PARALLEL, timeout: 30000, retries: 0, failFastProbe: true, headerMs: 3000 }).then((r) => { trace.cache = Date.now() - t; if (r.restarts) trace.retry = r.restarts; return r }) })()
       : null
     const chain = fromCache
       ? fromCache.catch((e) => {
-        trace.err = String((e && e.message) || e).slice(0, 90)
+        trace.err = e.httpStatus ? 'http-' + e.httpStatus : 'cached-fetch-failed'
         ytUrlCache.delete(ckey)
+        if (e.code === 'YT_QUEUE_EXPIRED' || Date.now() >= expires) throw expired()
         return viaDirect()
       })
       : viaDirect()
     chain
       // finish() не должен валить цепочку: ниже её .catch зовёт viaYtdlp()
       // и перекачивал бы уже успешно скачанный файл из-за сбоя замера громкости.
-      .then((r) => { if (!r || !r.bytes) throw new Error('пустой файл'); return finish().catch(() => {}) })
+      .then((r) => {
+        if (r?.webm) {
+          if (!videoId) fs.writeFileSync(r.webm + '.json', JSON.stringify({ id, v: RESOLVE_VERSION, at: Date.now() }))
+          done(null, r.webm)
+          try { evictYtCache(path.dirname(r.webm)) } catch { /* готовый файл уже опубликован */ }
+          return
+        }
+        if (!r?.bytes) throw new Error('пустой файл')
+        return finish().catch(() => {})
+      })
       .catch((e) => {
-        trace.err2 = String((e && e.message) || e).slice(0, 90)
+        if (e?.code === 'YT_QUEUE_EXPIRED' || e?.code === 'YT_ID_MISMATCH') return done(e)
+        ytUrlCache.delete(ckey)
+        if (!videoId && (sink?.started || warm?.started || sink?.response?.headersSent)) return done(Object.assign(e, { responseStarted: true }))
+        if (e?.unavailableReason || e?.code === 'NOT_MUSIC' || e?.code === 'NO_ORIGINAL') return done(e)
+        if (Date.now() >= expires) return done(expired())
+        if (multi || reserveTried) return done(e)
+        trace.err2 = 'download-failed'
         // Раньше сбой был невидим: finish() логировал только успех.
         // Трейс и на сбое: без него не видно, сработал ли детект плохой ноды и
         // переезд на новую ссылку (retry, retryExtract, host).
         console.log('[yt] сбой скачивания: ' + artist + ' - ' + title + ': ' + trace.err2 + ' за ' + (Date.now() - t0) + 'ms ' + JSON.stringify(trace))
         viaYtdlp()
       })
-  }, prio)
+  }, prio, videoId, true, expires)
+  if (queue) job.playQueue = queue
+  return job
 }
 
 const DISLIKES_FILE = path.join(path.dirname(FEATURES), 'dislikes.json')
@@ -2695,11 +3347,14 @@ if (url.pathname === '/history' && req.method === 'POST') {
     try {
       const b = JSON.parse(raw || '{}')
       if (!b.title) return json(res, 400, { error: 'no title' })
-      const nk = (String(b.artist || '') + '|' + String(b.title)).toLowerCase()
-      const list = readHistory().filter((x) => (String(x.artist || '') + '|' + String(x.title)).toLowerCase() !== nk)
+      if (b.ytId != null && (typeof b.ytId !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(b.ytId))) return json(res, 400, {error:'invalid ytId'})
+      const identity = x => x.ytId ? 'video:' + x.ytId : (String(x.artist || '') + '|' + String(x.title)).toLowerCase()
+      const nk = identity(b)
+      const list = readHistory().filter(x => identity(x) !== nk)
       // scUrl обязателен: без него SoundCloud-трек из истории нечем воспроизвести,
       // и он уезжает в поиск по YouTube — часто мимо.
-      list.unshift({ artist: b.artist || '', title: b.title || '', cover: b.cover || '', songId: b.songId || '', ymId: b.ymId || '', source: b.source || '', scUrl: b.scUrl || '', at: Date.now() })
+      list.unshift({ artist: b.artist || '', title: b.title || '', cover: b.cover || '', songId: b.songId || '', ymId: b.ymId || '', source: b.source || '', scUrl: b.scUrl || '',
+        ytId: b.ytId || undefined, duration: Number.isFinite(b.duration) && b.duration > 0 ? b.duration : undefined, at: Date.now() })
       writeHistory(list)
       return json(res, 200, { ok: true })
     } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
@@ -2707,13 +3362,6 @@ if (url.pathname === '/history' && req.method === 'POST') {
   return
 }
 
-if (url.pathname === '/taste') {
-  const hist = readHistory()
-  const counts = new Map()
-  for (const h of hist) { const a = String(h.artist || '').split(',')[0].trim(); if (a) counts.set(a, (counts.get(a) || 0) + 1) }
-  const artists = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, count]) => ({ name, count }))
-  return json(res, 200, { plays: hist.length, artists, tracks: hist.slice(0, 5).map((h) => ({ artist: h.artist, title: h.title })) })
-}
 
 // --- вкус: события прослушивания, профиль и микс (алгоритм в tools/rank.mjs) ---
 const LISTEN_FILE = path.join(path.dirname(FEATURES), 'listen.json')
@@ -2762,6 +3410,17 @@ function tempoMap() {
 const readListen = () => listenStore.read()
 const writeListen = (state) => listenStore.write(state)
 
+if (url.pathname === '/taste') {
+  const hist = readHistory()
+  const counts = new Map()
+  for (const h of hist) { const a = String(h.artist || '').split(',')[0].trim(); if (a) counts.set(a, (counts.get(a) || 0) + 1) }
+  const artists = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, count]) => ({ name, count }))
+  const taste = currentPlaylistTaste(getCatalog())
+  const playlist = taste && {lists:taste.lists, total:taste.total, matched:taste.matched, artists:taste.artists}
+  return json(res, 200, { plays: hist.length, artists, playlist, wave: waveQuality(readListen().events),
+    tracks: hist.slice(0, 5).map((h) => ({ artist: h.artist, title: h.title })) })
+}
+
 if (url.pathname === '/listen' && req.method === 'POST') {
   let raw = ''
   let over = false
@@ -2776,31 +3435,8 @@ if (url.pathname === '/listen' && req.method === 'POST') {
       const b = JSON.parse(raw || '{}')
       const type = String(b.type || '')
       if (!LISTEN_TYPES.has(type)) return json(res, 400, { error: 'type', allowed: [...LISTEN_TYPES] })
-      const num = (x) => (Number.isFinite(Number(x)) ? Math.round(Number(x) * 1000) / 1000 : null)
       const state = readListen()
-      state.events.push({
-        ts: Date.now(),
-        type,
-        key: String(b.key || '').trim() || trackKey(b.artist, b.title),
-        artist: String(b.artist || '').slice(0, 200),
-        title: String(b.title || '').slice(0, 300),
-        catalogId: /^cat:\d+$/.test(String(b.key || '')) ? Number(String(b.key).slice(4)) : null,
-        songId: normalizeSongId(b.songId),
-        ymId: normalizeYmId(b.ymId),
-        pos: num(b.pos),
-        dur: num(b.dur),
-        // Доля прослушивания: «скипнул на 3%» и «скипнул на 90%» — разные сигналы.
-        // Считаем на входе, чтобы все читатели (rank, волна, профиль) видели одно число.
-        ratio: num(b.ratio) != null ? num(b.ratio) : (num(b.dur) > 0 ? Math.round(Math.min(1, Math.max(0, (num(b.pos) || 0) / num(b.dur))) * 1000) / 1000 : null),
-        // Из какой станции пришёл трек: по ней станция помнит свой вкус.
-        // Неизвестная/битая строка -> пусто, а не мусор в журнале.
-        station: stationIdOf(b.station),
-        // Играло 30-секундное превью, а не полный трек. Такие события в
-        // журнале остаются (видно, чего не нашлось), но вкус по ним не
-        // считается: превью длится 30 с, ratio = 1.0, и раньше оно писало
-        // finish с полным весом 1.0 — как будто человек дослушал трек целиком.
-        preview: Boolean(b.preview) || undefined,
-      })
+      state.events.push(buildListenEvent(b, { stationIdOf }))
       const n = writeListen(state)
       if (n == null) return json(res, 500, { error: 'не удалось записать историю прослушиваний' })
       // Локальный трек без вектора — досчитываем в фоне, ответ не ждём.
@@ -2839,12 +3475,15 @@ function ndCall(qs) {
 }
 
 async function fetchNavidromeSongs() {
+  const badLocal = new Set()
   const albums = []
+  let complete = false
   for (let offset = 0; offset < 4000; offset += 500) {
     const r = await ndCall('/getAlbumList2?type=alphabeticalByName&size=500&offset=' + offset)
+    if (!r['subsonic-response']?.albumList2) break
     const list = ((r['subsonic-response'] || {}).albumList2 || {}).album || []
     albums.push(...list)
-    if (list.length < 500) break
+    if (list.length < 500) { complete = true; break }
   }
   const songs = []
   for (let i = 0; i < albums.length; i += 8) {
@@ -2852,10 +3491,16 @@ async function fetchNavidromeSongs() {
       ndCall('/getAlbum?id=' + encodeURIComponent(a.id)).catch(() => ({}))))
     for (const j of res) {
       const list = ((j['subsonic-response'] || {}).album || {}).song || []
-      for (const s of list) songs.push({ id: s.id, artist: s.artist || '', title: s.title || '', coverArt: s.coverArt || '' })
+      if (!j['subsonic-response']?.album) complete = false
+      for (const s of list) {
+        if (s.size === 0 && s.id) badLocal.add(s.id)
+        songs.push({ id: s.id, artist: s.artist || '', title: s.title || '', coverArt: s.coverArt || '', size: s.size })
+      }
     }
   }
   const map = buildSongIdMap(songs)
+  ndCache.badLocal = badLocal
+  ndCache.songs = complete ? songs : undefined
   ndTitle.clear()
   for (const s of songs) {
     const t = normStr(s.title)
@@ -2875,11 +3520,13 @@ async function navidromeSongMap() {
   })
   ndCache.pending = Promise.race([fetchNavidromeSongs(), timeout])
     .then((map) => {
-      if (map) { ndCache.at = Date.now(); ndCache.map = map } else ndCache.at = Date.now() - ND_TTL + 60000 // повтор через минуту
+      if (map) { ndCache.at = Date.now(); ndCache.map = map }
+      else { ndCache.songs = undefined; ndCache.at = Date.now() - ND_TTL + 60000 }
       ndCache.pending = null
       return map || ndCache.map
     })
     .catch(() => {
+      ndCache.songs = undefined
       ndCache.at = Date.now() - ND_TTL + 60000
       ndCache.pending = null
       return ndCache.map
@@ -3089,6 +3736,11 @@ function activityStations() {
     )
     const out = []
     for (const a of ACTIVITIES) {
+      if (a.yearFrom) {
+        const row = db.prepare('SELECT COUNT(*) AS n, MAX(cover_url) AS cover FROM tracks WHERE release_year BETWEEN ? AND ?').get(a.yearFrom, a.yearTo)
+        if (row.n) out.push({ ...a, id: 'activity:' + a.name, kind: 'activity', count: row.n, cover: row.cover || '', image: row.cover || '' })
+        continue
+      }
       const genres = a.genres.filter((g) => have.has(g.toLowerCase()))
       if (!genres.length) continue
       const cover = db.prepare(
@@ -3271,7 +3923,7 @@ function tasteSeeds(db, events, limit = 12, topArtists = null) {
   // кто уже есть в каталоге и в каком объёме — чтобы не досчитывать пустое
   const counts = new Map()
   try {
-    for (const r of db.prepare('SELECT artist, COUNT(*) AS n FROM tracks GROUP BY artist').all()) {
+    for (const r of db.prepare('SELECT artist, COUNT(*) AS n FROM tracks JOIN vectors ON vectors.track_id=tracks.id GROUP BY artist').all()) {
       counts.set(String(r.artist).toLowerCase(), Number(r.n))
     }
   } catch { /* пустой каталог */ }
@@ -3294,7 +3946,7 @@ function tasteSeeds(db, events, limit = 12, topArtists = null) {
       ...seedsFromPlaylists(playlists),
       ...seedsFromLikes(events || []),
       ...onboarding,
-      ...seedsFromHistory(events || [], eventWeight),
+      ...seedsFromHistory(feedbackEvents(events), eventWeight),
       // Похожие артисты: соседи любимых из графа. Вес низкий (как у истории),
       // потому что это вывод, а не действие человека, но именно они закрывают
       // дыру в каталоге: из 12468 рёбер графа в каталог ведут только 2482.
@@ -3434,29 +4086,46 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
   GROW.rows = 0
   GROW.capped = false
   try {
+    const busy = () => Date.now() - (globalThis.__playbackAt || 0) < 20000 || publicSeed().running
+    const batch = growthBatch(db, GROW, GROW_CAP, busy,
+      preview => embedTrackUrl(`http://127.0.0.1:${PORT}/audio?noMark=1&u=` + encodeURIComponent(preview), true))
+    if (batch.stopped()) return GROW
+    try {
+      const resumed = await fetch(EMBED_URL + '/resume', { method: 'POST', signal: AbortSignal.timeout(3000) })
+      if (!resumed.ok) throw new Error('resume')
+      globalThis.__embedderPaused = false
+    } catch {
+      GROW.offline = true
+      GROW.last = 'Анализатор недоступен'
+      return GROW
+    }
+    await batch.recover()
+    if (batch.stopped()) { if (GROW.ready) GROW.ts = Date.now(); return GROW }
     const { events } = readListen()
-    const seeds = tasteSeeds(db, events, 12, topOfProfile(db, events))
+    const candidates = tasteSeeds(db, events, 72, topOfProfile(db, events))
+    const offset = candidates.length ? (GROW.cursor || 0) % candidates.length : 0
+    const seeds = candidates.slice(offset).concat(candidates.slice(0, offset)).slice(0, 12)
     GROW.artists = seeds.length
     for (const a of seeds) {
-      // Потолок на прогон: следующий шанс — через сутки, а не через минуту.
-      if (GROW.rows >= GROW_CAP) { GROW.capped = true; break }
-      // при воспроизведении не мешаем: ждём, пока пользователь не отойдёт
-      for (let guard = 0; guard < 60 && Date.now() - (globalThis.__playbackAt || 0) < 20000; guard += 1) {
-        await new Promise((r) => setTimeout(r, 3000))
-      }
+      if (batch.stopped()) break
+      GROW.cursor = ((GROW.cursor || 0) + 1) % candidates.length
       try {
         // Коллаборацию («Astxr, VESUVY, MC ETERNA») Deezer одной строкой не знает:
         // пробуем полное имя, затем каждую часть — берём первый осмысленный хит.
         let hit = null
         for (const q of artistQueries(a.name)) {
-          const sj = await deezerJson('https://api.deezer.com/search/artist?q=' + encodeURIComponent(q) + '&limit=1')
+          const sj = await deezerJson('https://api.deezer.com/search/artist?q=' + encodeURIComponent(q) + '&limit=1').catch(() => ({ data: [] }))
           const h = (sj.data || [])[0]
           if (h && h.id) { hit = h; break }
         }
         // Deezer знает не всех: у новых и мелких артистов он пуст, а iTunes есть.
         let tracks = []
         let fromItunes = false
-        if (hit && hit.id) tracks = await growTracksFor(hit, hit.name || a.name, perArtist)
+        if (hit && hit.id) tracks = await growTracksFor(hit, hit.name || a.name, perArtist).catch(() => [])
+        tracks = tracks.filter(t => {
+          const row = findByKey(db, (t.artist && t.artist.name) || a.name, t.title)
+          return !row || !getVector(db, row.id)?.length
+        })
         // Добираем iTunes, когда Deezer НЕДОДАЛ, а не только когда он пуст.
         //
         // Раньше здесь стояло `if (!tracks.length)`, и один посредственный трек
@@ -3467,7 +4136,7 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
         // 8 из 10 любимых треков не было в каталоге.
         const needMore = tracks.length < perArtist
         if (needMore) {
-          const it = await growItunesTracks(a.name, perArtist)
+          const it = await growItunesTracks(a.name, perArtist * 3)
           if (it.length) {
             // Приводим к форме Deezer-трека: дальше код общий.
             const mapped = it.map((t) => ({ id: t.id, title: t.title, artist: { name: t.artist }, album: { title: t.album, cover_big: t.cover }, preview: t.preview, rank: 0, genre: t.genre }))
@@ -3479,6 +4148,8 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
             for (const t of mapped) {
               const k = growTrackKey((t.artist && t.artist.name) || a.name, t.title)
               if (seenKey.has(k)) continue
+              const existing = findByKey(db, t.artist.name || a.name, t.title)
+              if (existing && getVector(db, existing.id)?.length) continue
               seenKey.add(k)
               tracks.push(t)
               if (tracks.length >= perArtist) break
@@ -3497,7 +4168,7 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
         if (!tracks.length) { GROW.last = 'нет треков с превью: ' + a.name; continue }
         if (fromItunes) GROW.last = 'iTunes: ' + a.name
         for (const t of tracks) {
-          if (GROW.rows >= GROW_CAP) { GROW.capped = true; break }
+          if (batch.stopped()) break
           const artistName = (t.artist && t.artist.name) || a.name
           const { id, inserted } = upsertTrack(db, {
             deezer_id: String(t.id),
@@ -3512,21 +4183,14 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
             popularity: Number(t.rank) || 0,
           })
           if (inserted) GROW.rows += 1
-          // Вектор нужен всегда: трек без вектора — мёртвый груз, даже если он уже
-          // в каталоге (прошлый прогон мог упасть на эмбеддинге и оставить его пустым).
-          let vec = null
-          try { vec = getVector(db, id) } catch { vec = null }
-          if (vec && vec.length) continue
-          try {
-            const got = await embedTrackUrl('http://127.0.0.1:4540/audio?noMark=1&u=' + encodeURIComponent(t.preview))
-            if (got && got.length) { setVector(db, id, got, 'OpenMuQ/MuQ-MuLan-large'); if (inserted) GROW.added += 1 }
-          } catch { GROW.failed += 1 }
+          await batch.analyze(id, t.preview, inserted)
         }
       } catch (e) {
+        GROW.failed += 1
         GROW.last = String((e && e.message) || e).slice(0, 120)
       }
     }
-    GROW.ts = Date.now()
+    if (GROW.ready) GROW.ts = Date.now()
   } finally {
     GROW.running = false
   }
@@ -3627,7 +4291,8 @@ async function refreshTrending(db, { regions = DEFAULT_REGIONS, perChart = 50, m
     const embedOne = async (id, preview) => {
       if (!preview) return false
       try {
-        const got = await embedTrackUrl('http://127.0.0.1:4540/audio?noMark=1&u=' + encodeURIComponent(preview))
+        if (Date.now() - (globalThis.__playbackAt || 0) < 20000) return false
+        const got = await embedTrackUrl(`http://127.0.0.1:${PORT}/audio?noMark=1&u=` + encodeURIComponent(preview), true)
         if (!got || !got.length) return false
         setVector(db, id, got, 'OpenMuQ/MuQ-MuLan-large')
         TREND.embedded += 1
@@ -3751,6 +4416,23 @@ if (url.pathname === '/onboarding/progress') {
   return json(res, 200, globalThis.__onbJob || onbJobEmpty())
 }
 
+if (url.pathname === '/onboarding/tracks') {
+  const db = getCatalog()
+  if (!db) return json(res, 200, { tracks: [] })
+  const words = (url.searchParams.get('q') || '').toLowerCase().trim().split(/\s+/).filter(Boolean).slice(0,8)
+  const artists = new Set(url.searchParams.getAll('artist').map(s => s.toLowerCase()))
+  const ids = new Set(url.searchParams.getAll('id').map(Number))
+  const tracks = []
+  for (const row of matrixFor(db).meta) {
+    if (!row?.title || !row.artist) continue
+    const label = `${row.artist} ${row.title}`.toLowerCase()
+    if (words.length ? !words.every(w => label.includes(w)) : !ids.has(row.id) && !artists.has(row.artist.toLowerCase())) continue
+    tracks.push({ id: row.id, artist: row.artist, title: row.title, preview: row.preview || row.preview_url, cover: row.cover || row.cover_url })
+    if (tracks.length >= 40) break
+  }
+  return json(res, 200, { tracks })
+}
+
 if (url.pathname === '/onboarding/clusters') {
   // Каталог может быть пустым или недоступным — это норма для нового пользователя.
   // Плитки стилей тогда базовые (жанры), а не 503: холодный старт должен работать.
@@ -3818,17 +4500,17 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
       const input = JSON.parse(raw || '{}')
       const db = getCatalog()
       // Снимок центроидов выбранных кластеров: id k-means плавают при росте каталога.
-      let choiceInput = input
+      let choiceInput = { clusterIds: Array.isArray(input.clusterIds) ? input.clusterIds.slice(0,5) : [], artists: Array.isArray(input.artists) ? input.artists.filter(a => typeof a === 'string' && a.trim()).slice(0,32) : [], trackIds: input.trackIds, likedIds: input.likedIds, playlistIds: input.playlistIds }
       if (db) {
         try {
           const chosen = new Set((Array.isArray(input.clusterIds) ? input.clusterIds : []).map(Number))
           const snaps = buildClusters(db, {})
             .filter((c) => chosen.has(c.id))
             .map((c) => ({ id: c.id, tracks: c.count, vec: c.vec }))
-          if (snaps.length) choiceInput = { ...input, clusterVecs: snaps }
+          if (snaps.length) choiceInput.clusterVecs = snaps
         } catch (e) { console.error('onboarding cluster snapshot:', String((e && e.message) || e)) }
       }
-      const choice = saveChoice(path.join(DATA_DIR, 'onboarding.json'), choiceInput)
+      const choice = choiceInput
       // Вкус из нескольких источников: артист может быть только в библиотеке/онлайне.
       // Эмбеддинги не держим в запросе — считаем фоном, интерфейс показывает прогресс.
       startOnboardingProfile(db, choice)
@@ -3926,23 +4608,8 @@ function heardIds(db, events, days = 14) {
     }
     return byKey.get(normalizeKey(ev.artist, ev.title)) || 0
   }
-  const last = new Map()
-  for (const ev of events || []) {
-    const id = idOf(ev)
-    if (!id) continue
-    const prev = last.get(id)
-    if (!prev || (Number(ev.ts) || 0) >= (Number(prev.ts) || 0)) {
-      last.set(id, { type: String(ev.type || ev.kind || ''), ts: Number(ev.ts) || 0 })
-    }
-  }
-  const out = new Set()
-  for (const [id, ev] of last) {
-    // Скип — не прослушивание: трек остаётся в игре, профиль сам его отодвинет.
-    if (ev.type === 'skip') continue
-    if (ev.type !== 'dislike' && days != null && now - ev.ts >= days * 86400000) continue
-    out.add(id)
-  }
-  return out
+  // Дослушанное/лайкнутое в окне не возвращается из-за позднего скипа; см. wave-exclude.mjs.
+  return heardIdsFromEvents(events, { now, days, resolveId: idOf })
 }
 
 function catalogItem(row) {
@@ -3983,8 +4650,8 @@ function catalogItem(row) {
  * запрос нельзя. Перечитываем только когда файл реально изменился:
  * `catalog-graph.mjs` дописывает его отдельным прогоном.
  */
-const GRAPH_CACHE = (globalThis.__artistGraph ||= { at: 0, graph: null })
 function artistGraph() {
+  const GRAPH_CACHE = (globalThis.__artistGraph ||= { at: 0, graph: null })
   const file = path.join(DATA_DIR, 'artist-graph.json')
   try {
     const st = fs.statSync(file)
@@ -3996,7 +4663,31 @@ function artistGraph() {
   } catch { return null }
 }
 
+const catalogStats = new WeakMap()
+function statsFor(matrix) {
+  if (!catalogStats.has(matrix)) catalogStats.set(matrix, {})
+  return catalogStats.get(matrix)
+}
+
 function catalogWave(events, limit, seedParam, opts = {}) {
+  const steps = catalogWaveSteps(events, limit, seedParam, opts)
+  if (opts.backgroundRank) return runWaveSteps(steps)
+  // Станции используют синхронный интерфейс.
+  let step = steps.next()
+  while (!step.done) step = steps.next()
+  return step.value
+}
+
+async function runWaveSteps(steps) {
+  for (;;) {
+    const step = steps.next()
+    if (step.done) return step.value
+    // Дать циклу событий обработать Range и чтение файлов между фазами профиля.
+    await new Promise(resolve => setImmediate(resolve))
+  }
+}
+
+function* catalogWaveSteps(events, limit, seedParam, opts) {
   const db = getCatalog()
   if (!db) return null
   const withVectors = countWithVectors(db)
@@ -4010,6 +4701,7 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   const noProfile = Boolean(opts.noProfile)
   // Затравка трека — не вкус: её не выбрасываем даже на шаге «без профиля».
   let profile = opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : noProfile ? null : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+  yield
   if (!noProfile && !seedId && !opts.seedVec && tasteEvents !== events) {
     // Своих событий в жанре может быть два-три: пока их мало, ведёт общий вкус.
     const global = buildProfile(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
@@ -4022,7 +4714,7 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     if (!(prior && prior.vec)) {
       try {
         const choice = readChoice(path.join(DATA_DIR, 'onboarding.json'))
-        if (choice && ((choice.clusterIds && choice.clusterIds.length) || (choice.artists && choice.artists.length))) {
+        if (choice && (choice.clusterIds?.length || choice.artists?.length || choice.trackIds?.length || choice.likedIds?.length || choice.playlistIds?.length)) {
           const onb = buildOnboardingProfile(db, choice)
           if (onb && onb.vec) prior = onb
         }
@@ -4044,6 +4736,7 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   // Несколько направлений вкуса: меломану один центроид даёт «среднее» по всем жанрам.
   let multi = null
   if (!noProfile && !seedId && !opts.seedVec) {
+    yield
     try {
       const built = buildProfiles(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs })
       if (built && built.profiles && built.profiles.length > 1) multi = built.profiles
@@ -4054,6 +4747,7 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   // На шаге «без профиля» буста нет: там нет вкуса, с которым его складывать.
   let trends = null
   if (!noProfile && !opts.noTrends) {
+    yield
     try { trends = liveTrends(db) } catch { trends = null }
   }
   // Язык: тот же принцип, что у трендов — мягкая добавка к оценке, а не фильтр.
@@ -4066,7 +4760,8 @@ function catalogWave(events, limit, seedParam, opts = {}) {
       const lp = langProfile(eventsWithDislikes(events), eventWeight)
       // Сравниваем не с равномерностью, а с каталогом: человек хочет слышать язык
       // в своей доле, а каталог предлагает свою. Дефицит — и есть повод поднять.
-      const shares = catalogLangShares(matrixFor(db).meta)
+      const matrix = matrixFor(db)
+      const shares = statsFor(matrix).languages ??= catalogLangShares(matrix.meta)
       // Дизлайк языка опускает его ниже единицы — мягким штрафом, не фильтром.
       langMults = langMultipliers(lp, shares, { disliked: [...langDislikeSet(readDislikes())] })
       langs = topLangs(lp, 3)
@@ -4078,19 +4773,23 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   // работает ровно так же, как без года.
   let yearMults = null
   if (!noProfile) {
+    yield
     try {
+      // Проверка версии карт сканирует tracks. Для всего расчёта берём один снимок.
+      const years = catalogYearMaps(db)
       const yearOfEvent = (ev) => {
         const cid = Number(ev && ev.catalogId)
         if (Number.isFinite(cid) && cid > 0) {
-          const y = catalogYearOf(cid)
+          const y = years.byId.get(cid)
           if (y) return y
         }
         // События без catalogId сверяем по ключу трека: у каталога ключ
         // artist|title нормализован, поэтому это дешёвая сверка по карте.
-        return catalogYearOfKey(ev && ev.artist, ev && ev.title)
+        return years.byKey.get(normalizeKey(ev && ev.artist, ev && ev.title)) || 0
       }
       const yp = yearProfile(eventsWithDislikes(events), eventWeight, yearOfEvent)
-      yearMults = yearMultipliers(yp, catalogYearShares(matrixFor(db).meta))
+      const matrix = matrixFor(db)
+      yearMults = yearMultipliers(yp, statsFor(matrix).years ??= catalogYearShares(matrix.meta))
       if (!yearMults.size) yearMults = null
     } catch { yearMults = null }
   }
@@ -4113,6 +4812,7 @@ function catalogWave(events, limit, seedParam, opts = {}) {
   // SESSION_MAX_WEIGHT, поэтому «сейчас» уточняет вкус, а не переписывает его.
   let session = null
   if (!noProfile && !seedId && !opts.seedVec && !opts.noSession) {
+    yield
     try {
       const sesNow = Date.now()
       const sesEvents = sessionEvents(events, sesNow)
@@ -4140,13 +4840,19 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     }
   }
   // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
-  const rows = rankCatalog(db, {
-    profile, profiles: multi, prior, limit,
+  const rankOptions = {
+    profile, profiles: multi, prior, limit, visible: opts.visible,
+    versionTaste: opts.noProfile ? null : opts.versionTaste,
+    playlistBonus: opts.personal && !noProfile && !seedId && !opts.seedVec
+      ? discoveryBonus(currentPlaylistTaste(db),matrixFor(db),events) : null,
     trends, trendBoost: trends && trends.size ? 0.05 : 0,
     langMults,
     // Диапазон лет — только как мягкая добавка, без фильтра по году.
     yearMults,
     affinity,
+    // Прямой штраф очка за непогашенные скипы — только в личной волне: у станций жанра
+    // своя цель, там векторный профиль остаётся единственным учётом скипов.
+    skipPenalties: opts.personal && !noProfile ? skipPenalties(events) : null,
     // heardDays: 14 по умолчанию, 7 и null — ступени ослабления фильтра услышанного.
     // heardIds с days=null фильтр снимает (скип трек не прячет, это уже решено там).
     excludeIds: (() => {
@@ -4197,7 +4903,16 @@ function catalogWave(events, limit, seedParam, opts = {}) {
     // Артиста, которого дважды быстро пролистали за сессию, не предлагаем до её
     // конца. Это «не сейчас», а не «навсегда»: в долгосрочный вкус бан не идёт.
     banArtists: session && session.bannedArtists && session.bannedArtists.size ? session.bannedArtists : null,
-  })
+  }
+  if (opts.backgroundRank) return rankWaveAsync(matrixFor(db), rankOptions).then(finishWave)
+  return finishWave(rankCatalog(db, rankOptions))
+
+  function finishWave(rows) {
+    return waveResult(rows, profile, seedId, langs, session)
+  }
+}
+
+function waveResult(rows, profile, seedId, langs, session) {
   if (!rows.length) return null
   const evidence = profile ? profile.evidence : 0
   return {
@@ -4535,6 +5250,103 @@ if (url.pathname === '/wave-playlist') {
   }
 }
 
+// Оцениваем только явно помеченные старты персональной волны.
+if (url.pathname === '/wave/quality' && req.method === 'GET') {
+  return json(res, 200, waveQuality(readListen().events))
+}
+
+function waveQuality(events) {
+  const stats = { starts: 0, finishes: 0, skips: 0, saves: 0 }
+  let active = null
+  for (const e of events) {
+    const key = trackKey(e.artist, e.title)
+    if (e.type === 'start') {
+      active = e.personalWave && !e.station && !e.preview && !e.selected ? { key } : null
+      if (active) stats.starts++
+    } else if (active && !e.preview && active.key === key) {
+      if (e.type === 'like' && !active.saved) { stats.saves++; active.saved = true }
+      if (!active.ended && (e.type === 'finish' || e.type === 'skip')) {
+        if (e.type === 'skip') stats.skips++
+        else if ((playedRatio(e) ?? 1) >= .8) stats.finishes++
+        active.ended = true
+      }
+    }
+  }
+  const rate = n => stats.starts ? n / stats.starts : null
+  return { ...stats, finishRate: rate(stats.finishes), skipRate: rate(stats.skips), saveRate: rate(stats.saves) }
+}
+
+// Только каталоговая часть обычной волны. Переставляем близких кандидатов,
+// не меняя состав, первую позицию и места локальных треков и свежих релизов.
+function sequencePersonal(list, events, novelty, matrix, tempos, calm, heavy, now = Date.now()) {
+  const known = new Set(), stable = new Map(), recent = new Map(), plays = new Map()
+  let streak = 0
+  for (const e of events) {
+    if (!e.artist || e.preview) continue
+    const artist = normStr(e.artist)
+    known.add(artist)
+    const age = now - Number(e.ts)
+    if (!(age >= 0)) continue
+    if (e.type === 'like' || e.type === 'finish') {
+      const key = trackKey(e.artist, e.title)
+      const count = plays.get(key) || 0
+      if (e.type === 'finish') plays.set(key, count + 1)
+      const weight = e.type === 'like' ? 3 : count ? 1.5 : 1
+      const session = age < 30 * 60000
+      const target = session ? recent : stable
+      const decay = Math.exp(-age / (session ? 1800000 : 90 * 86400000))
+      target.set(artist, Math.min(5, (target.get(artist) || 0) + weight * decay))
+      if (session) streak = 0
+    } else if (e.type === 'skip' && age < 30 * 60000) {
+      streak = Number(e.pos) < 15 ? streak + 1 : 0
+      recent.set(artist, Math.max(-5, (recent.get(artist) || 0) - (streak >= 2 ? 4 : 1)))
+    }
+  }
+  const slots = [], pool = []
+  const idOf = item => Number(item.catalogId || String(item.key || item.id || '').replace(/^cat:/, ''))
+  const byId = new Set(list.filter(item => !item.songId).map(idOf).filter(Boolean))
+  const indices = new Map()
+  for (let i = 0; i < matrix.count && indices.size < byId.size; i++) {
+    if (byId.has(matrix.ids[i])) indices.set(matrix.ids[i], i)
+  }
+  const energy = calm && profileCosine(matrix, calm)
+  const mood = heavy && profileCosine(matrix, heavy)
+  list.forEach((item, i) => {
+    const row = indices.get(idOf(item))
+    if (row == null || item.songId || !Number.isFinite(item.score)) return
+    const meta = matrix.meta[row]
+    const key = trackKey(item.artist, item.title)
+    if (trackKey(meta.artist, meta.title) !== key) return
+    const artist = normStr(item.artist)
+    const taste = (stable.get(artist) || 0) * 0.012 + (recent.get(artist) || 0) * 0.024
+    slots.push(i)
+    pool.push({ item, i, row, artist, taste, bpm: tempos.get(key) || tempos.get(idOf(item)), energy: energy?.(row), mood: mood?.(row) })
+  })
+  const out = list.slice()
+  let prev
+  for (const slot of slots) {
+    let best = 0, high = -Infinity
+    if (prev && slot === prev.iOut + 1) {
+      for (let j = 0; j < Math.min(5, pool.length); j++) {
+        const c = pool[j]
+        if (j && (c.i > slot + 4 || c.item.score < pool[0].item.score - 0.08)) continue
+        const sim = cosinePair(matrix, prev.row, c.row)
+        const discovery = !known.has(c.artist) && sim > 0.2 ? novelty * 0.12 : 0
+        let score = c.taste + discovery + sim * 0.07 - j * 0.018
+        if (prev.artist === c.artist) score -= 0.2
+        if (c.bpm > 0 && prev.bpm > 0) score -= Math.min(1, Math.abs(c.bpm - prev.bpm) / 50) * 0.08
+        if (energy) score -= Math.abs(c.energy - prev.energy) * 0.1
+        if (mood) score -= Math.abs(c.mood - prev.mood) * 0.08
+        if (score > high) { high = score; best = j }
+      }
+    }
+    prev = pool.splice(best, 1)[0]
+    prev.iOut = slot
+    out[slot] = prev.item
+  }
+  return out
+}
+
 if (url.pathname === '/wave') {
   // Первый запрос приложения — волна. Поднимаем оба экстрактора здесь, пока
   // человек смотрит список: иначе первый клик платит ещё и за импорт yt_dlp
@@ -4573,18 +5385,28 @@ if (url.pathname === '/wave') {
     const salt = Number(url.searchParams.get('salt')) || 0
     // Ползунок новизны: 0 — строго по вкусу, 1 — исследовать. По умолчанию 0.3,
     // чтобы выдача не была зашорена, но и не превращалась в случайную.
-    const noveltyRaw = Number(url.searchParams.get('novelty'))
+    const noveltyRaw = Number(url.searchParams.get('novelty') ?? 0.3)
     const novelty = Number.isFinite(noveltyRaw) ? Math.min(1, Math.max(0, noveltyRaw)) : 0.3
     // Лестница деградации: пустой ответ — не повод показывать пустоту.
     // Сначала пробуем шире (7 дней → без фильтра → без профиля → библиотека),
     // и каждый шаг честно помечаем в ответе полем degraded.
     let navMap = null
     try { navMap = await navidromeSongMap() } catch { navMap = null }
+    const personal = scope === 'all' && !genres && !seedArtist && !seedTitle && !url.searchParams.get('seed')
+    const personalDb = personal && events.length && getCatalog()
+    let versionTaste
+    if (personalDb) {
+      const matrix = matrixFor(personalDb)
+      versionTaste = buildVersionTaste(events,matrix.meta)
+      if (versionTaste.size) addSpeedHints(versionTaste,matrix.meta,tempoMap(),(i,j)=>cosinePair(matrix,i,j))
+    }
+    const cleanWave = list => dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded)
     const ladder = await buildWaveLadder({
       scope,
       // Шаг каталога: свой фильтр услышанного, свой пул и свой профиль.
-      catalog: (a) => catalogWave(events, want, url.searchParams.get('seed'), {
-        onlyNew: a.onlyNew, seedVec, genres, novelty, salt,
+      catalog: (a) => catalogWave(events, personal ? Math.max(want, limit + Math.ceil(limit / 2)) : want, url.searchParams.get('seed'), {
+        backgroundRank: true, personal, visible: limit,
+        onlyNew: a.onlyNew, seedVec, genres, novelty, salt, versionTaste,
         heardDays: a.heardDays, noProfile: a.noProfile,
       }),
       // Последняя ступень — локальная библиотека: тот же пул, что у /mix.
@@ -4594,12 +5416,12 @@ if (url.pathname === '/wave') {
       },
       // Ручные дизлайки (data/dislikes.json) отсекаем здесь: rankCatalog про них
       // не знает, и раньше трек с кнопки «дизлайк» спокойно возвращался в волну.
-      clean: (list) => dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded),
+      clean: cleanWave,
     })
     // Библиотека в общем потоке. scope=own уже целиком локальный — там подмешивать
     // нечего. Для all/new доля библиотеки отдельная и настраивается: local=0 в
     // запросе или WAVE_LOCAL_SHARE=0 в окружении возвращают чисто каталоговую волну.
-    let waveList = ladder.results
+    let waveList = deferSkipped(ladder.results, events, Date.now(), personal)
     let localAdded = 0
     if (scope !== 'own') {
       try {
@@ -4612,6 +5434,33 @@ if (url.pathname === '/wave') {
         waveList = merged.results.concat(tail)
         localAdded = merged.added
       } catch { /* локальный пул недоступен — волна остаётся каталоговой */ }
+    }
+    if (personal && !ladder.degraded) waveList = blendNewReleases(waveList, events, limit, cleanWave)
+    if (personal) waveList = deferSkipped(waveList, events, Date.now(), true)
+    if (personal && !ladder.degraded && waveList.length > 1) {
+      const db = getCatalog()
+      if (db) {
+        const matrix = matrixFor(db)
+        const reserve = waveList.slice(limit)
+        waveList = sequencePersonal(waveList.slice(0, limit), events, novelty, matrix, tempoMap(), calmAxis(matrix), heavyAxis(matrix)).concat(reserve)
+      }
+    }
+    if (personal) {
+      let previous
+      try {
+        const pair = JSON.parse(url.searchParams.get('previous'))
+        if (Array.isArray(pair) && pair.length===2 && pair.every(x=>typeof x==='string')) previous={artist:pair[0],title:pair[1]}
+      } catch { /* Older clients need no boundary hint. */ }
+      waveList = arrangeVersions(waveList,{
+        previous, unavailable:deadVideos, badLocal:ndCache.badLocal,
+        localId:row=>navSongIdOf(row.artist,row.title,navMap),
+        cachedId:row=>{
+          const hit = resolveCache[(row.artist+'|'+row.title).toLowerCase()]
+          return hit?.artistCheck===1 && hit.versionCheck===2 && hit.v===RESOLVE_VERSION ? hit.id : null
+        },
+      })
+      // Последний шаг — потолок скоростных версий уже после вставок библиотеки, свежих и sequencePersonal.
+      waveList = capSpeedVersions(waveList, { head: 8, maxInHead: 1, maxShare: 0.15, versionTaste })
     }
     perf.record('wave', Date.now() - tWave)
     perf.record('wave:' + scope, Date.now() - tWave)
@@ -4721,8 +5570,8 @@ if (url.pathname === '/yt-warm') {
   if (!title) return json(res, 200, { queued: false })
   const audioDir = path.join(audioCacheDir(), 'yt')
   fs.mkdirSync(audioDir, { recursive: true })
-  const key = ytCacheKey(artist, title, url.searchParams.get('q') === 'eco' ? 'eco' : 'high')
-  const file = path.join(audioDir, key + '.m4a')
+  const key = ytFileKey(artist, title, url.searchParams.get('q') === 'eco' ? 'eco' : 'high', ytId)
+  const file = ytCachePath(audioDir, key, ytId, () => resolveCache[(artist + '|' + title).toLowerCase()]?.id)
   if (cacheFileOk(file)) return json(res, 200, { ready: true })
   // Качается прямо сейчас — не трогаем файл: он ещё меньше порога, но живой.
   if (ytWarming.has(key) || ytDownloading.has(key)) return json(res, 200, { queued: true })
@@ -4730,10 +5579,8 @@ if (url.pathname === '/yt-warm') {
   dropBadCacheFile(file)
   // Прогрев — всегда фон, даже когда его просит фронт: иначе три прогрева
   // встают в пул воспроизведения и клик по треку ждёт их по очереди.
-  const warm = ytDownload(artist, title, file, url.searchParams.get('q') || 'high', YT_PRIO_WARM)
-  ytWarming.set(key, warm)
-  warm.catch(() => {}).finally(() => ytWarming.delete(key))
-  return json(res, 200, { queued: true })
+  const warm = warmFile(key, artist, title, file, url.searchParams.get('q') === 'eco' ? 'eco' : 'high', ytId)
+  return json(res, 200, { queued: Boolean(warm) })
 }
 
 /**
@@ -4750,8 +5597,8 @@ if (url.pathname === '/yt-gain') {
   // Ключ тот же, что у /yt-audio и /yt-warm, вместе с качеством: иначе для
   // эконома файл лежит как <key>.eco.m4a, а gain искал <key>.m4a, не находил
   // и молча отдавал factor 1 — нормализация громкости в экономе не работала.
-  const key = ytCacheKey(artist, title, url.searchParams.get('q') === 'eco' ? 'eco' : 'high')
-  const file = path.join(audioCacheDir(), 'yt', key + '.m4a')
+  const key = ytFileKey(artist, title, url.searchParams.get('q') === 'eco' ? 'eco' : 'high', ytId)
+  const file = ytCachePath(path.join(audioCacheDir(), 'yt'), key, ytId, () => resolveCache[(artist + '|' + title).toLowerCase()]?.id)
   const none = { lufs: null, tp: null, db: 0, factor: 1 }
   if (!cacheFileOk(file)) return json(res, 200, none)
   let stamp = null
@@ -4762,7 +5609,7 @@ if (url.pathname === '/yt-gain') {
   }
   // Паспорта с громкостью нет: меряем в фоне и дописываем, чтобы следующий
   // запрос (и следующее проигрывание) уже получили поправку.
-  if (!ytGainMeasuring.has(file)) {
+  if (!testListen && !ytGainMeasuring.has(file)) {
     const p = measureLoudness(file, { ffmpeg: C.paths.ffmpeg })
       .then((loud) => {
         if (!loud) return
@@ -4789,12 +5636,12 @@ if (url.pathname === '/yt-prepare') {
   const artist = (url.searchParams.get('artist') || '').trim()
   const title = (url.searchParams.get('title') || '').trim()
   if (!title) return json(res, 400, { error: 'no title' })
-  const ckey = (artist + '|' + title).toLowerCase()
+  const ckey = ytDirectKey(artist, title, ytId)
   const cached = ytUrlCache.get(ckey)
   if (cached && Date.now() - cached.at < 3 * 3600 * 1000) return json(res, 200, { ready: true, cached: true })
   try {
     const t0 = Date.now()
-    const direct = await ytDirect(artist, title)
+    const direct = await ytDirect(artist, title, YT_PRIO_PLAY, ytId)
     if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
     ytUrlCache.set(ckey, { url: direct, at: Date.now() })
     // Лёгкий Range-запрос: поднимаем TLS/TCP к CDN, чтобы play не ждал рукопожатие.
@@ -4825,27 +5672,68 @@ const scDownloading = (globalThis.__scDownloading ||= new Map())
  * отдаём ошибку, как раньше.
  */
 const scPickCache = (globalThis.__scPickCache ||= new Map())
-async function scFindTrack(artist, title) {
-  const ckey = (artist + '|' + title).toLowerCase()
+const scLookups = (globalThis.__scLookups ||= new Map())
+const scHealth = (globalThis.__scHealth ||= reserveHealth())
+const unavailableAudio = (globalThis.__unavailableAudio ||= unavailableTracks())
+function sharedScLookup(artist, title, quality, speculative = false) {
+  const key = scReleaseKey(artist, title, quality)
+  const pending = scLookups.get(key)
+  if (pending) return pending
+  // Не создаём очередь фоновых процессов за медленным поиском.
+  if (speculative && scLookups.size) return
+  const lookup = scFindTrack(artist, title, quality, speculative).catch(() => null)
+    .finally(() => scLookups.delete(key))
+  scLookups.set(key, lookup)
+  return lookup
+}
+function scReleaseKey(artist, title, quality) {
+  const pair = artist.toLowerCase().replace(/^([^,&]+)(?:, | & )([^,&]+)$/, '$1 & $2')
+  return JSON.stringify([pair, title.toLowerCase(), quality])
+}
+async function scFindTrack(artist, title, quality, speculative) {
+  const ckey = scReleaseKey(artist, title, quality)
   const hit = scPickCache.get(ckey)
   if (hit && Date.now() - hit.at < 6 * 3600 * 1000) return hit.url
+  // Приостановка касается только автоматического поиска, не каталога или готового файла.
+  if (scHealth.paused()) {
+    console.log('[sc-search]', JSON.stringify({ status: 'paused' }))
+    return null
+  }
   const q = (artist + ' ' + title).trim()
-  const items = await scSearch(q, 6).catch(() => [])
+  const started = Date.now()
+  const reference = releaseRef(artist, title)
+  // Ограничиваем сам дочерний процесс, а не только ожидание HTTP-ответа.
+  const timeout = speculative ? Math.max(SC_FALLBACK_BUDGET_MS, 8000) : SC_FALLBACK_BUDGET_MS
+  let status = 'ok'
+  const items = await scSearch(q, 6, timeout).catch(error => {
+    status = error.killed ? 'timeout' : 'failed'
+    return []
+  })
+  scHealth.report(status)
+  console.log('[sc-search]', JSON.stringify({ ms: Date.now() - started, count: items.length, status }))
+  if (status !== 'ok') return null
   if (!items.length) return ''
+  const release = await reference
   // Тот же принцип, что у ytPick: заголовок важнее канала, длительность — подсказка.
   const wantT = normWords(title)
   let best = null
-  let bestScore = -1
+  let bestScore = 0
   for (const it of items) {
     if (!it.url) continue
+    if (release && !verifiedReserve(it, release)) continue
     const have = normWords(it.title)
+    if (!have || !wantT || !wantT.split(' ').every(word => have.split(' ').includes(word))) continue
+    const versions = /\b(?:remix|cover|slowed|sped|live|instrumental|nightcore|reverb|extended)\b/gi
+    if (String(have.match(versions)) !== String(wantT.match(versions))) continue
+    const credits = new Set(tokens([it.artist, it.title].join(' ')))
+    if (artist && !tokens(artist).every(word => credits.has(word))) continue
     let score = diceSim(wantT, have) * 3
     if (artist && normWords(it.artist).includes(normWords(artist))) score += 1
     if (score > bestScore) { bestScore = score; best = it }
   }
   if (!best) return ''
   if (scPickCache.size > 300) scPickCache.delete(scPickCache.keys().next().value)
-  scPickCache.set(ckey, { url: best.url, at: Date.now() })
+  scPickCache.set(ckey, { url: best.url, at: Date.now(), verified: verifiedReserve(best, release) })
   return best.url
 }
 
@@ -4854,6 +5742,16 @@ function scCacheFile(trackUrl) {
   fs.mkdirSync(dir, { recursive: true })
   const key = crypto.createHash('sha1').update(String(trackUrl)).digest('hex').slice(0, 32)
   return path.join(dir, key + '.m4a')
+}
+
+function ensureScFile(trackUrl) {
+  const file = scCacheFile(trackUrl)
+  const active = scDownloading.get(file)
+  if (active) return active
+  if (cacheFileOk(file)) return Promise.resolve(file)
+  const job = scDownload(trackUrl, file).finally(() => scDownloading.delete(file))
+  scDownloading.set(file, job)
+  return job
 }
 
 function scDownload(trackUrl, file) {
@@ -4941,13 +5839,13 @@ if (url.pathname === '/yt-stream') {
   if (!title) return json(res, 400, { error: 'no title' })
   try {
     // Тот же кэш, что у /yt-url: повторное включение и перемотка не ходят в yt-dlp.
-    const ckey = (artist + '|' + title).toLowerCase()
+    const ckey = ytDirectKey(artist, title, ytId)
     const cached = ytUrlCache.get(ckey)
     if (cached && Date.now() - cached.at < 3 * 3600 * 1000) {
       res.writeHead(302, { Location: '/audio?u=' + encodeURIComponent(cached.url), 'Cache-Control': 'no-store' })
       return res.end()
     }
-    const direct = await ytDirect(artist, title)
+    const direct = await ytDirect(artist, title, YT_PRIO_PLAY, ytId)
     if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
     ytUrlCache.set(ckey, { url: direct, at: Date.now() })
     res.writeHead(302, { Location: '/audio?u=' + encodeURIComponent(direct), 'Cache-Control': 'no-store' })
@@ -4959,26 +5857,182 @@ if (url.pathname === '/yt-stream') {
 
 if (url.pathname === '/yt-audio') {
   markPlayback()
-  const artist = (url.searchParams.get('artist') || '').trim()
+  let artist = (url.searchParams.get('artist') || '').trim()
   const title = (url.searchParams.get('title') || '').trim()
   if (!title) return json(res, 400, { error: 'no title' })
   const audioDir = path.join(audioCacheDir(), 'yt')
   fs.mkdirSync(audioDir, { recursive: true })
   // Качество входит в ключ: иначе «Эконом» и «Высокое» делили один файл.
   const quality = url.searchParams.get('q') === 'eco' ? 'eco' : 'high'
-  const key = ytCacheKey(artist, title, quality)
-  const file = path.join(audioDir, key + '.m4a')
+    let key = ytFileKey(artist, title, quality, ytId)
+    let file = ytCachePath(audioDir, key, ytId, () => resolveCache[(artist + '|' + title).toLowerCase()]?.id)
+    // Только пара исполнителей, без изменения названия, версии или качества.
+    // Сначала собственный кэш; чужой файл никогда не удаляем при конфликте ID.
+    if (!ytId && !ytDownloading.has(key) && !ytWarming.has(key) && !fs.existsSync(file)) {
+      const pair = /^([^,&]+?)(, | & )([^,&]+)$/.exec(artist)
+      if (pair) {
+        const alt = pair[1] + (pair[2] === ', ' ? ' & ' : ', ') + pair[3]
+        const altKey = ytFileKey(alt, title, quality, null)
+        const altBusy = ytDownloading.has(altKey) || ytWarming.has(altKey)
+        const wanted = resolveCache[(artist + '|' + title).toLowerCase()]?.id
+        const other = resolveCache[(alt + '|' + title).toLowerCase()]?.id
+        const altFile = ytCachePath(audioDir, altKey, null, () => other)
+        let verified = false
+        if (!altBusy && cacheFileOk(altFile)) {
+          try {
+            const stamp = JSON.parse(fs.readFileSync(altFile + '.json', 'utf8'))
+            verified = stamp.v === RESOLVE_VERSION && !!stamp.id && !stamp.adopted &&
+              (!wanted || stamp.id === wanted) && (!other || stamp.id === other)
+          } catch { /* Без паспорта не заимствуем файл. */ }
+        }
+        if (verified || (altBusy && (!wanted || wanted === other))) {
+          artist = alt
+          key = altKey
+          file = altFile
+        }
+      }
+    }
+    // Не отдаём старый выбор, если известная длительность противоречит релизу.
+    const resolvedKey = (artist + '|' + title).toLowerCase()
+    const previous = resolveCache[resolvedKey]
+    const availabilityOnly = url.searchParams.get('prepare') === 'availability'
+    const checkingRelease = availabilityOnly || url.searchParams.get('prepare') === 'complete'
+    let wrongDuration = false
+    if (!ytId && previous?.dur && !ytDownloading.has(key) && !ytWarming.has(key) &&
+        (!checkingRelease || releaseRefs.get(scReleaseKey(artist, title, 'metadata'))?.until > Date.now())) {
+      const release = await releaseRef(artist, title)
+      if (release && Math.abs(previous.dur - release.duration) > 3) {
+        if (checkingRelease) {
+          res.writeHead(404, { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
+          return res.end()
+        }
+        if (resolveCache[resolvedKey] === previous) {
+          delete resolveCache[resolvedKey]
+          ytUrlCache.delete(ytDirectKey(artist, title, null))
+          wrongDuration = true
+        }
+      }
+    }
+    // Резерв не подменяет явный ID или файл YouTube. Разрешаем только опубликованный результат.
+    const scKey = scReleaseKey(artist, title, quality)
+    const readySc = () => {
+      if (ytId || ytWarming.has(key) || ytDownloading.has(key) || fs.existsSync(file)) return null
+      const hit = scPickCache.get(scKey)
+      if (!hit?.published || Date.now() - hit.at >= 6 * 3600 * 1000) return null
+      const candidate = scCacheFile(hit.url)
+      return !scDownloading.has(candidate) && cacheFileOk(candidate) ? candidate : null
+    }
+    const preparedSc = readySc()
+    if (availabilityOnly) {
+      const missing = !ytId && !preparedSc && !fs.existsSync(file) && !ytDownloading.has(key) &&
+        !ytWarming.has(key) && unavailableAudio.has(scKey)
+      res.writeHead(missing ? 424 : 204, { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
+      return res.end()
+    }
+    if (preparedSc) {
+      if (url.searchParams.get('prepare') !== 'complete') return streamFile(res, req, preparedSc)
+      res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
+      return res.end()
+    }
+    // Готовые файлы и активные загрузки важнее временного промаха.
+    if (!ytId && !fs.existsSync(file) && !ytDownloading.has(key) && !ytWarming.has(key) &&
+        unavailableAudio.has(scKey, !checkingRelease && url.searchParams.get('retry') === '1')) {
+      return json(res, 424, { error: 'Трек временно недоступен' })
+    }
+    // Начинаем скачивание только при независимом подтверждении точного релиза.
+    if (!ytId && url.searchParams.get('prepare') !== 'complete' && !fs.existsSync(file) &&
+        /, | & /.test(artist) && !resolveCache[(artist + '|' + title).toLowerCase()]?.id) {
+      let publish
+      req.earlyReserve = new Promise(resolve => { publish = resolve })
+      const timer = setTimeout(() => {
+        if (!res.headersSent && !res.destroyed && !fs.existsSync(file)) {
+          req.scProbe = sharedScLookup(artist, title, quality, true)
+          req.scProbe?.then(async target => {
+            const hit = scPickCache.get(scKey)
+            if (!target || !hit?.verified || hit.url !== target || res.headersSent || res.destroyed || fs.existsSync(file)) return
+            const ready = await ensureScFile(target)
+            if (cacheFileOk(ready)) {
+              hit.published = true
+              if (!res.headersSent && !res.destroyed && !fs.existsSync(file)) publish({ file: ready })
+            }
+          }).catch(() => {})
+        }
+      }, 1000)
+      timer.unref?.()
+      res.once('close', () => clearTimeout(timer))
+    }
+    // Дожидаемся только имеющейся записи. Проверка не запускает загрузку при промахе.
+    if (url.searchParams.get('prepare') === 'complete') {
+      let writing = ytWarming.get(key) || ytDownloading.get(key)
+      // Полная проверка должна запускать холодную загрузку сама. Раньше она
+      // только ждала уже существующий warm/download и сразу возвращала 404,
+      // поэтому первый клик после промаха никогда не создавал файл.
+      if (!writing && !ytId && !cacheFileOk(file)) {
+        writing = warmFile(key, artist, title, file, quality, ytId)
+      }
+      if (writing) {
+        let timer
+        try {
+          await Promise.race([writing.delivery || writing, new Promise(resolve => { timer = setTimeout(resolve, 14000) })])
+        } catch { /* Проверяем опубликованный файл ниже. */ }
+        finally { clearTimeout(timer) }
+      }
+      if (res.destroyed || res.writableEnded) return
+      // Таймаут проверки не означает, что запись закончилась ошибкой.
+      const pending = ytWarming.has(key) || ytDownloading.has(key)
+      const wanted = ytId || resolveCache[(artist + '|' + title).toLowerCase()]?.id
+      const published = !pending && ytCachePath(audioDir, key, ytId, () => wanted)
+      let status = pending ? 202 : cacheFileOk(published) ? 204 : 404
+      // Пока ждали запись, поиск мог завершиться подтверждённым промахом.
+      if (status === 404 && !ytId) {
+        if (readySc()) status = 204
+        else if (unavailableAudio.has(scKey)) status = 424
+      }
+      if (status === 204 && !ytId && cacheFileOk(published)) {
+        try {
+          const stamp = JSON.parse(fs.readFileSync(published + '.json', 'utf8'))
+          if (!stamp || (stamp.v != null && stamp.v !== RESOLVE_VERSION) ||
+              (wanted && stamp.id && stamp.id !== wanted)) status = 404
+        } catch { /* Старые файлы без паспорта обрабатываются так же, как при Play. */ }
+      }
+      res.writeHead(status, { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
+      return res.end()
+    }
   // Файл мог быть скачан по неверно выбранному ролику (см. паспорт в finish).
   // Тогда под правильным именем лежит чужая песня, и отдавать её нельзя.
   // Качается прямо сейчас — файл не трогаем, даже если он ещё меньше порога.
   const ytBusy = ytDownloading.has(key) || ytWarming.has(key)
+  deliveryEvent(ytBusy ? 'pending' : fs.existsSync(file) ? 'cache-present' : 'cold')
+  // У старых карточек истории не всегда сохранён ymId. Не меняем явно выбранное видео.
+  if (!ytDownloading.has(key) && artist && !ytId && !url.searchParams.has('prepare') && !fs.existsSync(file)) {
+    let expired = false
+    const lookup = async () => {
+      const rows = await ymSearch(artist.replace(/\s*[,&]\s*/g, ' ') + ' ' + title)
+      let match = exactRelease(rows, artist, title)
+      if (!match && !expired && !res.destroyed && rows.length && !rows.some(r => r.title.toLowerCase() === title.toLowerCase())) {
+        match = exactRelease(await ymSearch(title), artist, title)
+      }
+      if (match && !expired && !res.destroyed) return (await ymStreamUrl(match.id)).url
+    }
+    let timer
+    // При старте из поиска или истории /wave мог ещё не прогреть Python.
+    // Совмещаем только запуск процесса с поиском, без второго сетевого запроса.
+    if (!ytExtractors.has('play') && extractorScript()) extractor(YT_PRIO_PLAY).warm().catch(() => {})
+    const target = await Promise.race([lookup().catch(() => null),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), 3500) })]).finally(() => { expired = true; clearTimeout(timer) })
+    if (res.destroyed) return
+    if (target && await proxyAudio(target, true) !== false) {
+      deliveryEvent('ym-exact')
+      return
+    }
+  }
   if (!ytBusy && dropBadCacheFile(file)) {
     // Пустой файл удалён — идём обычным путём, ниже сработает скачивание.
-  } else if (fs.existsSync(file)) {
+  } else if (!ytBusy && fs.existsSync(file)) {
     let stale = false
     try {
       const stamp = JSON.parse(fs.readFileSync(file + '.json', 'utf8'))
-      const want = resolveCache[(artist + '|' + title).toLowerCase()]
+      const want = ytId ? {id:ytId} : resolveCache[(artist + '|' + title).toLowerCase()]
       // Версия ранжировщика в паспорте: если правила выбора менялись, старый
       // файл мог быть скачан по неверному ролику — перекачиваем.
       //
@@ -4989,7 +6043,7 @@ if (url.pathname === '/yt-audio') {
       // только если она записана.
       const versionKnown = stamp && stamp.v !== undefined && stamp.v !== null
       stale = !stamp
-        || (versionKnown && stamp.v !== RESOLVE_VERSION)
+        || (!ytId && versionKnown && stamp.v !== RESOLVE_VERSION)
         || Boolean(want && want.id && stamp.id && stamp.id !== want.id)
     } catch {
       // Паспорта нет — файл скачан до этой правки. Не считаем его битым:
@@ -4997,8 +6051,10 @@ if (url.pathname === '/yt-audio') {
       // в бюджет. Просто поверим файлу и ниже запишем паспорт.
       stale = false
     }
-    if (stale) {
+    if (wrongDuration || stale) {
       try { fs.rmSync(file, { force: true }); fs.rmSync(file + '.json', { force: true }) } catch { /* ignore */ }
+      if (ytId && fs.existsSync(file)) return json(res, 502, { error:'wrong cached video' })
+      file = path.join(audioDir, key + '.m4a')
       console.log('[yt] кэш устарел: ' + artist + ' - ' + title)
     }
     // Паспорта нет — НЕ трогаем файл. Замер 2026-12-06: агрессивная проверка
@@ -5009,7 +6065,7 @@ if (url.pathname === '/yt-audio') {
     if (stale === false && !fs.existsSync(file + '.json')) {
       // Первый прогон: записываем паспорт по текущему выбору, чтобы дальше
       // расхождение ловилось. Сам файл считаем доверенным.
-      const cur = resolveCache[(artist + '|' + title).toLowerCase()]
+      const cur = ytId ? {id:ytId} : resolveCache[(artist + '|' + title).toLowerCase()]
       try {
         // Сохраняем замер громкости, если он уже был: иначе потеряем его.
         let prev = {}
@@ -5020,26 +6076,51 @@ if (url.pathname === '/yt-audio') {
       } catch { /* ignore */ }
     }
   }
-  if (!cacheFileOk(file)) {
+  if (ytBusy || !cacheFileOk(file)) {
+    const videoId = url.searchParams.get('ytId')
     // Трек может уже качаться: прогревом (/yt-warm) или вторым запросом браузера.
     // Ждём тот же промис — второй yt-dlp не запускаем, но и не отвечаем 503:
     // на 503 <audio> кидает MEDIA_ERR_SRC_NOT_SUPPORTED и трек молча пропускается.
     let pending = ytDownloading.get(key) || ytWarming.get(key)
+    if (!pending && url.searchParams.get('prepare') === '1') {
+      pending = warmFile(key, artist, title, file, quality, videoId)
+      // Короткая очередь только для фоновых проверок. Не блокируем ручной Play.
+      if (!pending) {
+        // Дадим уже начатой загрузке завершиться. 2 с + 14 с загрузки оставляют
+        // минимум 2 с из 18 с клиента на декодирование. Play в эту очередь не входит.
+        const until = Date.now() + 2000
+        globalThis.__ytPrepareWaiters = (globalThis.__ytPrepareWaiters || 0) + 1
+        try {
+          while (!pending && Date.now() < until) {
+            await new Promise(resolve => setTimeout(resolve, 50))
+            if (res.destroyed || res.writableEnded) return
+            pending = ytDownloading.get(key) || ytWarming.get(key)
+            if (!pending && cacheFileOk(file)) pending = Promise.resolve(file)
+            if (!pending && Date.now() < until) pending = warmFile(key, artist, title, file, quality, videoId)
+          }
+        } finally {
+          globalThis.__ytPrepareWaiters--
+        }
+        if (!pending) return json(res, 503, { busy: true })
+      }
+    }
     // Быстрый путь: ссылка уже известна (прогрев или прошлое прослушивание) —
     // отдаём байты по мере скачивания, не дожидаясь файла целиком.
     // Прогрессивная отдача умеет только «с начала файла». Если браузер просит
     // кусок с середины (перемотка), идём обычным путём: дождёмся файла и отдадим
     // точный Range, иначе он получит 206 с чужим диапазоном и сломает seek.
     const rangeAsk = req.headers.range || ""
-    const wantsFromStart = !rangeAsk || /^bytes=0-/.test(rangeAsk)
+    // Ограниченный Range нельзя отдавать как поток всего файла.
+    const wantsFromStart = !rangeAsk || /^bytes=0-$/i.test(rangeAsk)
     if (!pending && wantsFromStart && Number(process.env.YT_PROGRESSIVE ?? 1) === 1) {
-      const cached = ytUrlCache.get((artist + '|' + title).toLowerCase())
+      const ckey = ytDirectKey(artist, title, videoId)
+      const cached = ytUrlCache.get(ckey)
       const fresh = cached && Date.now() - cached.at < 3 * 3600 * 1000 ? cached.url : ''
       // Только с готовой ссылкой. Гонка «получить ссылку за 6 с, иначе обычный
       // путь» оказалась вредной: когда прогрев ещё не дошёл, эти 6 с тратились
       // впустую и складывались с обычным путём (в приложении выходило 11 и 20 с
       // вместо 4-6). Прогрев и так заполняет кэш на видимую волну.
-      const resolved = fresh
+      const resolved = videoId && globalThis.__ytWebmUntil?.get(videoId) > Date.now() ? '' : fresh
       if (resolved) {
         // Прогрессивная отдача — тот путь, которым играет приложение. Раньше он
         // не логировался вообще (только ошибки), поэтому «10 секунд на первом
@@ -5057,17 +6138,18 @@ if (url.pathname === '/yt-audio') {
             // yt-dlp с поиском (1.4 с против 5-6 с). Замер 2026-12-06: без
             // срока на заголовки один такой трек стоил 9.9 с тишины.
             if (res.headersSent) throw e
-            const why = String((e && e.message) || e).slice(0, 80)
-            ytUrlCache.delete((artist + '|' + title).toLowerCase())
+            const why = e.httpStatus ? 'http-' + e.httpStatus : /не ответил за/.test(e.message) ? 'headers-timeout' : 'stream-failed'
+            console.log('[yt-attempt]', JSON.stringify({trace:playback.getStore()?.trace,stage:'cached-m4a',status:why,elapsedMs:Date.now()-tProg}))
+            ytUrlCache.delete(ckey)
             // Молчание CDN — не протухшая ссылка, а медленный хост. Вторая
             // такая же попытка с новой ссылкой снова повиснет и добавит ещё
             // столько же: замер 2026-12-06 дал 4 + 4 с ожидания и 11.7 с на
             // трек вместо 9.9. Поэтому при таймауте сразу уходим в обычный
             // путь (параллельные Range-запросы), а переизвлекаем ссылку только
             // когда CDN ответил ошибкой.
-            if (/не ответил за/.test(why)) throw e
+            if (why === 'headers-timeout') throw e
             const tRe = Date.now()
-            url = await ytDirect(artist, title, YT_PRIO_PLAY)
+            url = await ytDirect(artist, title, YT_PRIO_PLAY, videoId)
             const reMs = Date.now() - tRe
             r = await streamToResponse(url, file, res, { timeout: 30000, onFirstByte: () => { firstByteAt = Date.now() - tProg } })
             const total = Date.now() - tProg
@@ -5090,8 +6172,8 @@ if (url.pathname === '/yt-audio') {
           if (res.headersSent) { try { res.destroy() } catch { /* уже закрыт */ } return }
           // До заголовков: битый файл убираем и идём обычным путём.
           try { fs.rmSync(file, { force: true }) } catch { /* нет файла */ }
-          if (fresh) ytUrlCache.delete((artist + '|' + title).toLowerCase())
-          console.log('[yt] прогрессив не вышел: ' + String((e && e.message) || e).slice(0, 80))
+          if (fresh) ytUrlCache.delete(ckey)
+          console.log('[yt] прогрессив не вышел:', e.httpStatus || 'stream-failed')
         }
       }
     }
@@ -5102,23 +6184,34 @@ if (url.pathname === '/yt-audio') {
       // при том что ссылка была на 1.5 с) — человек слушал тишину вдвое дольше
       // нужного. Только для запросов «с начала»: перемотка требует точный Range.
       const coldSink = wantsFromStart && Number(process.env.YT_PROGRESSIVE ?? 1) === 1
-        ? async (url) => {
+        ? async (url, options) => {
             if (res.headersSent) return false
             const tCold = Date.now()
             let fb = 0
             await streamToResponse(url, file, res, {
               timeout: 30000,
-              onFirstByte: () => { fb = Date.now() - tCold },
+              ...options,
+              onFirstByte: () => { coldSink.started = true; fb = Date.now() - tCold },
             })
             const total = Date.now() - tCold
             if (total > 2500 || fb > 1000) console.log('[yt] ' + artist + ' - ' + title + ': ' + total + 'ms ' + JSON.stringify({ mode: 'progressive-cold', firstByte: fb }))
             return true
           }
         : null
-      pending = ytDownload(artist, title, file, quality, YT_PRIO_PLAY, coldSink)
+      if (coldSink) {
+        coldSink.response = res
+        coldSink.trace = req.deliveryTrace
+        if (!videoId && !url.searchParams.has('prepare')) coldSink.race = raceCold
+      }
+      pending = ytDownload(artist, title, file, quality, YT_PRIO_PLAY, coldSink, null, videoId)
       ytDownloading.set(key, pending)
-      pending.catch(() => {}).finally(() => ytDownloading.delete(key))
+      pending.catch(() => {}).finally(() => { if (ytDownloading.get(key) === pending) ytDownloading.delete(key) })
     }
+    const preparing = url.searchParams.get('prepare') === '1'
+    const stopFollowing = pending.warm && req.method === 'GET'
+      && (preparing ? /^bytes=0-4095$/i.test(rangeAsk) : wantsFromStart)
+      && Number(process.env.YT_PROGRESSIVE ?? 1) === 1
+      ? followWarm(pending.warm, res, Boolean(rangeAsk), preparing) : null
     // Весь путь трека (YouTube → SoundCloud → файл) в одном бюджете.
     // Замер 2026-12-05: у трека с мёртвыми роликами ожидание доходило до 48 и
     // 113 секунд, а после провала YouTube начинался ещё и поиск на SoundCloud —
@@ -5126,6 +6219,7 @@ if (url.pathname === '/yt-audio') {
     // срок, и при его истечении честный 504 с флагом warming, а докачка
     // продолжается в фоне — повторный клик по тому же треку будет мгновенным.
     const budget = Number(process.env.YT_AUDIO_BUDGET || 14000)
+    const until = Date.now() + budget
     let deadline = null
     const guard = new Promise((resolve) => {
       deadline = setTimeout(() => resolve('__timeout'), budget)
@@ -5133,9 +6227,34 @@ if (url.pathname === '/yt-audio') {
     })
     const work = (async () => {
       try {
-        await pending
-        return { file }
+        let completed
+        try {
+          completed = await pending
+        } catch (error) {
+          // Клик мог присоединиться к прогреву за мгновение до его таймаута.
+          // После остановки писателя даём одну общую попытку в остатке бюджета Play.
+          if (!pending.warm || preparing || pending.warm.started || error?.code !== 'YT_QUEUE_EXPIRED' ||
+              res.headersSent || res.destroyed || Date.now() >= until) throw error
+          stopFollowing?.()
+          let retry = ytDownloading.get(key)
+          if (!retry) {
+            retry = ytDownload(artist, title, file, quality, YT_PRIO_PLAY, null, null, videoId, until)
+            ytDownloading.set(key, retry)
+            retry.catch(() => {}).finally(() => { if (ytDownloading.get(key) === retry) ytDownloading.delete(key) })
+          }
+          completed = await retry
+        }
+        return { file: typeof completed === 'string' && completed.endsWith('.webm') ? completed : file }
       } catch (e) {
+        if (videoId) {
+          const reason = e?.unavailableReason
+          if (reason === 'region') return { error: 'Ролик недоступен в вашем регионе', status: 403 }
+          if (reason === 'rights') return { error: 'Ролик заблокирован правообладателем', status: 403 }
+          if (reason === 'unavailable') return { error: 'Ролик недоступен на YouTube', status: 404 }
+          if (e?.code === 'NO_ORIGINAL') return { error: 'Не определена оригинальная дорожка', status: 502 }
+          return { error: 'Не удалось загрузить выбранный ролик. Повторите позже', status: 502 }
+        }
+        if (Date.now() >= until || res.headersSent || res.destroyed) return { error: 'Истёк срок запуска', status: 504 }
         // YouTube не отдал — пробуем SoundCloud, прежде чем сдаваться.
         //
         // Со своим сроком, а не «сколько получится». scSearch внутри ходит в
@@ -5143,48 +6262,82 @@ if (url.pathname === '/yt-audio') {
         // весь бюджет и превращал честное «не нашлось» в 504 «грею, попробуй
         // ещё». Повтора не будет: трека нет ни там, ни там. Замер 2026-12-12:
         // такой трек отдавал 504 три раза подряд, каждый раз по 14 с.
+        deliveryEvent('soundcloud')
         const scUrl = await Promise.race([
-          scFindTrack(artist, title).catch(() => ''),
-          new Promise((r) => setTimeout(() => r(''), SC_FALLBACK_BUDGET_MS).unref?.()),
+          req.scProbe || sharedScLookup(artist, title, quality),
+          new Promise((r) => setTimeout(() => r(null), SC_FALLBACK_BUDGET_MS).unref?.()),
         ])
         if (!scUrl) {
-          return {
-            error: 'нет ни на YouTube, ни на SoundCloud: ' + String((e && e.message) || e).slice(0, 120),
-            status: 502,
-            // Не warming: ждать нечего, повтор даст тот же ответ.
-            noRetry: true,
+          const cleanMiss = e?.message === NO_MATCH && (YT_SEARCH_SOURCE === 'video' || Date.now() >= ytmState.downUntil)
+          if (unavailableAudio.record(scKey, cleanMiss, scUrl === null)) {
+            return { error: 'Трек временно недоступен', status: 424 }
           }
+          if (scUrl === null) {
+            return { error: 'Резервный поиск не ответил. Повторите попытку', status: 503 }
+          }
+          return { error: 'Не удалось получить подходящую запись с YouTube или SoundCloud', status: 502 }
         }
-        const scFile = scCacheFile(scUrl)
-        if (!fs.existsSync(scFile)) {
-          let sp = scDownloading.get(scFile)
-          if (!sp) {
-            sp = scDownload(scUrl, scFile)
-            scDownloading.set(scFile, sp)
-            sp.catch(() => {}).finally(() => scDownloading.delete(scFile))
-          }
-          try { await sp } catch (e2) {
-            return { error: 'нет ни YouTube, ни SoundCloud: ' + String((e2 && e2.message) || e2).slice(0, 120), status: 502 }
-          }
-        }
+        if (Date.now() >= until || res.headersSent || res.destroyed) return { error: 'Истёк срок запуска', status: 504 }
+        const scFile = await ensureScFile(scUrl).catch(() => null)
+        if (!scFile) return { error: 'Не удалось загрузить резервную запись', status: 502 }
+        const selected = scPickCache.get(scKey)
+        if (selected?.url === scUrl && cacheFileOk(scFile)) selected.published = true
         return { file: scFile }
       }
     })()
     // .catch до .finally: отклонённый pending иначе даёт необработанный rejection,
     // и хаб падает целиком (проверено на exhale).
+    // Ошибка YouTube завершает writing раньше, чем резерв определяет статус трека.
+    pending.delivery ??= work
     work.catch(() => {})
     let outcome
+    const queue = pending.playQueue
+    if (queue) queue.waiters++
     try {
-      outcome = await Promise.race([work, guard])
+      // Уход клиента до заголовков тоже завершает race: иначе ушедший плеер держит слот queue.waiters до 14 с.
+      outcome = await waitForDelivery(Promise.race(req.earlyReserve ? [work, guard, req.earlyReserve] : [work, guard]), res)
     } finally {
+      if (queue) queue.waiters--
       if (deadline) clearTimeout(deadline)
+      if (!res.headersSent) stopFollowing?.()
     }
+    // Ушедший плеер уже не ждёт ответа. Раньше его запрос до 14-с guard держал поиск в очереди:
+    // невостребованные поиски и экстракции конкурировали с текущим треком за CDN и давали 403.
+    // Если слушателей не осталось и передача байтов не начата — снимаем только поиск.
+    // Начатую закачку (queue.started) не трогаем: она докачивается в кэш для следующего запуска.
+    if (outcome === CLIENT_GONE) {
+      if (queue && !queue.waiters && !queue.started) {
+        queue.expired = true
+        queue.controller?.abort()
+        if (ytDownloading.get(key) === pending) ytDownloading.delete(key)
+      }
+      return
+    }
+    // Прогрессивная отдача уже владеет ответом, даже если замер громкости ещё идёт.
+    if (res.headersSent || res.destroyed) return
     if (outcome === '__timeout') {
+      // Плеер повторяет 503 с задержкой. Переподключаемся к той же записи,
+      // только если она ещё идёт; обычный Play сохраняет свой ответ 504.
+      if (preparing && (ytWarming.get(key) === pending || ytDownloading.get(key) === pending)) {
+        return json(res, 503, { busy: true, warming: true })
+      }
+      // Отменяем только поиск первой ссылки без слушателей, не передачу аудио.
+      if (queue && !queue.waiters && !queue.started) {
+        queue.expired = true
+        queue.controller?.abort()
+        if (ytDownloading.get(key) === pending) ytDownloading.delete(key)
+        return json(res, 504, { error: 'трек не успел за ' + budget + ' мс', warming: false })
+      }
       return json(res, 504, { error: 'трек не успел за ' + budget + ' мс', warming: true })
     }
     if (outcome.error) return json(res, outcome.status || 502, { error: outcome.error })
-    if (outcome.file !== file) return streamFile(res, req, outcome.file)
+    if (typeof outcome.file === 'string' && outcome.file.endsWith('.webm')) file = outcome.file
+    else if (outcome.file !== file) return streamFile(res, req, outcome.file)
   }
+  return sendPublishedAudio(req, res, url, key, file)
+}
+
+function sendPublishedAudio(req, res, url, key, file) {
   let stat
   try { stat = fs.statSync(file) } catch { return json(res, 404, { error: 'нет файла' }) }
   const type = file.endsWith('.webm') ? 'audio/webm' : 'audio/mp4'
@@ -5197,12 +6350,11 @@ if (url.pathname === '/yt-audio') {
   }
   const range = req.headers.range
   if (range) {
-    const m = /bytes=(\d*)-(\d*)/.exec(range)
-    let start = Number((m && m[1]) || 0)
-    let end = m && m[2] ? Number(m[2]) : size - 1
-    if (!Number.isFinite(start) || start < 0) start = 0
-    if (!Number.isFinite(end) || end >= size) end = size - 1
-    if (start >= size || end < start) {
+    const m = /^bytes=(\d*)-(\d*)$/i.exec(range.trim())
+    const suffix = m && !m[1] && m[2]
+    const start = suffix ? Math.max(0, size - Number(m[2])) : Number(m?.[1] || 0)
+    const end = !suffix && m?.[2] ? Math.min(size - 1, Number(m[2])) : size - 1
+    if (!m || (!m[1] && !m[2]) || start >= size || end < start) {
       res.writeHead(416, { 'Content-Range': 'bytes */' + size })
       res.end()
       return
@@ -5211,6 +6363,11 @@ if (url.pathname === '/yt-audio') {
       'Content-Type': type,
       'Accept-Ranges': 'bytes',
       'Content-Range': 'bytes ' + start + '-' + end + '/' + size,
+      // Только опубликованный файл /yt-audio. У префикса followWarm нет этой отметки.
+      ...(url.searchParams.get('prepare') === '1' && !ytDownloading.has(key) && !ytWarming.has(key) ? {
+        'X-Mango-Complete': '1',
+        'Access-Control-Expose-Headers': 'Content-Range, X-Mango-Complete',
+      } : {}),
       'Content-Length': end - start + 1,
       'Cache-Control': 'public, max-age=86400',
     })
@@ -5262,17 +6419,19 @@ function warmYtFiles(list) {
     if (idx >= targets.length) return
     if (running >= YT_WARM_PARALLEL) return
     // Воспроизведение важнее прогрева: пока в полёте живой запрос — ждём.
-    if (ytDownloading.size > 0) { setTimeout(next, 1500).unref?.(); return }
+    if (ytDownloading.size > 0 || globalThis.__ytPrepareWaiters) { setTimeout(next, 1500).unref?.(); return }
     const it = targets[idx]
     idx += 1
-    const key = (it.artist + '|' + it.title).toLowerCase()
+    const videoId = it.ytId ?? /^yt:([A-Za-z0-9_-]{11})$/.exec(it.id)?.[1]
+    if (videoId != null && !/^[A-Za-z0-9_-]{11}$/.test(videoId)) { next(); return }
+    const key = ytFileKey(it.artist, it.title, 'high', videoId)
     // Файл уже готов — прогревать нечего. Прогрев всегда качает «высокое»
     // (ниже ytDownload с 'high'), поэтому и ключ берём для него.
-    const file = path.join(audioDir, ytCacheKey(it.artist, it.title, 'high') + '.m4a')
-    if (cacheFileOk(file)) { next(); return }
-    if (ytWarmPending.has(key)) { next(); return }
+    const file = ytCachePath(audioDir, key, videoId, () => resolveCache[(it.artist + '|' + it.title).toLowerCase()]?.id)
+    if (cacheFileOk(file) || ytWarming.has(key)) { next(); return }
+    const warmJob = warmFile(key, it.artist, it.title, file, 'high', videoId)
+    if (!warmJob) return
     running += 1
-    ytWarmPending.add(key)
     // Именно ФАЙЛ. Раньше здесь стоял ytDirect(), который добывал только
     // ссылку: файла не было, и холодный старт оставался 5 с на каждом треке.
     // Замер 2026-12-06: волна из 8 треков, 2.5 минуты прогрева — 4 готовых
@@ -5280,7 +6439,6 @@ function warmYtFiles(list) {
     // Срок на прогрев: без него зависшая задача держала слот навсегда,
     // running упирался в YT_WARM_PARALLEL, и прогрев тихо останавливался.
     // Замер 2026-12-06: 5 файлов из 8, остальные три потом играли нормально.
-    const warmJob = ytDownload(it.artist, it.title, file, 'high', YT_PRIO_WARM)
     let warmTimer = null
     const warmGuard = new Promise((resolve) => {
       warmTimer = setTimeout(() => resolve('__warmtimeout'), YT_WARM_TIMEOUT_MS)
@@ -5295,7 +6453,6 @@ function warmYtFiles(list) {
       .catch(() => { /* прогревать не вышло — обычный путь отработает */ })
       .finally(() => {
         if (warmTimer) clearTimeout(warmTimer)
-        ytWarmPending.delete(key)
         running -= 1
         next()
       })
@@ -5306,11 +6463,11 @@ if (url.pathname === '/yt-url') {
   const artist = (url.searchParams.get('artist') || '').trim()
   const title = (url.searchParams.get('title') || '').trim()
   if (!title) return json(res, 400, { error: 'no title' })
-  const key = (artist + '|' + title).toLowerCase()
+  const key = ytDirectKey(artist, title, ytId)
   const hit = ytUrlCache.get(key)
   if (hit && Date.now() - hit.at < 3 * 3600 * 1000) return json(res, 200, { url: hit.url, cached: true })
   try {
-    const u = await ytDirect(artist, title)
+    const u = await ytDirect(artist, title, YT_PRIO_PLAY, ytId)
     if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
     ytUrlCache.set(key, { url: u, at: Date.now() })
     return json(res, 200, { url: u })
@@ -5375,6 +6532,24 @@ if (url.pathname === '/yt-url') {
 
   // Станции — локальные кластеры библиотеки (k=8), кэш 10 минут
   // Добор каталога по вкусу: запуск фоном, статус — отдельным запросом.
+  if (req === catalogTickRequest) {
+    const idle = await runCatalogJobs(GROW, TREND, growFromTaste, refreshTrending, 60000)
+    const busy = () => GROW.running || TREND.running || publicSeed().running || globalThis.__embedderPaused ||
+      libWarming.size || trackWarming.size || Date.now() - (globalThis.__playbackAt || 0) < 60000
+    if (!idle || busy()) return
+    const local = url => ['127.0.0.1','localhost','[::1]'].includes(new URL(url).hostname)
+    if (!local(ND) || !local(EMBED_URL)) return
+    const map = await navidromeSongMap()
+    if (!map || busy() || !ndCache.songs?.length) return
+    const library = loadLibVectors()
+    if (!ndCache.songs.some(s => s.id && s.size !== 0 && !library[s.id])) return
+    return analyzeLocal({
+      songs: ndCache.songs, playlists: listCatalogPlaylists(), library,
+      dim: matrixFor(getCatalog()).dim, warming: libWarming, busy,
+      embed: id => embedTrackUrl(ND + '/stream?id=' + encodeURIComponent(id) + '&' + NDQ, true),
+      save: () => { readPlaylistTaste.invalidate(); saveLibVectors() },
+    })
+  }
   if (url.pathname === '/grow' && req.method === 'POST') {
     const db = getCatalog()
     if (!db) return json(res, 503, { error: 'каталог недоступен' })
@@ -5416,7 +6591,7 @@ if (url.pathname === '/yt-url') {
   }
 
   if (url.pathname === '/charts/countries') {
-    return json(res, 200, { results: COUNTRIES })
+    return json(res, 200, { results: COUNTRIES.map(c=>({...c,sources:countrySources(c.code)})) })
   }
 
   // Витрина «Популярное»: чарт одной страны по запросу, без записи в каталог.
@@ -5427,7 +6602,7 @@ if (url.pathname === '/yt-url') {
   // векторы. Свести к одному значило бы эмбеддить 24 чарта каждые 6 часов
   // ради вкладки, куда заходят посмотреть топ-50 одной страны.
   //
-  // Отсюда правило: витрина только читает Apple и кэширует на час;
+  // Витрина кэширует каждый источник отдельно;
   // trend_rank в каталоге ставит исключительно refreshTrending.
   if (url.pathname === '/charts') {
     const country = normalizeCountry(url.searchParams.get('country'))
@@ -5440,9 +6615,11 @@ if (url.pathname === '/yt-url') {
     const chartFails = (globalThis.__chartFails ||= new Map())
     // Флаг noAi входит в ключ кэша: иначе чарт, закэшированный с фильтром,
     // отдавался бы и без него (и наоборот).
-    const key = country + ':' + limit + (wantsNoAi(url) ? '|noai' : '')
+    const source = url.searchParams.get('source') || 'apple'
+    if (source !== 'all' && !countrySources(country).includes(source)) return json(res,400,{error:'Источник недоступен для страны'})
+    const key = source + ':' + country + ':' + limit + (wantsNoAi(url) ? '|noai' : '')
     const hit = chartCache.get(key)
-    if (hit && Date.now() - hit.at < 60 * 60 * 1000) {
+    if (hit && Date.now() - hit.at < (hit.data.partial ? 60_000 : 3_600_000)) {
       return json(res, 200, { ...hit.data, cached: true })
     }
     const failed = chartFails.get(key)
@@ -5452,7 +6629,7 @@ if (url.pathname === '/yt-url') {
       return json(res, 502, { error: failed.error, country, countryName: countryName(country), retryIn: 60 })
     }
     markPlayback()
-    const { items, error, updated } = await fetchChart(country, { limit })
+    const { items, error, updated, sources, partial } = await loadChart(country, source, limit)
     if (!items.length) {
       // Сеть до Apple флапает: лучше отдать старый чарт, чем пустой экран.
       chartFails.set(key, { at: Date.now(), error: error || 'чарт недоступен' })
@@ -5462,7 +6639,7 @@ if (url.pathname === '/yt-url') {
     chartFails.delete(key)
     // updatedAt — когда Apple обновил свой фид, fetchedAt — когда мы сходили.
     // Без первого фронт не может показать честное «обновлено …».
-    const data = { country, countryName: countryName(country), results: filterAiMarked(items, wantsNoAi(url)), updatedAt: Date.now(), feedUpdated: updated || '' }
+    const data = { country, sources, partial, countryName: countryName(country), results: filterAiMarked(items, wantsNoAi(url)), updatedAt: Date.now(), feedUpdated: updated || '' }
     if (chartCache.size >= 100) chartCache.delete(chartCache.keys().next().value)
     chartCache.set(key, { at: Date.now(), data })
     return json(res, 200, data)
@@ -5482,7 +6659,75 @@ if (url.pathname === '/yt-url') {
     const limit = Math.max(1, Math.min(40, Number(url.searchParams.get('limit') || 20) || 20))
     // Догрузка станции: фронт перечисляет, что уже в очереди, и просим с запасом.
     const excluded = excludeSetOfParams(url.searchParams)
-    const want = waveWant(limit, excluded)
+    // Убираем очередь до попарного сравнения кандидатов: размер порции
+    // не должен расти вместе с историей воспроизведения.
+    const want = excluded?.size ? Math.max(60, limit * 3) : 50
+    const stationRank = (events, size, options) => {
+      const extraExclude = new Set(options.extraExclude || [])
+      if (excluded?.size) {
+        const matrix = matrixFor(getCatalog())
+        const stats = statsFor(matrix)
+        if (!stats.idsByKey) {
+          const index = new Map()
+          for (const t of matrix.meta) {
+            const key = waveKeyOf(t.artist, t.title)
+            if (!index.has(key)) index.set(key, [])
+            index.get(key).push(t.id)
+          }
+          stats.idsByKey = index
+        }
+        for (const key of excluded) {
+          for (const id of stats.idsByKey.get(key) || []) extraExclude.add(id)
+        }
+      }
+      return catalogWave(events, size, null, { ...options, extraExclude, backgroundRank: true })
+    }
+    const history = readListen().events
+    const events = stationHistory(history, id)
+    let affinity
+    const order = stationOrder(eventsWithDislikes(history), id, t => {
+      if (!t.id?.startsWith('cat:')) return 0
+      if (!affinity) {
+        const db = getCatalog(), taste = currentPlaylistTaste(db)
+        if (!taste?.lists) affinity = () => 0
+        else {
+          const matrix = matrixFor(db), stats = statsFor(matrix)
+          stats.stationIndex ??= new Map(matrix.meta.map((row, i) => [row.id, i]))
+          const bonus = discoveryBonus(taste, matrix, history)
+          affinity = cid => bonus[stats.stationIndex.get(cid)] || 0
+        }
+      }
+      return affinity(Number(t.id.slice(4)))
+    })
+    const select = async (meta, items) => {
+      const row = getCatalog().prepare('SELECT genre, release_year AS year, album FROM tracks WHERE id = ?')
+      const local = items.flatMap(t => {
+        const match = /^cat:(\d+)$/.exec(t.id)
+        const info = match && row.get(Number(match[1]))
+        return info ? [{ ...t, ...info }] : []
+      })
+      const fallback = () => {
+        const band = tempoBand(meta)
+        const years = meta.yearFrom ? [meta.yearFrom, meta.yearTo] : []
+        const reserve = getCatalog().prepare(`
+          SELECT id, artist, title, album, genre, release_year, preview_url, cover_url
+          FROM tracks WHERE preview_url <> '' ${years.length ? 'AND release_year BETWEEN ? AND ?' : ''}
+          ORDER BY id DESC LIMIT 6000
+        `).all(...years).filter(r => {
+          if (meta.kind === 'lang') return meta.langs.includes(trackLang(r.artist, r.title))
+          if (!band) return true
+          const bpm = tempoMap().get(trackKey(r.artist,r.title)) || tempoMap().get(r.id)
+          return !bpm || (bpm >= band.minBpm && [0.5,1,2].some(k => Math.abs(bpm*k - band.target) <= TEMPO_FILTER_BPM))
+        }).map(r => ({ ...catalogItem(r), genre: r.genre }))
+        return pool(reserve)
+      }
+      function pool(rows) {
+        if (meta.kind !== 'activity' || !meta.genres?.length) return rows
+        const tempo = tempoMap()
+        return activityPool(rows, meta.genres, t => tempo.get(trackKey(t.artist,t.title)) || tempo.get(Number(t.id.slice(4))))
+      }
+      return fillStation(meta, pool(local), limit, excluded, filterDisliked, url.searchParams.get('start') === '1', order, fallback)
+    }
     try {
       // Жанровые и деятельные станции: играем каталог, отфильтрованный по жанрам.
       // Порядок оставляем по близости к профилю — это осмысленнее перемешивания.
@@ -5493,35 +6738,32 @@ if (url.pathname === '/yt-url') {
         const idx = Number(mMatch[1]) - 1
         const center = catalogMoodCache.centers && catalogMoodCache.centers[idx]
         if (!center) return json(res, 404, { error: 'unknown station', id })
-        const { events } = readListen()
-        const cat = catalogWave(events, want, null, { seedVec: Float32Array.from(center) })
+        const cat = await stationRank(events, want, { seedVec: Float32Array.from(center) })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         const meta = catMoods.find((x) => x.id === id) || { id }
-        return json(res, 200, { results: items.slice(0, limit), station: meta })
+        return json(res, 200, { results: await select(meta, items), station: meta })
       }
       const lMatch = /^lang:([a-z]{2})$/.exec(id)
       if (lMatch) {
         const st = await localStations()
         const meta = st.list.find((x) => x.id === id)
         if (!meta) return json(res, 404, { error: 'unknown station', id })
-        const { events } = readListen()
         // Внутри языка ранжирует общий профиль: «русское» — это про язык,
         // а не про отдельный вкус к русскому.
-        const cat = catalogWave(events, want, null, { langs: meta.langs })
+        const cat = await stationRank(events, want, { langs: meta.langs })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
-        return json(res, 200, { results: items.slice(0, limit), station: meta })
+        return json(res, 200, { results: await select(meta, items), station: meta })
       }
       const eMatch = /^era:(\d{4})$/.exec(id)
-      if (eMatch) {
+      if (eMatch || id === 'activity:Ностальгия') {
         const st = await localStations()
         const meta = st.list.find((x) => x.id === id)
         if (!meta) return json(res, 404, { error: 'unknown station', id })
-        const { events } = readListen()
         // Внутри десятилетия ранжирует общий профиль: «90-е» — это про год
         // выпуска, а не про отдельный вкус к 90-м.
-        const cat = catalogWave(events, want, null, { yearFrom: meta.yearFrom, yearTo: meta.yearTo })
+        const cat = await stationRank(events, want, { yearFrom: meta.yearFrom, yearTo: meta.yearTo })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
-        return json(res, 200, { results: items.slice(0, limit), station: meta })
+        return json(res, 200, { results: await select(meta, items), station: meta })
       }
       const gMatch = /^genre:(.+)$/.exec(id)
       const aMatch = /^activity:(.+)$/.exec(id)
@@ -5529,8 +6771,7 @@ if (url.pathname === '/yt-url') {
         const st = await localStations()
         const meta = st.list.find((x) => x.id === id)
         const genres = gMatch ? [gMatch[1]] : ((meta && meta.genres) || [])
-        if (!genres.length) return json(res, 404, { error: 'unknown station', id })
-        const { events } = readListen()
+        if (!meta || !genres.length) return json(res, 404, { error: 'unknown station', id })
         // Вкус станции в три ступени, от самого точного к общему:
         //   1. что человек слушал ИМЕННО на этой станции;
         //   2. что он вообще слушает в этих жанрах;
@@ -5570,9 +6811,10 @@ if (url.pathname === '/yt-url') {
             else if (axisKind === 'party') axisVec = orthogonalAxis(negateAxis(calmAxis(mx)), heavyAxis(mx), { strength: 3 })
           } catch { axisVec = null }
         }
-        // Жанр фильтрует, ось задаёт порядок. Узкий жанровый пул снимаем:
-        // «Для сна» — 39 треков на весь каталог, с фильтром выдача пустая.
-        const genreFilter = axisVec && catalogGenrePool(getCatalog(), genres) < 200 ? null : genres
+        // Для сна проверяем весь узкий пул до ограничения размера порции.
+        const sleep = id === 'activity:Для сна'
+        const poolSize = sleep ? Math.max(want, catalogGenrePool(getCatalog(), genres)) : want
+        const genreFilter = genres
         // skip: станция берёт не самый край оси, а следующий пояс. Без этого
         // «Для сна» и «Спокойное» отдавали один и тот же список.
         let skipIds = null
@@ -5603,10 +6845,33 @@ if (url.pathname === '/yt-url') {
           } catch { seedVec = axisVec }
         }
         const tempoTarget = Number(meta && meta.tempo) || 0
-        const cat = axisVec
-          ? catalogWave(events, want, null, { seedVec, seedCentered: true, genres: genreFilter, extraExclude: skipIds, tempoTarget, coreGenres: (meta && meta.core) || null })
-          : catalogWave(events, want, null, { genres, tasteEvents, tempoTarget, coreGenres: (meta && meta.core) || null })
-        const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
+        const cat = await stationRank(events, poolSize, {
+          genres: genreFilter, tempoTarget, coreGenres: meta.core || null,
+          ...(axisVec ? { seedVec, seedCentered: true, extraExclude: skipIds } : { tasteEvents }),
+        })
+        let items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
+        if (sleep) {
+          const query = getCatalog().prepare('SELECT genre, album FROM tracks WHERE lower(title)=lower(?) AND lower(artist)=lower(?)')
+          const {sleepCandidate}=await import('./stations-spec.mjs')
+          const online = dropExcluded(filterDisliked(await searchSleep(excluded)), excluded)
+          const tempo = tempoMap()
+          const bpm = t => tempo.get(trackKey(t.artist,t.title)) || tempo.get(Number(String(t.id).replace(/^cat:/,'')))
+          // Лимит артиста при ранжировании мог скрыть его спокойные записи.
+          const reserve = sleepPool(matrixFor(getCatalog()).meta, bpm).map(catalogItem)
+          items = items.concat(dropExcluded(filterDisliked(reserve), excluded), online)
+          const seen = new Set()
+          items = items.filter(t => {
+            const key = waveKeyOf(t.artist, t.title)
+            if (seen.has(key)) return false
+            const rows = query.all(t.title, t.artist)
+            const tags = rows.map(row => row.genre)
+            if (t.source === 'itunes') tags.push(t.genre)
+            if (!sleepCandidate({ ...t, bpm: bpm(t) || t.bpm }, tags) || !rows.every(row => sleepCandidate({ ...t, ...row }, tags))) return false
+            seen.add(key)
+            return true
+          })
+        }
+        items = sleep ? order(items) : await select(meta, items)
         // own — сколько станция помнит своих прослушиваний. Без этого числа
         // не видно, работает память или станция живёт на общем вкусе.
         return json(res, 200, {
@@ -5631,6 +6896,7 @@ if (url.pathname === '/yt-url') {
         items[i] = items[j]
         items[j] = t
       }
+      items.splice(0, items.length, ...order(items))
       // Имя берём у самого кластера: в list его может не быть, если настроения
       // пришли из каталога — тогда st.list[N-1] это чужой элемент.
       const ci = Number(m[1]) - 1
@@ -5702,6 +6968,25 @@ if (url.pathname === '/yt-url') {
     }
   }
 
+  if (url.pathname === '/search-sc') {
+    const q = (url.searchParams.get('q') || '').trim().slice(0, 300)
+    if (!q) return json(res, 200, { results: [] })
+    const noAi = wantsNoAi(url)
+    const key = 'sc:' + q + (noAi ? '|noai' : '')
+    const hit = cacheGet(key)
+    if (hit) return json(res, 200, { results: hit })
+    if (scHealth.paused()) return json(res, 200, { results: [], unavailable: true })
+    return searchScImport(scSearch, q).then(items => {
+      const results = filterAiMarked(items, noAi)
+      scHealth.report('ok')
+      cacheSet(key, results)
+      return json(res, 200, { results })
+    }).catch(error => {
+      scHealth.report(error.killed ? 'timeout' : 'failed')
+      return json(res, 200, { results: [], unavailable: true })
+    })
+  }
+
   if (url.pathname === '/search-yt') {
     const q = url.searchParams.get('q') || ''
     if (!q.trim()) return json(res, 200, { results: [] })
@@ -5709,10 +6994,11 @@ if (url.pathname === '/yt-url') {
     // поэтому фильтр должен работать в обоих источниках, иначе помеченный трек
     // возвращается через youtube.
     const noAi = wantsNoAi(url)
-    const cacheKey = 'yt:' + q + (noAi ? '|noai' : '')
+    const youtubeOnly = url.searchParams.get('youtubeOnly') === '1'
+    const cacheKey = (youtubeOnly ? 'yt-only:' : 'yt:') + q + (noAi ? '|noai' : '')
     const hit = cacheGet(cacheKey)
     if (hit) return json(res, 200, { results: hit })
-    ytSearch(q, 8).catch(() => []).then(async (yt) => (yt.length >= 4 ? yt : yt.concat(await scSearch(q, 6).catch(() => []))))
+    ytSearch(q, 8).catch(() => []).then(async (yt) => (youtubeOnly || yt.length >= 4 ? yt : yt.concat(await scSearch(q, 6).catch(() => []))))
       .then((items) => {
         const clean = filterAiMarked(items, noAi)
         cacheSet(cacheKey, clean)
@@ -5805,10 +7091,10 @@ try {
   const mig = migrate({
     dataDir: DATA_DIR,
     openDb: () => (catalogDb = openCatalog(CATALOG_FILE)),
-    log: (m) => console.log('[schema]', m),
+    log: (m) => { if (!testListen) console.log('[schema]', m) },
   })
   schemaVersionNow = mig.to
-  if (mig.applied.length) console.log('[schema] профиль', mig.from, '→', mig.to, 'миграций', mig.applied.length)
+  if (!testListen && mig.applied.length) console.log('[schema] профиль', mig.from, '→', mig.to, 'миграций', mig.applied.length)
 } catch (e) {
   if (e instanceof SchemaTooNewError) {
     schemaBlock = e.message
@@ -5820,6 +7106,9 @@ try {
   schemaVersionNow = readSchemaVersion({ dataDir: DATA_DIR })
   console.error('[schema]', schemaBlock)
 }
+if (testListen) {
+  await testListen(server)
+} else {
 server.listen(PORT, '127.0.0.1', () => console.log('hub on ' + PORT))
 
 // Поднимаем оба экстрактора сразу: иначе первый трек после запуска приложения
@@ -5881,36 +7170,50 @@ setTimeout(function autoSeedTick() {
   } catch { /* засев не должен ронять хаб */ }
 }, 60 * 1000).unref()
 
-// Автопополнение каталога: раз в сутки, когда ничего не играет и каталог не занят.
-// Иначе новинки любимых артистов не появляются никогда: /grow дёргался только руками.
-const GROW_EVERY_MS = 24 * 60 * 60 * 1000
-// Тренды обновляем чаще, чем каталог: чарт живёт днями, а не месяцами.
-// Раз в 6 часов — компромисс между свежестью и четырьмя запросами к Apple.
-const TREND_EVERY_MS = 6 * 60 * 60 * 1000
-setTimeout(function autoGrowTick() {
+// Сохраняем расписание в каталоге, чтобы перезапуск не сбрасывал паузу.
+const minute = 60000
+async function autoCatalogTick() {
   try {
-    const db = getCatalog()
-    const idle = Date.now() - (globalThis.__playbackAt || 0) > 10 * 60 * 1000
-    const due = !GROW.ts || Date.now() - GROW.ts > GROW_EVERY_MS
-    if (db && idle && due && !GROW.running) {
-      GROW.auto += 1
-      growFromTaste(db).catch((e) => { GROW.last = String((e && e.message) || e).slice(0, 160) })
-    }
-  } catch { /* автопополнение не должно ронять хаб */ }
-  setTimeout(autoGrowTick, 30 * 60 * 1000).unref()
-}, 3 * 60 * 1000).unref()
+    await handle(catalogTickRequest, new http.ServerResponse(catalogTickRequest))
+  } catch (e) { console.warn('[catalog] auto update:', e.code || e.name, e.stack?.split('\n')[1]?.slice(-100)) }
+  finally { setTimeout(autoCatalogTick, minute).unref() }
+}
+setTimeout(autoCatalogTick, 75 * 1000).unref()
+}
 
-// Чарты обновляются своим сроком, а не вместе с каталогом: «популярно сейчас»
-// устаревает за дни, а пополнение каталога — за недели.
-setTimeout(function autoTrendTick() {
-  try {
+async function runCatalogJobs(GROW, TREND, growFromTaste, refreshTrending, minute) {
+    if (GROW.running || TREND.running || Date.now() - (globalThis.__playbackAt || 0) < minute) return
     const db = getCatalog()
-    const idle = Date.now() - (globalThis.__playbackAt || 0) > 5 * 60 * 1000
-    const due = !TREND.ts || Date.now() - TREND.ts > TREND_EVERY_MS
-    if (db && idle && due && !TREND.running) {
-      TREND.auto += 1
-      refreshTrending(db).catch((e) => { TREND.last = String((e && e.message) || e).slice(0, 160) })
+    if (!db) return
+    db.exec('CREATE TABLE IF NOT EXISTS catalog_schedule (job TEXT PRIMARY KEY, due INTEGER, success INTEGER, cursor INTEGER, outcome TEXT)')
+    const read = db.prepare('SELECT * FROM catalog_schedule WHERE job=?')
+    const jobs = [['grow', GROW, growFromTaste], ['trend', TREND, refreshTrending]]
+      .map(([name, state, run]) => ({ name, state, run, saved: read.get(name) || {} }))
+      .sort((a,b) => (a.saved.due || 0) - (b.saved.due || 0))
+    for (const { name, state, run, saved } of jobs) {
+      state.nextAt = saved.due || 0
+      state.lastSuccess = saved.success || 0
+      state.outcome = saved.outcome || 'pending'
+      if (state.nextAt > Date.now()) continue
+      const grow = name === 'grow'
+      if (grow && countWithVectors(db) >= growthTarget) { state.outcome = 'target'; continue }
+      state.cursor = saved.cursor || 0
+      state.auto += 1
+      let ok = false
+      try {
+        await run(db)
+        ok = grow ? state.ready > 0 : state.tracks > 0 && state.failed < state.tracks
+        state.outcome = grow && state.interrupted ? 'paused' : grow && state.offline ? 'offline' : ok ? 'updated' : state.failed ? 'failed' : 'empty'
+      } catch (e) {
+        state.outcome = 'failed'
+        state.last = String(e.message || e).slice(0,120)
+      }
+      if (ok) state.lastSuccess = Date.now()
+      const delay = ['paused', 'offline'].includes(state.outcome) ? 5 : !ok ? 30 : grow ? 240 : 360
+      state.nextAt = Date.now() + delay * minute
+      db.prepare('INSERT OR REPLACE INTO catalog_schedule(job,due,success,cursor,outcome) VALUES(?,?,?,?,?)')
+        .run(name, state.nextAt, state.lastSuccess, state.cursor, state.outcome)
+      return false
     }
-  } catch { /* чарты не должны ронять хаб */ }
-  setTimeout(autoTrendTick, 30 * 60 * 1000).unref()
-}, 5 * 60 * 1000).unref()
+    return true
+}

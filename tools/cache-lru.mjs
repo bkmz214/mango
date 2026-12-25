@@ -126,10 +126,11 @@ export const MIN_CACHE_BYTES = 32 * 1024
  * Имя «высокого» оставлено прежним намеренно: все существующие файлы кэша
  * скачаны в нём, и смена имени обнулила бы кэш у всех.
  */
+import { createHash } from 'node:crypto'
+
 export function ytCacheKey(artist, title, quality) {
-  const base = Buffer.from((String(artist || '') + '|' + String(title || '')).toLowerCase())
-    .toString('base64url')
-    .slice(0, 60)
+  const full = Buffer.from((String(artist || '') + '|' + String(title || '')).toLowerCase()).toString('base64url')
+  const base = full.length <= 60 ? full : 'long_' + createHash('sha256').update(full).digest('hex').slice(0, 48)
   return quality === 'eco' ? base + '.eco' : base
 }
 

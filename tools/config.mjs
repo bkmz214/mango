@@ -63,7 +63,7 @@ export const CONFIG_FILE = path.join(DATA_DIR, 'config.json')
  * она забирает то, что у пользователя уже успело накопиться по старому адресу.
  */
 export const LEGACY_DATA_FILES = [
-  'features.json', 'ai-marks.json', 'playlist-covers.json', 'track-covers.json',
+  'features.json', 'ai-marks.json', 'playlist-covers.json', 'track-covers.json', 'catalog-playlists.json',
   'yt-resolve.json', 'dislikes.json', 'searches.json', 'history.json', 'listen.json',
 ]
 
@@ -124,7 +124,8 @@ export function migrateLegacyDataDir(legacyDir, targetDir) {
       const to = path.join(targetDir, name)
       try {
         if (!fs.existsSync(from) || fs.existsSync(to)) continue
-        fs.copyFileSync(from, to)
+        if (!fs.lstatSync(from).isFile()) continue
+        fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL)
         moved += 1
       } catch { /* один файл не перенёсся — остальные пробуем */ }
     }
@@ -295,7 +296,7 @@ function writeProbeCache(patch) {
  */
 function defaultLibrary() {
   const candidates = [
-    path.join(os.homedir(), 'Music', 'MangoLibrary'),
+    path.join(os.homedir(), 'Music', 'Mango Music'),
     path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'MangoMusic', 'library'),
   ]
   for (const dir of candidates) {

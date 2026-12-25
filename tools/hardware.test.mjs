@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { detectGpus, recommendFor, fmtHours, detectHardware, optionsFor, detectDisk, fingerprint, upgradeBanner, readHwState, writeHwState, hardwareReport, hasTorch, gpuDir, hwStateFile,
@@ -254,4 +254,20 @@ test('hasTorch: пустая папка установки не выдаёт с�
   mkdirSync(gpuDir({ root }), { recursive: true });
   assert.equal(hasTorch({ root }), false);
   rmSync(root, { recursive: true, force: true });
+});
+test('onnx-модель: находится в профиле data/models/onnx-v1 без папки установки и в legacy', () => {
+  const base = mkdtempSync(join(tmpdir(), 'mango-hw-onnx-'));
+  const root = join(base, 'install');
+  const data = join(base, 'data');
+  mkdirSync(root, { recursive: true });
+  mkdirSync(join(data, 'models', 'onnx-v1'), { recursive: true });
+  writeFileSync(join(data, 'models', 'onnx-v1', 'audio.onnx'), 'onnx');
+  const check = () => detectHardware({ root, data, gpus: [], torch: false }).onnx;
+  assert.equal(check(), true);
+  rmSync(join(data, 'models', 'onnx-v1'), { recursive: true, force: true });
+  assert.equal(check(), false);
+  mkdirSync(join(root, 'embedder', 'models'), { recursive: true });
+  writeFileSync(join(root, 'embedder', 'models', 'audio.onnx'), 'onnx');
+  assert.equal(check(), true);
+  rmSync(base, { recursive: true, force: true });
 });

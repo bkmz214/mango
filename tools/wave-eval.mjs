@@ -29,8 +29,9 @@
 
 import { openCatalog, listWithVectors } from './catalog.mjs'
 import { matrixFor, centerVector, cosineAt } from './vector-cache.mjs'
-import { buildProfile } from './wave-catalog.mjs'
+import { buildProfile, buildProfiles, rankCatalog } from './wave-catalog.mjs'
 import { playedRatio, annotateSkips } from './rank.mjs'
+import { deferSkipped } from './wave-local.mjs'
 
 const POSITIVE_RATIO = 0.5
 // Доля пула, которая считается «попаданием». 5% — верхний хвост, где живёт вкус.
@@ -38,6 +39,40 @@ const TOP_FRAC = 0.05
 
 const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim()
 export const keyOf = (artist, title) => norm(artist) + '|' + norm(title)
+
+/** --now принимает как миллисекунды числом, так и строку даты (Date.parse не понимает миллисекунды). */
+export function parseEvalNow(raw) {
+  if (!raw) return NaN
+  const s = String(raw).trim()
+  return /^\d+$/.test(s) ? Number(s) : Date.parse(s)
+}
+
+// Frozen catalog, chronological history. This measures the ranker, not logged impressions.
+export function replayAt(db, events, cutoff, end, opts = {}) {
+  const key = e => keyOf(e.artist, e.title)
+  const clean = events.filter(e => !e.preview && !e.technical && e.ts > 0 && e.ts < end)
+  const train = clean.filter(e => e.ts < cutoff).sort((a,b) => a.ts - b.ts)
+  const goals = new Set(clean.filter(e => e.ts >= cutoff && isPositive(e)).map(key))
+  const catalog = new Set(matrixFor(db).meta.map(key))
+  const settings = { ...opts, now: cutoff }
+  const profile = buildProfile(db, train, settings)
+  const { profiles } = buildProfiles(db, train, settings)
+  // visible: 0 отключает защиту первых мест для сравнения с полным бонусом.
+  const candidates = rankCatalog(db, { profile, profiles: profiles.length > 1 ? profiles : null,
+    limit: opts.personalQueue ? 30 : 20, salt: 17, playlistBonus: opts.playlistBonus, visible: opts.visible ?? 20 })
+  const rows = opts.personalQueue ? deferSkipped(candidates, train, cutoff, true).slice(0, 20) : candidates
+  const queue = rows.map(key)
+  const skips = new Map(), heard = new Set()
+  for (const e of train) {
+    const k = key(e)
+    if (e.type === 'start') heard.add(k)
+    if (isPositive(e)) skips.delete(k)
+    if (isNegative(e)) skips.set(k, (skips.get(k) || 0) + 1)
+  }
+  return { queue, targets: goals.size, available: [...goals].filter(k => catalog.has(k)).length,
+    hits: [...goals].filter(k => queue.includes(k)).length, artists: new Set(rows.map(r => norm(r.artist))).size,
+    repeats: queue.filter(k => heard.has(k)).length, rejected: queue.filter(k => skips.get(k) >= 2).length }
+}
 
 /** Позитив ли это: лайк всегда, дослушивание — только если реально дослушал. */
 export function isPositive(ev) {
@@ -311,7 +346,7 @@ if (process.argv[1] && process.argv[1].endsWith('wave-eval.mjs')) {
   const eventsPath = arg('events', 'data/listen.json')
   const dbPath = arg('db', 'data/catalog.db')
   const nowRaw = arg('now', '')
-  const now = nowRaw ? Date.parse(nowRaw) : Date.now()
+  const now = nowRaw ? parseEvalNow(nowRaw) : Date.now()
   const raw = JSON.parse(readFileSync(eventsPath, 'utf8'))
   const events = Array.isArray(raw) ? raw : (raw.events || [])
   const db = openCatalog(dbPath)

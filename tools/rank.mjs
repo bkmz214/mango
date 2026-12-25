@@ -147,9 +147,9 @@ export function trackKey(artist, title) {
  * Это отдельный сигнал: «скипнул на 3%» и «скипнул на 90%» — разные события.
  */
 export function playedRatio(ev) {
-  const r = Number(ev && ev.ratio)
+  const r = ev?.ratio == null ? NaN : Number(ev.ratio)
   if (Number.isFinite(r) && r >= 0) return Math.min(1, r)
-  const pos = Number(ev && ev.pos)
+  const pos = ev?.pos == null ? NaN : Number(ev.pos)
   const dur = Number(ev && ev.dur)
   if (Number.isFinite(pos) && Number.isFinite(dur) && dur > 0) {
     return Math.min(1, Math.max(0, pos / dur))
@@ -167,7 +167,7 @@ export function skipWeight(ev) {
   const rep = Math.max(1, Number(ev && ev.skipRepeat) || 1)
   // Артиста скипают пачкой — его треки двигаются на шаг вниз даже при первом скипе.
   const artistBump = Number(ev && ev.artistSkips) >= ARTIST_SKIP_ESCALATE ? 1 : 0
-  const idx = Math.min(SKIP_STEPS.length, rep - 1 + artistBump)
+  const idx = Math.min(SKIP_STEPS.length - 1, Math.floor(rep) - 1 + artistBump)
   return Math.max(SKIP_FU, SKIP_STEPS[idx])
 }
 
@@ -191,16 +191,23 @@ export function annotateSkips(events = [], now = Date.now(), { windowDays = SKIP
   const out = list.slice()
   for (const i of order) {
     const ev = list[i]
-    if (!ev) continue
+    if (!ev || ev.preview || ev.technical) continue
     if (String(ev.type || '') === 'start') {
       const k = trackKey(ev.artist, ev.title)
       if (k !== '|') lastStart.set(k, i)
       continue
     }
-    if (String(ev.type || '') !== 'skip') continue
+    if (ev.type !== 'skip' && ev.type !== 'finish') continue
+    const k = trackKey(ev.artist, ev.title)
+    const si = lastStart.get(k)
+    if (si != null) {
+      out[si] = { ...out[si], resolvedStart: true }
+      if (ev.type === 'finish' && out[si].selected) out[i] = { ...ev, selected: true }
+      lastStart.delete(k)
+    }
+    if (ev.type === 'finish') continue
     // Скип старше окна не усиливает свежий: это уже другое знакомство.
     if ((Number(ev.ts) || 0) < cut) continue
-    const k = trackKey(ev.artist, ev.title)
     const a = normStr(firstArtist(ev.artist))
     const rep = (perTrack.get(k) || 0) + 1
     perTrack.set(k, rep)
@@ -213,11 +220,7 @@ export function annotateSkips(events = [], now = Date.now(), { windowDays = SKIP
       : (Number.isFinite(Number(ev.ratio)) && Number(ev.dur) > 0 ? Number(ev.ratio) * Number(ev.dur) : null)
     const quick = posSec != null && posSec < SKIP_IGNORE_SEC
     out[i] = { ...ev, skipRepeat: rep, artistSkips, ...(quick ? { quickSkip: true } : {}) }
-    if (quick) {
-      const si = lastStart.get(k)
-      if (si != null) out[si] = { ...out[si], quickSkip: true }
-      lastStart.delete(k)
-    }
+    if (quick && si != null) out[si].quickSkip = true
   }
   return out
 }
@@ -229,11 +232,14 @@ export function eventWeight(ev) {
   // дослушал трек целиком, хотя он слышал тридцатисекундный обрывок. Это портило
   // вкус молча — снаружи выглядело как «рекомендации какие-то не те».
   if (ev && ev.preview) return 0
+  if (type === 'skip' && ev.boundedSkip != null) return ev.boundedSkip
   // «Начал слушать» за трек, брошенный в первые секунды, — не сигнал вкуса:
   // иначе быстрый перелистыв волны учит профиль любить пролистанное.
-  if (ev && ev.quickSkip && type === 'start') return 0
+  if (ev?.technical || (type === 'start' && (ev.quickSkip || ev.resolvedStart))) return 0
   const w = WEIGHTS[type]
   if (w == null) return 0
+  // Выбрали конкретный трек и не пролистнули: слабый бонус, ниже дослушивания.
+  if (type === 'start' && ev.selected === true) return w * 1.5
   const ratio = playedRatio(ev)
   if (type === 'skip') {
     // Дослушал больше половины и переключил — это не скип, сигнала нет.
@@ -244,8 +250,9 @@ export function eventWeight(ev) {
     return skipWeight(ev)
   }
   if (type === 'finish') {
-    // «Дослушал» на 60% — слабее, чем дослушал целиком.
-    return ratio == null ? w : w * (0.5 + 0.5 * ratio)
+    if (ratio != null && ratio < .5) return 0
+    const strength = ratio == null ? 1 : ratio < .8 ? ratio * .5 : ratio
+    return w * strength * (ev.selected ? 1.25 : 1)
   }
   // like/dislike/start — явные действия или короткий сигнал, доля не уточняет.
   return w
@@ -260,13 +267,76 @@ export function eventWeight(ev) {
  * Смотрим только на более позднее событие: скип после дослушивания — это снова
  * «не сейчас», его не отменяем.
  */
+export function feedbackEvents(events, now = Date.now(), session = false) {
+  // Pair before removing cancelled skips: a later like must not revive a start.
+  const paired = cancelSkips(annotateSkips(events, now))
+  if (session) return paired
+  const valid = paired.filter(e => e && !e.preview && !e.technical && !(e.type === 'skip' && e.quickSkip))
+  const rows = annotateSkips(valid, now)
+  // Bound the total penalty per recording, retaining the most recent evidence.
+  const spent = new Map()
+  const cap = -SKIP_STEPS.reduce((s,w) => s + w, 0)
+  const skips = rows.map((e,i) => i).filter(i => rows[i].type === 'skip')
+  for (const i of skips.sort((a,b) => rows[b].ts - rows[a].ts)) {
+    const e = rows[i]
+    const k = trackKey(e.artist, e.title)
+    const used = spent.get(k) || 0
+    const cost = Math.min(cap - used, -eventWeight(e))
+    spent.set(k, used + cost)
+    if (cost < -eventWeight(e)) rows[i] = { ...e, boundedSkip: -cost }
+  }
+  return rows
+}
+
+/**
+ * Прямой штраф очка за непогашенные скипы (в единицах очка кандидата, 0..maxPenalty).
+ *
+ * Зачем отдельно от вектора профиля: скипы происходят внутри своего жанра, и
+ * вычитание вектора почти не сдвигает их ранг (замер 2026-12-25: медиана позитивов
+ * 613, медиана скипнутых 656, 24 из 40 повторно скипнутых — выше медианы позитива).
+ * Штраф очка сдвигает трек вниз по рейтингу, но не удаляет из каталога: при
+ * нехватке кандидатов он остаётся доступен.
+ *
+ * Погашенные позже дослушиванием/лайком, быстрые (<5 с) и ограниченные общим
+ * потолком скипы уже учтены в feedbackEvents — суммируем только остаток с
+ * экспоненциальным затуханием. Форма насыщается: одиночный скип мягко сдвигает
+ * трек из головы, повторные — надёжно уводят вниз, но не в бесконечность.
+ */
+export function skipPenalties(events, now = Date.now(), { decayDays = 14, windowDays = 45, maxPenalty = 0.25, gain = 9, minRepeatPenalty = 0.12 } = {}) {
+  const mass = new Map()
+  const counts = new Map()
+  const decay = decayDays * DAY
+  const cut = windowDays * DAY
+  for (const e of feedbackEvents(events || [], now, false)) {
+    if (!e || e.type !== 'skip') continue
+    const ts = Number(e.ts)
+    const age = now - (Number.isFinite(ts) ? ts : now)
+    if (!(age >= 0) || age > cut) continue
+    const w = e.boundedSkip != null ? e.boundedSkip : -eventWeight(e)
+    if (!(w > 0)) continue
+    const k = trackKey(e.artist, e.title)
+    if (k === '|') continue
+    mass.set(k, (mass.get(k) || 0) + w * Math.exp(-age / decay))
+    counts.set(k, (counts.get(k) || 0) + 1)
+  }
+  const out = new Map()
+  for (const [k, m] of mass) {
+    // Два и более непогашенных скипа за полтора месяца — это уже не «не в настроении»:
+    // держим минимальный штраф, даже когда скипы слегка состарились.
+    const floor = (counts.get(k) || 0) >= 2 ? minRepeatPenalty : 0
+    const pen = Math.max(floor, maxPenalty * (1 - Math.exp(-m * gain)))
+    if (pen > 0.001) out.set(k, pen)
+  }
+  return out
+}
+
 export function cancelSkips(events) {
   const list = events || []
   // Ключ трека -> время последнего полноценного прослушивания.
   const good = new Map()
   for (const ev of list) {
     const type = String((ev && ev.type) || '')
-    if (type !== 'finish' && type !== 'like') continue
+    if (ev?.preview || ev?.technical || (type !== 'finish' && type !== 'like')) continue
     const ratio = playedRatio(ev)
     // «Дослушал» на 20% — это не дослушивание, отменять скип нечем.
     if (type === 'finish' && ratio != null && ratio < 0.5) continue
@@ -296,7 +366,7 @@ export function cancelSkips(events) {
  */
 export function weightedEvidence(events = [], now = Date.now()) {
   let sum = 0
-  for (const ev of annotateSkips(events || [], now)) {
+  for (const ev of feedbackEvents(events, now)) {
     const w = eventWeight(ev)
     if (!w) continue
     // Знак не важен: дизлайк — тоже знание о вкусе. Со знаковой суммой
@@ -370,7 +440,7 @@ export function buildProfile(events, index, now = Date.now()) {
   let sum = null
   let evidence = 0
   let matched = 0
-  const list = annotateSkips(events || [], now)
+  const list = feedbackEvents(events, now)
   for (const ev of list) {
     const w = eventWeight(ev)
     if (!w) continue
@@ -391,7 +461,7 @@ export function buildProfile(events, index, now = Date.now()) {
 // --- статистика по исполнителям (для /taste/profile) ---
 export function artistStats(events, now = Date.now()) {
   const m = new Map()
-  for (const ev of annotateSkips(events || [], now)) {
+  for (const ev of feedbackEvents(events, now)) {
     const name = firstArtist(ev && ev.artist)
     if (!name) continue
     const k = normStr(name)

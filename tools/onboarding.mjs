@@ -488,10 +488,33 @@ export function buildClusters(db, { k = 12, perCluster = 40, seed = 42 } = {}) {
 }
 
 /** Разбор выбора: числа, строки, мусор — приводим к безопасному виду. */
+export function matchTasteTracks(meta, tracks) {
+  const key = row => JSON.stringify([row.artist,row.title].map(v => String(v || '').trim().toLowerCase().replace(/\s+/g,' ')))
+  const byName = new Map()
+  for (const row of meta) {
+    const k = key(row)
+    byName.set(k, byName.has(k) ? null : row)
+  }
+  const hits = new Map()
+  for (const track of tracks) {
+    if (!track.artist || !track.title) continue
+    const row = byName.get(key(track))
+    if (row) hits.set(row.id,{ id:row.id, artist:row.artist, title:row.title })
+    if (hits.size === 100) break
+  }
+  return [...hits.values()]
+}
+
 function normalizeChoice(input) {
   const raw = input && typeof input === 'object' ? input : {};
   const ids = Array.isArray(raw.clusterIds) ? raw.clusterIds : [];
   const artists = Array.isArray(raw.artists) ? raw.artists : [];
+  const trackIds = [...new Set((Array.isArray(raw.trackIds) ? raw.trackIds : []).filter(id => Number.isSafeInteger(id) && id > 0))].slice(0, 100);
+  const imported = {};
+  for (const field of ['likedIds','playlistIds']) {
+    const values = Array.isArray(raw[field]) ? raw[field].filter(n => Number.isSafeInteger(n) && n > 0) : [];
+    if (values.length) imported[field] = [...new Set(values)].slice(0,100);
+  }
   // Снимок центроидов: id k-means плавают при росте каталога, сами векторы — нет.
   const clusterVecs = (Array.isArray(raw.clusterVecs) ? raw.clusterVecs : [])
     .slice(0, 64)
@@ -504,6 +527,8 @@ function normalizeChoice(input) {
     .filter(Boolean);
   return {
     clusterIds: [...new Set(ids.map(Number).filter((n) => Number.isFinite(n)))],
+    ...(trackIds.length ? { trackIds } : {}),
+    ...imported,
     artists: [...new Set(artists.map((a) => String(a || '').trim()).filter(Boolean))],
     clusterVecs,
   };
@@ -535,8 +560,11 @@ export function readProfile(path) {
 }
 
 export function saveChoice(path, choice) {
-  const { clusterIds, artists, clusterVecs } = normalizeChoice(choice);
+  const { clusterIds, artists, clusterVecs, trackIds, likedIds, playlistIds } = normalizeChoice(choice);
   const payload = { v: 1, clusterIds, artists, ts: Math.floor(Date.now() / 1000) };
+  if (trackIds) payload.trackIds = trackIds;
+  if (likedIds) payload.likedIds = likedIds;
+  if (playlistIds) payload.playlistIds = playlistIds;
   if (clusterVecs.length) payload.clusterVecs = clusterVecs;
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
@@ -548,8 +576,7 @@ export function readChoice(path) {
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8'));
     if (!raw || typeof raw !== 'object' || raw.v !== 1) return null;
-    const { clusterIds, artists, clusterVecs } = normalizeChoice(raw);
-    return { v: 1, clusterIds, artists, clusterVecs, ts: Number(raw.ts) || 0 };
+    return { v: 1, ...normalizeChoice(raw), ts: Number(raw.ts) || 0 };
   } catch {
     return null;
   }
@@ -569,13 +596,13 @@ export function resolveChoiceTags(db, choice) {
 }
 
 export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistExtras = null, styleExtras = null } = {}) {
-  const { clusterIds, artists } = normalizeChoice(choice);
+  const { clusterIds, artists, trackIds = [], likedIds = [], playlistIds = [] } = normalizeChoice(choice);
   const tags = resolveChoiceTags(db, choice);
   // id, которые не являются плиткой стиля, — это кластеры k-means.
   const tileIds = new Set(buildStyleTiles(db, { minCount: 1, limit: 999 }).map((t) => t.id));
   const kmClusterIds = clusterIds.filter((id) => !tileIds.has(id));
   const empty = { vec: null, evidence: 0, clusters: 0, artists: 0, styles: 0 };
-  if (!clusterIds.length && !artists.length && !tags.length) return empty;
+  if (!clusterIds.length && !artists.length && !tags.length && !trackIds.length && !likedIds.length && !playlistIds.length) return empty;
 
   const rows = db ? listWithVectors(db) : [];
   // Холодный старт: каталога может не быть вообще, но векторы артистов, добытые
@@ -669,7 +696,14 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistEx
     }
   }
 
-  if (!clusterVecs.length && !artistVecs.length) {
+  const seen = new Set();
+  const groups = [trackIds, likedIds, playlistIds].map(ids => {
+    const wanted = new Set(ids.filter(id => !seen.has(id)));
+    ids.forEach(id => seen.add(id));
+    return wanted.size ? rows.filter(r => wanted.has(r.id) && r.vec.length === dim).map(r => r.vec) : [];
+  });
+  const recordCount = groups.reduce((sum, group) => sum + group.length, 0);
+  if (!clusterVecs.length && !artistVecs.length && !recordCount) {
     return { ...empty, clusters: usedClusters };
   }
 
@@ -684,11 +718,12 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistEx
   if (hasGenres) add(normalize(meanVector(clusterVecs, dim)), hasArtists ? 0.6 : 1);
   if (hasArtists) add(normalize(meanVector(artistVecs, dim)), hasGenres ? 0.4 : 1);
 
+  groups.forEach((group,i) => { if (group.length) add(normalize(meanVector(group, dim)), [1.5,1.2,0.5][i]); });
   const vec = normalize(acc);
 
   return {
     vec: vec.some((v) => v !== 0) ? vec : null,
-    evidence: clusterTrackCount + artistTrackCount + styleCount,
+    evidence: clusterTrackCount + artistTrackCount + styleCount + recordCount,
     clusters: usedClusters,
     artists: artistsMatched,
     styles: styleCount ? tags.length : 0,

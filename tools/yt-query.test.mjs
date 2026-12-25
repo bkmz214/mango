@@ -2,7 +2,74 @@
 // 2026-12-06 не находились 9 треков из 40.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { firstArtist, ytQueryVariants } from './yt-query.mjs'
+import { alternateIds, firstArtist, ytQueryVariants, searchCliVariants } from './yt-query.mjs'
+import * as queries from './yt-query.mjs'
+
+test('SC import retries a reset only once within the original timeout', async () => {
+  let calls = 0
+  const reset = Object.assign(new Error('network'), {stderr:'ConnectionResetError: [WinError 10054]'})
+  const search = async (q, limit, ms) => {
+    assert.equal(q,'example'); assert.equal(limit,12); assert.ok(ms > 0 && ms <= 8000)
+    if (!calls++) throw reset
+    return ['match']
+  }
+  assert.deepEqual(await queries.searchScImport(search,'example'), ['match'])
+  assert.equal(calls,2)
+  calls=0
+  await assert.rejects(queries.searchScImport(async()=>{calls++;throw reset},'example'),/network/)
+  assert.equal(calls,2)
+  calls=0
+  await assert.rejects(queries.searchScImport(async()=>{calls++;throw Error('timeout')},'example'),/timeout/)
+  assert.equal(calls,1)
+})
+
+const duo = 'prodByLone, ANDONIS'
+const song = 'Legendary Lovers x Save Me'
+const match = { id: 'X_QOH0PEDF0', title: song, channel: 'prodByLone', duration: 183 }
+
+test('ytQueryVariants: NFC в полной строке, запросе с первым артистом и названии', () => {
+  assert.deepEqual(ytQueryVariants('Jose\u0301 & Nashi', 'ILUSA\u0303O'), ['José & Nashi ILUSÃO', 'José ILUSÃO', 'ILUSÃO'])
+})
+
+test('alternateIds: резерв ILUSÃO принимает разложенную Ã, но не соседние версии близкой длительности', () => {
+  const best = { id: 'main', title: 'ILUSÃO (Slowed)', channel: 'nashi', duration: 79 }
+  const rows = [best,
+    { ...best, id: 'super', title: 'ILUSÃO (Super Slowed)', duration: 83 },
+    { ...best, id: 'ultra', title: 'ILUSÃO (Ultra Slowed)', duration: 89 },
+    { ...best, id: 'backup', title: 'ILUSA\u0303O (Slowed)' },
+  ]
+  assert.deepEqual(alternateIds(rows, best, 'Nashi', best.title), ['backup'])
+})
+
+test('резервный CLI пропускает нерелевантный ролик, ищет по первому артисту и останавливается', async () => {
+  const tried = []
+  const hit = await searchCliVariants(duo, song, async q => {
+    tried.push(q)
+    return tried.length === 1 ? [{ ...match, title: 'Review of a projector', channel: 'Unrelated' }] : [match]
+  })
+  assert.deepEqual(tried, [duo + ' ' + song, 'prodByLone ' + song])
+  assert.equal(hit.id, match.id)
+})
+
+test('сбой одного варианта не превращается в подтверждённый промах', async () => {
+  await assert.rejects(searchCliVariants(duo, song, async q => {
+    if (q.includes(',')) throw new Error('ECONNRESET')
+    return []
+  }), /ECONNRESET/)
+  assert.equal(await searchCliVariants(duo, song, async () => []), null)
+})
+
+test('CLI не запускает новые процессы после исчерпания общего бюджета', async () => {
+  let now = 0
+  let count = 0
+  await assert.rejects(searchCliVariants(duo, song, async (_, timeout) => {
+    assert.ok(timeout > 0 && timeout <= 4000)
+    count++
+    now += 9000
+    return []
+  }, () => now), /таймаут/)
+  assert.equal(count, 1)
+})
 
 test('firstArtist: запятая — берём первого', () => {
   assert.equal(firstArtist('PLAYA SSK, GolzX'), 'PLAYA SSK')
@@ -68,4 +135,18 @@ test('варианты: не больше трёх попыток', () => {
 test('варианты: одиночный артист не даёт лишнего широкого варианта', () => {
   // firstArtist == artist, поэтому второй вариант — только название.
   assert.equal(ytQueryVariants('Nirvana', 'Numb').length, 2)
+})
+
+const sarra = { id: 'bPAaUOanca0', title: 'SARRA', channel: 'nashi', duration: 110 }
+const fast = { ...sarra, id: 'eaOfoKpc13g', title: 'SARRA (sped up)', duration: 99 }
+
+test('alternateIds: близкая длительность не делает sped up резервом оригинала', () => {
+  const backup = { ...sarra, id: 'backup', title: 'SARRA (Official Audio)', duration: 109 }
+  assert.deepEqual(alternateIds([sarra, fast, backup], sarra, 'Nashi', 'SARRA'), [backup.id])
+})
+
+test('CLI продолжает поиск после sped up и не подмешивает slowed в запасные', async () => {
+  const slow = { ...sarra, id: 'slow', title: 'SARRA - Slowed', duration: 119 }
+  const hit = await searchCliVariants('Nashi', 'SARRA', async q => q === 'SARRA' ? [sarra, slow] : [fast])
+  assert.deepEqual(hit, { ...sarra, alt: [] })
 })

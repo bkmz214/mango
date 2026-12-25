@@ -1,0 +1,16 @@
+.mango-startup {
+  position: fixed; inset: 0; z-index: 100000; display: grid; place-items: center;
+  background: radial-gradient(ellipse at 50% 45%, #342019 0%, #171313 42%, #101012 85%);
+  color: #fff5eb; cursor: pointer;
+}
+.mango-intro { display: grid; justify-items: center; gap: 18px; animation: mango-intro-in .32s ease-out; }
+.mango-fruit { font-size: 64px; line-height: 1.2; filter: drop-shadow(0 8px 22px #fa7b2138); }
+.mango-intro strong { font-size: 23px; font-weight: 850; letter-spacing: .13em; }
+.mango-intro strong span { color: #ffb052; font-size: 19px; letter-spacing: .01em; font-weight: 500; }
+.mango-pulse { display: flex; gap: 4px; align-items: center; height: 22px; }
+.mango-pulse i { width: 3px; height: 17px; border-radius: 3px; background: #ffad50; animation: mango-beat .65s ease-in-out infinite alternate; }
+.mango-pulse i:nth-child(2n) { animation-delay: -.26s; height: 12px; }
+.mango-pulse i:nth-child(3) { animation-delay: -.5s; height: 21px; }
+@keyframes mango-beat { from { transform: scaleY(.3); opacity: .5 } to { transform: scaleY(1); opacity: 1 } }
+@keyframes mango-intro-in { from { opacity: 0; transform: translateY(5px) } }
+@media (prefers-reduced-motion: reduce) { .mango-intro, .mango-pulse i { animation: none } }

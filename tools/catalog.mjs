@@ -3,19 +3,45 @@ import { ensureTrackColumns } from './schema.mjs';
 
 const NOISE = /\b(feat|ft|prod|remaster|remastered|remastere|version|edit|official|audio|lyrics|lyric|live|mono|stereo)\b/g;
 
-/** Схлопывает исполнителя и название в один ключ дедупликации. */
-export function normalizeKey(artist, title) {
-  const norm = (s) =>
+function catalogKey(artist, title, legacy = false) {
+  const norm = (s, recording = false) =>
     String(s || '')
       .toLowerCase()
       .replace(/&/g, ' and ')
-      .replace(/\([^)]*\)/g, ' ')
-      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\(([^)]*)\)|\[([^\]]*)\]/g, (_, round, square) => {
+        const tag = (round ?? square).trim();
+        if (!recording || /^(?:(?:feat|ft|prod)\b.*|(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|(?:official\s+)?(?:music video|video|audio|lyrics?))$/.test(tag)) return ' ';
+        return ` ${tag} `;
+      })
       .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-      .replace(NOISE, ' ')
+      .replace(recording ? /\b(feat|ft|prod|remaster|remastered|remastere|official|audio|lyrics?|mono|stereo)\b/g : NOISE, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-  return `${norm(artist)}|${norm(title)}`;
+  return `${norm(artist)}|${norm(title, !legacy)}`;
+}
+
+export function normalizeKey(artist, title) {
+  return catalogKey(artist, title);
+}
+
+// В старой базе ключ без скобок может быть занят другой версией.
+// Проверяем исходное название и используем только индексированные запросы.
+function lookupRecording(db, artist, title) {
+  const key = normalizeKey(artist, title);
+  const query = db.prepare('SELECT id, artist, title, album, cover_url, preview_url FROM tracks WHERE key = ?');
+  const exact = query.get(key);
+  const matches = row => row && normalizeKey(row.artist, row.title) === key;
+  if (matches(exact)) return { key, row: exact };
+  const legacy = catalogKey(artist, title, true);
+  const base = catalogKey(artist, String(title).split(/\s+[-–—]\s+/)[0], true);
+  for (const candidate of new Set([legacy, base])) {
+    if (candidate === key) continue;
+    const old = query.get(candidate);
+    if (matches(old)) return { key: candidate, row: old };
+  }
+  if (!exact) return { key, row: null };
+  const alternate = `${key}|recording`;
+  return { key: alternate, row: query.get(alternate) || null };
 }
 
 const SCHEMA = `
@@ -60,8 +86,11 @@ export function openCatalog(path) {
  * @returns {{ id: number, inserted: boolean }}
  */
 export function upsertTrack(db, { deezer_id = null, artist, title, album = null, preview_url = null, cover_url = null, genre = null, tag = null, popularity = 0, release_year = null }) {
-  const key = normalizeKey(artist, title);
-  const found = db.prepare('SELECT id FROM tracks WHERE key = ?').get(key);
+  const source = findByDeezerId(db, deezer_id);
+  if (source && normalizeKey(source.artist, source.title) !== normalizeKey(artist, title)) {
+    return { id: source.id, inserted: false };
+  }
+  const { key, row: found } = source ? { row: source } : lookupRecording(db, artist, title);
   if (found) {
     db.prepare('UPDATE tracks SET preview_url = COALESCE(?, preview_url), cover_url = COALESCE(?, cover_url), genre = COALESCE(?, genre), tag = COALESCE(?, tag), popularity = MAX(popularity, ?), release_year = COALESCE(?, release_year) WHERE id = ?')
       .run(preview_url, cover_url, genre, tag, popularity, release_year, found.id)
@@ -148,8 +177,7 @@ export function listMissingVectors(db, limit = 50) {
 export function findByKey(db, artist, title) {
   if (!db) return null;
   try {
-    const key = normalizeKey(artist, title);
-    return db.prepare('SELECT id, artist, title, album, cover_url, preview_url FROM tracks WHERE key = ?').get(key) || null;
+    return lookupRecording(db, artist, title).row;
   } catch {
     return null;
   }

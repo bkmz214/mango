@@ -89,7 +89,7 @@ test('cacheFileOk и dropBadCacheFile приходят из cache-lru, а не �
 const MUST_BE_GLOBAL = [
   { name: 'ndCache', re: /^const ndCache = \(globalThis\.__ndCache \|\|= /m },
   { name: 'ndTitle', re: /^const ndTitle = \(globalThis\.__ndTitle \|\|= /m },
-  { name: 'YM (флаг Стоп, код входа)', re: /^const YM = \(globalThis\.__ymBox \|\|= /m },
+  { name: 'синглтон входа Яндекса (ymDevice)', re: /^const ymDevice = deviceLogin\(ymLoginStart, ymLoginPoll\)$/m },
   { name: 'libWarming', re: /const libWarming = \(globalThis\.__libWarming \|\|= / },
   { name: 'trackWarming', re: /const trackWarming = \(globalThis\.__trackWarming \|\|= / },
   { name: 'sourceProbe', re: /^const sourceProbe = \(globalThis\.__sourceProbe \|\|= /m },
@@ -110,6 +110,18 @@ for (const { name, re } of MUST_BE_GLOBAL) {
     assert.match(SRC, re, `${name} больше не на globalThis — вернулся баг «состояние умирает с запросом»`)
   })
 }
+
+test('код входа Яндекса живёт в замыкании синглтона ymDevice и общий для /ym-login и /ym-status', () => {
+  // После перевода /ym-login на ym-device.mjs код и опрос живут в замыкании deviceLogin,
+  // созданном один раз на верхнем уровне модуля, а не на globalThis. Проверяем тот же
+  // инвариант: переменные не объявляются заново внутри create()/запроса.
+  const ymDeviceSrc = fs.readFileSync(new URL('./ym-device.mjs', import.meta.url), 'utf8')
+  const letPos = ymDeviceSrc.indexOf('let pending, current')
+  const createPos = ymDeviceSrc.indexOf('async function create()')
+  assert.ok(letPos > 0 && createPos > letPos, 'pending/current должны жить в замыкании deviceLogin выше create()')
+  assert.match(SRC, /return json\(res, 200, await ymDevice\.start\(\)\)/)
+  assert.match(SRC, /\.\.\.ymDevice\.status\(\)/)
+})
 
 test('локальных объявлений этого состояния не осталось', () => {
   // `let` внутри handle — ровно та форма, из которой выросли три бага.

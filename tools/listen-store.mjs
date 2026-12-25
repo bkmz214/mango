@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { trackKey, normalizeSongId, normalizeYmId } from './rank.mjs'
 
 /**
  * Журнал прослушиваний: кольцевой буфер в JSON, запись через tmp+rename.
@@ -16,6 +17,28 @@ import path from 'node:path'
  */
 export const LISTEN_MAX = 5000
 
+/** Событие /listen одного формата для журнала и тестов (технические скипы сохраняют флаг technical). */
+export function buildListenEvent(b, { stationIdOf = () => '' } = {}) {
+  const num = (x) => (Number.isFinite(Number(x)) ? Math.round(Number(x) * 1000) / 1000 : null)
+  return {
+    ts: Date.now(),
+    type: String(b.type || ''),
+    key: String(b.key || '').trim() || trackKey(b.artist, b.title),
+    artist: String(b.artist || '').slice(0, 200),
+    title: String(b.title || '').slice(0, 300),
+    catalogId: /^cat:\d+$/.test(String(b.key || '')) ? Number(String(b.key).slice(4)) : null,
+    songId: normalizeSongId(b.songId),
+    ymId: normalizeYmId(b.ymId),
+    pos: num(b.pos),
+    dur: num(b.dur),
+    ratio: num(b.ratio) != null ? num(b.ratio) : (num(b.dur) > 0 ? Math.round(Math.min(1, Math.max(0, (num(b.pos) || 0) / num(b.dur))) * 1000) / 1000 : null),
+    station: stationIdOf(b.station),
+    preview: Boolean(b.preview) || undefined,
+    technical: Boolean(b.technical) || undefined,
+    selected: b.type === 'start' && b.selected === true || undefined,
+    personalWave: b.type === 'start' && b.personalWave === true && !b.selected && !b.station && !b.preview || undefined,
+  }
+}
 export function createListenStore(file, { max = LISTEN_MAX, log = console.error } = {}) {
   function read() {
     let text = null
@@ -50,5 +73,19 @@ export function createListenStore(file, { max = LISTEN_MAX, log = console.error 
     return events.length
   }
 
-  return { read, write, file, max }
+  // Backup must not invoke read()'s repair or silently turn an error into an empty profile.
+  function snapshot() {
+    let stat
+    try { stat = fs.lstatSync(file) } catch (error) {
+      if (error.code === 'ENOENT') return []
+      throw error
+    }
+    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error('Недопустимый журнал прослушиваний')
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const events = Array.isArray(data) ? data : data?.v === 2 ? data.events : null
+    if (!Array.isArray(events) || events.length > max) throw new Error('Неизвестный формат журнала прослушиваний')
+    return events
+  }
+
+  return { read, write, snapshot, file, max }
 }

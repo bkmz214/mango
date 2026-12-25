@@ -15,7 +15,7 @@ import fs from 'node:fs'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
 
-function open(url, headers, timeout, headerTimeout = 0, redirects = 0) {
+function open(url, headers, timeout, headerTimeout = 0, redirects = 0, signal) {
   return new Promise((resolve, reject) => {
     const lib = /^https:/i.test(url) ? https : http
     let settled = false
@@ -28,11 +28,12 @@ function open(url, headers, timeout, headerTimeout = 0, redirects = 0) {
           if (settled) return
           settled = true
           const err = new Error('CDN не ответил за ' + headerTimeout + ' мс')
+          err.code = 'ESLOWNODE'
           try { req.destroy(err) } catch { /* уже закрыт */ }
           reject(err)
         }, headerTimeout)
       : null
-    const req = lib.get(url, { headers: { 'User-Agent': UA, ...headers } }, (res) => {
+    const req = lib.get(url, { signal, headers: { 'User-Agent': UA, ...headers } }, (res) => {
       settled = true
       if (timer) clearTimeout(timer)
       // Редирект. googlevideo иногда отвечает 302 на другую ноду — замер
@@ -43,11 +44,11 @@ function open(url, headers, timeout, headerTimeout = 0, redirects = 0) {
       if (code >= 300 && code < 400 && res.headers.location && redirects < 3) {
         res.resume()
         const next = new URL(res.headers.location, url).toString()
-        return resolve(open(next, headers, timeout, headerTimeout, redirects + 1))
+        return resolve(open(next, headers, timeout, headerTimeout, redirects + 1, signal))
       }
       resolve({ req, res })
     })
-    req.setTimeout(timeout, () => req.destroy(new Error('таймаут соединения')))
+    req.setTimeout(timeout, () => req.destroy(Object.assign(new Error('таймаут соединения'), { code: 'ESLOWNODE' })))
     req.on('error', (e) => {
       settled = true
       if (timer) clearTimeout(timer)
@@ -62,58 +63,138 @@ function open(url, headers, timeout, headerTimeout = 0, redirects = 0) {
  * Возвращает { bytes, total, complete }. Если клиент отключился, загрузка
  * продолжается — файл всё равно нужен для кэша и для повторного клика.
  */
-export async function streamToResponse(url, file, res, { timeout = 30000, headerTimeout = 3000, onFirstByte } = {}) {
-  const { req, res: up } = await open(url, { Range: 'bytes=0-' }, timeout, headerTimeout)
-  const code = up.statusCode || 0
-  if (code !== 200 && code !== 206) {
-    up.resume()
-    req.destroy()
-    throw new Error('CDN ответил ' + code)
+export async function streamToResponse(url, file, res, { timeout = 30000, headerTimeout = 3000, onFirstByte, webmSize, signal, refresh, claim } = {}) {
+  async function part(start, expected) {
+    const { req, res: up } = await open(url, { Range: `bytes=${start}-` }, timeout, headerTimeout, 0, signal)
+    const status = up.statusCode
+    if (status !== 200 && status !== 206) {
+      req.destroy()
+      const code = [403, 410].includes(status) ? 'EBADLINK' : status >= 500 ? 'ESLOWNODE' : 'EHTTP'
+      throw Object.assign(new Error('CDN ответил ' + status), { code, httpStatus: status })
+    }
+    const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(up.headers['content-range'] || '')
+    const length = Number(up.headers['content-length'])
+    const total = range ? Number(range[3]) : length
+    const end = range ? Number(range[2]) + 1 : total
+    if (!Number.isSafeInteger(total) || total <= start || end <= start || end > total ||
+        (status === 206 ? !range || Number(range[1]) !== start : start !== 0 || !!range) ||
+        (expected && total !== expected) || (Number.isFinite(length) && length !== end - start)) {
+      req.destroy()
+      throw Object.assign(new Error('Неверный диапазон CDN'), { code: 'ERANGE' })
+    }
+    return { req, up, total, end }
   }
-  const cr = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(String(up.headers['content-range'] || ''))
-  const total = cr ? Number(cr[3]) : Number(up.headers['content-length'] || 0)
-  if (!total) {
-    up.resume()
-    req.destroy()
-    throw new Error('CDN не отдал размер')
+  async function checkedPart(start, size) {
+    try { return await part(start, size) } catch (err) {
+      if (err.code !== 'EBADLINK' || !refresh || signal?.aborted) throw err
+      url = await refresh(start, err)
+      refresh = null
+      return part(start, size)
+    }
   }
+  let current = await checkedPart(0, webmSize)
+  const { total } = current
 
-  // Заголовки уходят сразу: браузер начнёт читать, как только придут первые байты.
-  res.writeHead(206, {
-    'Content-Type': 'audio/mp4',
-    'Accept-Ranges': 'bytes',
-    'Content-Range': `bytes 0-${total - 1}/${total}`,
-    'Content-Length': String(total),
-    'Cache-Control': 'no-store',
-  })
-  // Клиент получает управление (и начинает играть) с этого момента, а не с
-  // первого чанка: без заголовков <audio> даже не начнёт запрос. Поэтому
-  // задержка до заголовков CDN — главная часть «тишины перед первым звуком».
-  if (onFirstByte) { try { onFirstByte() } catch { /* диагностика не критична */ } }
+  function begin() {
+    claim?.()
+    res?.writeHead(206, {
+      'Access-Control-Allow-Origin': '*',
+      'Content-Type': webmSize ? 'audio/webm' : 'audio/mp4',
+      'Accept-Ranges': 'bytes',
+      'Content-Range': `bytes 0-${total - 1}/${total}`,
+      'Content-Length': String(total),
+      'Cache-Control': 'no-store',
+    })
+    try { onFirstByte?.() } catch { /* диагностика */ }
+  }
+  if (!webmSize && !claim) begin()
+  let prefix = Buffer.alloc(0)
 
   const fh = await fs.promises.open(file, 'w')
   let pos = 0
-  let clientGone = false
-  res.on('close', () => { clientGone = true })
+  let clientGone = !res || res.destroyed
+  res?.on('close', () => { clientGone = true })
 
   try {
-    for await (const chunk of up) {
-      await fh.write(chunk, 0, chunk.length, pos)
-      pos += chunk.length
-      if (!clientGone && !res.writableEnded) {
-        // При переполнении буфера ждём слива: иначе память улетает на медленном клиенте.
-        if (!res.write(chunk)) {
-          await new Promise((resolve) => {
-            res.once('drain', resolve)
-            res.once('close', resolve)
-          })
+    const maxResumes = webmSize ? 2 : 1
+    for (let attempt = 0; attempt <= maxResumes; attempt++) {
+      const start = pos
+      try {
+        for await (let chunk of current.up) {
+          if ((webmSize || claim) && !pos) {
+            if (prefix.length) chunk = Buffer.concat([prefix, chunk])
+            if (chunk.length < (webmSize ? 4 : 8)) { prefix = chunk; continue }
+            if (webmSize ? chunk.readUInt32BE() !== 0x1a45dfa3 : chunk.toString('latin1',4,8) !== 'ftyp') {
+              throw Object.assign(new Error('Неверный контейнер CDN'), { code: 'ERANGE' })
+            }
+            begin()
+          }
+          if (pos + chunk.length > current.end) throw new Error('CDN превысил диапазон')
+          const { bytesWritten } = await fh.write(chunk, 0, chunk.length, pos)
+          if (bytesWritten !== chunk.length) throw new Error('Неполная запись на диск')
+          pos += bytesWritten
+          if (!clientGone && !res.writableEnded && !res.write(chunk)) {
+            await new Promise(resolve => {
+              const resume = () => { res.off('drain', resume); res.off('close', resume); resolve() }
+              res.once('drain', resume)
+              res.once('close', resume)
+            })
+          }
         }
+      } catch (err) {
+        if (pos === start || pos >= total || attempt === maxResumes || !current.up.aborted || signal?.aborted) throw err
       }
+      if (pos === total) break
+      if (pos === start || attempt === maxResumes || signal?.aborted) throw new Error('Неполный поток CDN')
+      current.req.destroy()
+      current = await checkedPart(pos, total)
     }
     if (!clientGone && !res.writableEnded) res.end()
-    return { bytes: pos, total, complete: pos >= total }
+    return { bytes: pos, total, complete: true }
   } finally {
+    current.req.destroy()
     await fh.close()
-    try { req.destroy() } catch { /* уже закрыт */ }
+    if (pos !== total) await fs.promises.rm(file, { force: true })
+  }
+}
+
+// Не более одного дополнительного CDN-запроса на весь Hub. Выбор необратим
+// с первого проверенного блока, даже если победитель потом оборвётся.
+let overlapping = false
+export async function raceCold(m4a, webm, preferWebm, delayMs = 1100) {
+  const routes = preferWebm ? [webm, m4a] : [m4a, webm]
+  const controllers = [new AbortController(), new AbortController()]
+  let winner = -1, release, timer, extra = false
+  const gate = new Promise(resolve => { release = resolve })
+  const run = async i => {
+    const controller = controllers[i]
+    const timeout = setTimeout(() => controller.abort(), 3200)
+    try {
+      return await routes[i]({ signal: controller.signal, claim() {
+        controller.signal.throwIfAborted()
+        winner = i
+        clearTimeout(timeout)
+        controllers[1-i].abort()
+        release(false)
+      } })
+    } finally {
+      clearTimeout(timeout)
+      if (!i) release(true)
+    }
+  }
+  timer = setTimeout(() => {
+    if (!overlapping && winner < 0) {
+      extra = overlapping = true
+      release(true)
+    }
+  }, delayMs)
+  try {
+    const results = await Promise.allSettled([run(0),gate.then(start => start && winner < 0 ? run(1) : null)])
+    const result = results[winner < 0 ? 0 : winner]
+    if (result.status === 'rejected') throw result.reason
+    return result.value
+  } finally {
+    clearTimeout(timer)
+    if (extra) overlapping = false
   }
 }

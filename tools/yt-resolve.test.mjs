@@ -7,8 +7,36 @@ const PY = readFileSync(new URL('./yt-extract.py', import.meta.url), 'utf8');
 
 const C = (id, title, duration, channel = '') => ({ id, title, duration, channel });
 
+test('GERXMVP: короткое название U не заменяет YATA даже на канале артиста', () => {
+  const u = C('jLalHbwQKcc', 'U', 99, 'GERXMVP - Topic');
+  assert.equal(pickBest([u], 'GERXMVP', 'YATA'), null);
+  assert.equal(pickBest([u], 'GERXMVP', 'U')?.id, u.id);
+});
+
 test('tokens: пунктуация и регистр не мешают', () => {
   assert.deepEqual(tokens('Skryptonite — Вечно Молодой (feat. X)'), ['skryptonite', 'вечно', 'молодой', 'feat', 'x']);
+});
+
+test('pickBest: разложенная Ã в названии каталога совпадает с ILUSÃO на YouTube', () => {
+  const row = C('te51jYZMnH4', 'ILUSÃO (Slowed)', 79, 'nashi');
+  assert.equal(pickBest([row], 'Nashi', 'ILUSA\u0303O (Slowed)'), row);
+  assert.equal(pickBest([row], 'Nashi', 'ILUSAO (Slowed)'), null);
+});
+
+test('pickBest: NFC для артиста и Topic-канала без подмены исполнителя', () => {
+  const row = C('song', 'Café', 180, 'Jose\u0301 - Topic');
+  assert.equal(pickBest([row], 'José', 'Café'), row);
+  assert.equal(pickBest([row], 'Jose', 'Café'), null);
+});
+
+test('pickBest: Super и Ultra не заменяют обычные версии и друг друга', () => {
+  const labels = ['Slowed', 'Super Slowed', 'Ultra Slowed', 'Sped Up', 'Super Sped Up', 'Ultra Sped Up'];
+  for (const label of labels) {
+    const row = C('song', `Nashi - NUMA (${label}) [Official Audio]`, 104, 'nashi');
+    for (const requested of labels) {
+      assert.equal(pickBest([row], 'Nashi', `NUMA (${requested})`), requested === label ? row : null, `${requested} → ${label}`);
+    }
+  }
 });
 
 test('pickBest: предпочитает оригинал, а не кавер и не часовой микс', () => {
@@ -18,6 +46,32 @@ test('pickBest: предпочитает оригинал, а не кавер и
     C('orig', 'Radiohead - Creep (Official Audio)', 238, 'Radiohead'),
   ];
   assert.equal(pickBest(c, 'Radiohead', 'Creep').id, 'orig');
+});
+
+test('pickBest: ускорение и замедление не заменяют оригинал даже без других кандидатов', () => {
+  for (const label of ['sped up', 'Speed-Up', 'spedup', 'Slowed', 'slowed + reverb']) {
+    const row = C('other', `Nashi - SARRA (${label})`, 99, 'nashi');
+    assert.equal(pickBest([row], 'Nashi', 'SARRA'), null, label);
+  }
+});
+
+test('pickBest: явно выбранная версия не заменяется оригиналом или другим треком той же версии', () => {
+  const original = C('original', 'In The City', 156, 'Basstripper');
+  const slow = C('slow', 'In The City (Slowed)', 168, 'Basstripper');
+  assert.equal(pickBest([original, slow], 'Basstripper', 'In The City (Slowed)'), slow);
+  assert.equal(pickBest([original], 'Basstripper', 'In The City (Slowed)'), null);
+  const fast = C('fast', 'SARRA (sped up)', 99, 'nashi');
+  assert.equal(pickBest([fast], 'Nashi', 'SARRA (Sped Up)'), fast);
+  assert.equal(pickBest([fast], 'Nashi', 'LUME (Sped Up)'), null);
+});
+
+test('pickBest: название и канал со словами о скорости не теряются', () => {
+  for (const name of ['Slow Down', 'Speed Up', 'Slowed', 'We Slowed Down']) {
+    const row = C('song', `Artist - ${name} (Official Audio)`, 193, 'Artist');
+    assert.equal(pickBest([row], 'Artist', name), row);
+  }
+  const row = C('normal', 'Gravity', 184, 'Artist Sped Up');
+  assert.equal(pickBest([row], 'Artist', 'Gravity'), row);
 });
 
 test('pickBest: караоке и ремикс проигрывают студийной записи', () => {

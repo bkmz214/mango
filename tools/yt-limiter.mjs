@@ -34,6 +34,7 @@ export function createLimiter({ parallel = 2 } = {}) {
   // запроса, случайно оказавшихся рядом по времени.
   const slot = new AsyncLocalStorage()
   const token = {}
+  const expired = () => Object.assign(new Error('Истёк срок ожидания в очереди'), { code: 'YT_QUEUE_EXPIRED' })
 
   const pump = () => {
     while (running < parallel && queue.length) {
@@ -43,8 +44,10 @@ export function createLimiter({ parallel = 2 } = {}) {
         if (queue[i].prio < queue[best].prio) best = i
       }
       const job = queue.splice(best, 1)[0]
+      clearTimeout(job.timer)
+      if (Date.now() >= job.deadline) { job.reject(expired()); continue }
       running += 1
-      slot.run(token, () => Promise.resolve().then(job.fn))
+      job.context(() => slot.run(token, () => Promise.resolve().then(job.fn)))
         .then(job.resolve, job.reject)
         .finally(() => {
           running -= 1
@@ -55,11 +58,22 @@ export function createLimiter({ parallel = 2 } = {}) {
 
   return {
     /** prio: 1 — воспроизведение, 5 — фон. Меньше значит важнее. */
-    run(fn, prio = 5) {
+    run(fn, prio = 5, deadline = Infinity) {
+      if (Date.now() >= deadline) return Promise.reject(expired())
       // Повторный вход: слот уже наш, ждать его освобождения — ждать вечно.
       if (slot.getStore() === token) return Promise.resolve().then(fn)
       return new Promise((resolve, reject) => {
-        queue.push({ prio, fn, resolve, reject })
+        // pump может вызвать предыдущий запрос. Восстанавливаем контекст владельца до входа в слот.
+        const job = { prio, fn, resolve, reject, deadline, context: AsyncLocalStorage.snapshot() }
+        queue.push(job)
+        if (running >= parallel && Number.isFinite(deadline)) {
+          job.timer = setTimeout(() => {
+            const index = queue.indexOf(job)
+            if (index < 0) return
+            queue.splice(index, 1)
+            reject(expired())
+          }, deadline - Date.now())
+        }
         pump()
       })
     },

@@ -9,6 +9,7 @@ import fs from 'node:fs';
 /** Слова заголовка: нижний регистр, без пунктуации, без служебных скобок. */
 export function tokens(s) {
   return String(s || '')
+    .normalize('NFC')
     .toLowerCase()
     .replace(/[()[\]{}]/g, ' ')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
@@ -20,6 +21,16 @@ const BAD = ['karaoke', 'караоке', 'instrumental', 'минус', 'cover',
   'nightcore', 'slowed', 'speedup', 'sped up', '8d', 'reverb', 'reaction', 'tutorial', 'lesson',
   'guitar', 'piano version', 'acapella', 'a cappella', 'chipmunk', 'bass boost'];
 const GOOD = ['topic', 'audio', 'official', 'lyrics', 'lyric', 'hq', 'hd', 'visualizer'];
+
+// Сравниваем версию отдельно: общий хвост «sped up» не доказывает совпадение названий.
+// Только метка в конце заголовка, не имя канала и не слова внутри «We Slowed Down».
+function tempoTitle(value, artist) {
+  const words = tokens(value);
+  const match = /^(.+?) (?:(super|ultra) )?(spee?d ?up|slowed)(?: (?:reverb|echo))*(?: version)?(?: official)?(?: audio| video| lyrics)?$/.exec(words.join(' '));
+  if (!match || match[1] === tokens(artist).join(' ')) return { words, tempo: '' };
+  const tempo = (match[2] || '') + (match[3] === 'slowed' ? 'slow' : 'fast');
+  return { words: match[1].split(' '), tempo };
+}
 
 /**
  * Штраф за ролик, который YouTube не считает музыкой.
@@ -55,17 +66,34 @@ export function isMusicCategory(categories) {
 /**
  * Оценка кандидата. `rank` — позиция в выдаче YouTube (0 = первый), решает тай-брейк.
  */
+function translatedTitle(title) {
+  return /^([а-яё]{5,})\s*\([a-z]{3,}\)$/i.exec(String(title).trim())?.[1].toLowerCase();
+}
+
+// Стилизованное написание допускается только при совпадении канала артиста.
+function mixedCyrillic(word) {
+  if (!/[а-яё]/.test(word)) return word;
+  return word.replace(/[abcehkmnoptxy]/g, c => 'авсенкмнортху'['abcehkmnoptxy'.indexOf(c)]);
+}
+
 export function scoreCandidate(c, artist, title, rank = 0) {
   const dur = Number(c.duration || 0);
   if (!Number.isFinite(dur) || dur < 40 || dur > 900) return -Infinity; // обрезки и часовые миксы
-  const topics = new Set(tokens(title));
-  const hit = tokens(c.title);
+  const requested = tempoTitle(stripCredits(title) || title);
+  const candidate = tempoTitle(c.title, artist);
+  if (requested.tempo !== candidate.tempo) return -Infinity;
+  const topics = new Set(requested.words);
+  const hit = candidate.words;
   if (hit.length === 0 || topics.size === 0) return -Infinity;
 
   // Доля слов запроса в заголовке. Именно доля: длинный мусорный заголовок не должен
   // выигрывать у точного совпадения за счёт лишних слов
   // («Брат - Вечно молодой вечно пьяный» против «Смысловые Галлюцинации - Вечно Молодой»).
-  const matched = new Set(hit.filter((w) => topics.has(w))).size;
+  const base = translatedTitle(title);
+  const channel = tokens(c.channel || c.uploader);
+  const sameChannel = base && tokens(artist).length > 0 && tokens(artist).every(w => channel.includes(w));
+  const stylized = sameChannel && (hit.length === 1 || hit[1] === 'by') && mixedCyrillic(hit[0]) === base;
+  const matched = stylized ? topics.size : new Set(hit.filter((w) => topics.has(w))).size;
   const titleRatio = matched / topics.size;
   let score = titleRatio * 10;
 
@@ -79,13 +107,24 @@ export function scoreCandidate(c, artist, title, rank = 0) {
   const artWords = tokens(artist).filter((w) => w.length > 2);
   const blobWords = new Set([
     ...hit,
-    ...tokens(c.channel || c.uploader || ''),
+    ...channel,
     ...tokens(c.title || ''),
   ]);
   // Для маркеров GOOD/BAD остаётся строка: там подстрочное совпадение и нужно
   // («lyrics», «visualizer» — часть длинного заголовка).
   const blob = [...blobWords].join(' ');
   const artistHit = artWords.length > 0 && artWords.every((w) => blobWords.has(w));
+  if (base && artWords.length && !artistHit) return -Infinity;
+  for (const markers of [['remix', 'ремикс'], ['cover', 'кавер']]) {
+    if (markers.some(w => topics.has(w)) !== markers.some(w => hit.includes(w))) return -Infinity;
+  }
+  // У Topic имя канала указывает исполнителя. Совпадение названия само по себе
+  // не оправдывает чужой релиз; у дуэта канал может принадлежать одному участнику.
+  const topic = /^(.+?)\s+-\s+Topic\s*$/i.exec(c.channel || c.uploader || '');
+  if (topic && !artistHit && hasComparableWord(artWords)) {
+    const channelWords = tokens(topic[1]);
+    if (hasComparableWord(channelWords) && !artWords.some(w => channelWords.includes(w))) return -Infinity;
+  }
   if (artWords.length) score += artistHit ? 5 : -4;
 
   // Порог допуска. Без него проходило «похожее по словам»: для
@@ -114,7 +153,8 @@ export function scoreCandidate(c, artist, title, rank = 0) {
   const covered = candWords.length >= 2 && candWords.every((w) => topics.has(w));
   // Иероглифический заголовок кандидата сравнивать не с чем (слова не совпадут
   // никогда) — там единственный признак остаётся канал артиста.
-  const candComparable = hasComparableWord(hit);
+  // Даже одна буква или цифра может быть названием отдельного сингла.
+  const candComparable = hit.some(w => COMPARABLE.test(w) || /\d/.test(w));
   if (!candComparable) {
     if (!artistHit) return -Infinity;
   } else if (!covered && titleRatio < 0.8 && !(artistHit && titleRatio >= 0.5)) {
@@ -190,14 +230,25 @@ const TTL_MS = 30 * 24 * 3600 * 1000;
 // артиста (замер: «brxzilec — лепестками слёз» → «рассвет х mylancore»).
 // Подъём версии переразрешит 122 записи и перекачает часть аудиокэша под
 // новые id. Дешевле, чем месяцами играть чужую песню.
-export const RESOLVE_VERSION = 6;
+// 7 — исключаем одноимённые записи чужих исполнителей на Topic-каналах.
+export const RESOLVE_VERSION = 7;
 
 export function loadResolveCache(file) {
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     const now = Date.now();
     const out = {};
-    for (const [k, v] of Object.entries(data)) if (v && v.v === RESOLVE_VERSION && now - (v.at || 0) < TTL_MS) out[k] = v;
+    for (const [k, v] of Object.entries(data)) {
+      if (!v || v.v !== RESOLVE_VERSION || now - (v.at || 0) >= TTL_MS) continue;
+      // Старый кэш не сохранял канал, поэтому только двуязычные записи
+      // без подтверждения артиста проверяем заново, не сбрасывая остальной кэш.
+      if (v.id && k.includes('|') && translatedTitle(k.slice(k.indexOf('|') + 1)) && !v.channel &&
+          !tokens(k.split('|')[0]).every(w => tokens(v.title).includes(w))) continue;
+      // Старые alt — любые ID из поиска без метаданных для проверки. Сохраняем
+      // основной выбор, а запасные при необходимости найдём заново.
+      delete v.alt;
+      out[k] = v;
+    }
     return out;
   } catch { return {}; }
 }
@@ -207,4 +258,12 @@ export function saveResolveCache(file, cache) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify(cache));
   } catch { /* кэш не критичен: переживём и без него */ }
+}
+export function stripCredits(title) {
+  return String(title || '').replace(/\([^()]*\)|\[[^\[\]]*\]/g, group => {
+    const text = group.slice(1, -1).trim()
+    if (/^(?:official (?:audio|music video|video)|explicit(?: lyrics)?)$/i.test(text)) return ' '
+    if (/^(?:feat\.?|ft\.?|prod\.? by)\s+.+/i.test(text) && !/\b(?:mix|remix|edit|live|cover|version|slowed|sped|instrumental|acoustic)\b/i.test(text)) return ' '
+    return group
+  }).trim()
 }

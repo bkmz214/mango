@@ -1,0 +1,93 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import { unavailableTracks } from './yt-query.mjs'
+
+const source = readFileSync(new URL('./hub-server.mjs', import.meta.url), 'utf8')
+const start = source.indexOf("if (url.searchParams.get('prepare') === 'complete')")
+let depth = 0
+let end = start
+for (; end < source.length; end++) {
+  if (source[end] === '{') depth++
+  else if (source[end] === '}' && --depth === 0) { end++; break }
+}
+const handler = source.slice(start, end)
+
+test('NESS: таймаут резерва не закрывает повтор, два завершённых промаха дают 424', () => {
+  const from = source.indexOf('if (!scUrl) {', source.indexOf("deliveryEvent('soundcloud')"))
+  const branch = source.slice(from, source.indexOf('\n        }', from) + 10)
+  const unavailableAudio = unavailableTracks()
+  const scKey = 'SHIZODANCE, DXNOHU|NESS'
+  const result = scUrl => runInNewContext(`(() => { ${branch} })()`, {
+    unavailableAudio, scKey, scUrl, e: new Error('miss'), NO_MATCH: 'miss', YT_SEARCH_SOURCE: 'video',
+  })
+  assert.equal(result(null).status, 503)
+  assert.equal(unavailableAudio.has(scKey), false)
+  assert.equal(result('').status, 424)
+  assert.equal(unavailableAudio.has(scKey), true)
+})
+
+test('промах, появившийся в процессе ожидания, возвращает 424 вместо 404', async () => {
+  let status, missing = false
+  const warming = new Map()
+  const ctx = {url:new URL('http://localhost/yt-audio?prepare=complete'), artist:'Band', title:'Song',
+    key:'track', file:'track.m4a', audioDir:'', ytId:null, ytWarming:warming, ytDownloading:new Map(), resolveCache:{},
+    ytCachePath:()=> 'track.m4a', cacheFileOk:()=>false, readySc:()=>null, scKey:'track', unavailableAudio:{has:()=>missing},
+    setTimeout,clearTimeout,res:{writeHead(code){status=code},end(){}}}
+  const writing = Promise.resolve().then(()=>warming.clear())
+  writing.delivery = writing.then(()=>new Promise(resolve=>setTimeout(()=>{missing=true;resolve()},10)))
+  warming.set('track',writing)
+  await runInNewContext(`(async () => { ${handler} })()`,ctx)
+  assert.equal(status,424)
+})
+
+test('готовность не подтверждает файл с другим ID или старой версией', async () => {
+  let status, stamp
+  const ctx = {url:new URL('http://localhost/yt-audio?prepare=complete'), artist:'Adele', title:'Hello',
+    key:'track', file:'track.m4a', audioDir:'', ytId:null, ytWarming:new Map(), ytDownloading:new Map(), RESOLVE_VERSION:7,
+    ytCachePath:()=> 'track.m4a', cacheFileOk:()=>true, resolveCache:{'adele|hello':{id:'correct'}},
+    fs:{readFileSync:()=>JSON.stringify(stamp)}, res:{writeHead(code){status=code},end(){}}}
+  const check = runInNewContext(`(async () => { ${handler} })`, ctx)
+  for (const [id,v,expected] of [['wrong',7,404],['correct',6,404],['correct',7,204]]) {
+    stamp={id,v}; await check(); assert.equal(status,expected)
+  }
+})
+
+test('после отказа первого ролика кэш указывает на опубликованный запасной', async () => {
+  const primary = {id:'first', title:'Hello', duration:295, alt:['second'], alternatives:[{id:'second', title:'Hello (Audio)', duration:296}]}
+  const resolveCache = {'adele|hello':{...primary}}
+  const code = source.slice(source.indexOf('const YT_TRY_MAX ='), source.indexOf('\n}', source.indexOf('async function withFallback(')) + 2)
+  const run = runInNewContext(`${code}\nwithFallback`, {
+    process:{env:{}}, ytPick:async()=>primary, resolveCache, deadVideos:new Set(),
+    rememberResolve:(artist,title,hit)=>{resolveCache['adele|hello'] = hit},
+  })
+  const result = await run('Adele','Hello',(id,done)=>id==='first' ? done(Error('403')) : done(null,'file'), 0, null, true)
+  assert.equal(result,'file')
+  assert.equal(resolveCache['adele|hello'].id,'second')
+  assert.equal(resolveCache['adele|hello'].duration,296)
+})
+
+for (const lane of ['ytWarming', 'ytDownloading']) {
+  test(`${lane}: ожидание записи не означает промах кэша`, async () => {
+    let status, published = false
+    const ctx = {
+      url: new URL('http://localhost/yt-audio?prepare=complete'),
+      key: 'track', file: 'file', audioDir: '', ytId: 'test', ytWarming: new Map(), ytDownloading: new Map(),
+      ytCachePath: () => 'file', cacheFileOk: () => published,
+      res: { writeHead(code) { status = code }, end() {} },
+      setTimeout(fn, ms) { assert.equal(ms, 14000); queueMicrotask(fn) }, clearTimeout() {},
+    }
+    const check = runInNewContext(`(async () => { ${handler} })`, ctx)
+    ctx[lane].set(ctx.key, new Promise(() => {}))
+    await check()
+    assert.equal(status, 202)
+    ctx[lane].clear()
+    published = true
+    await check()
+    assert.equal(status, 204)
+    published = false
+    await check()
+    assert.equal(status, 404)
+  })
+}

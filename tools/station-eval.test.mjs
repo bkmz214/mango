@@ -102,17 +102,34 @@ test('пороги: утечка спокойного не больше 5 %, п�
   assert.equal(LIMITS.jaccard, 0.35)
 })
 
-test('все станции имеют уникальные имена и хотя бы один жанр', () => {
+test('станции имеют уникальные имена и жанры, Ностальгия отбирает по годам', () => {
+  const nostalgia = ACTIVITIES.find(a => a.name === 'Ностальгия')
+  assert.ok(nostalgia)
+  assert.deepEqual([nostalgia.yearFrom, nostalgia.yearTo], [1970, 2009])
+  assert.deepEqual(nostalgia.genres, [])
   const names = new Set()
   for (const a of ACTIVITIES) {
     assert.ok(a.name, 'у станции есть имя')
     assert.ok(!names.has(a.name), `имя станции повторяется: ${a.name}`)
     names.add(a.name)
+    if (a === nostalgia) continue
     assert.ok(Array.isArray(a.genres) && a.genres.length, `у «${a.name}» нет жанров`)
   }
 })
 
-test('станции с темпом — только те, где «быстрее» имеет смысл', () => {
-  const withTempo = ACTIVITIES.filter((a) => Number(a.tempo) > 0).map((a) => a.name).sort()
-  assert.deepEqual(withTempo, ['Вечеринка', 'Для тренировки'])
+test('целевой темп задан для станций активности и настроения', () => {
+  const targets = Object.fromEntries(ACTIVITIES.filter(a => a.tempo != null && a.tempo !== 0)
+    .map(a => [a.name, tempoBand(a)?.target]))
+  assert.deepEqual(targets, {
+    'Вечеринка': 128, 'Для тренировки': 150, 'Для чтения': 70, 'Пробежка': 170,
+    'В дорогу': 116, 'Доброе утро': 102, 'Мечтательное': 82, 'Лёгкая грусть': 72,
+    'Романтика': 84, 'Радость': 118, 'Вдохновение': 96,
+  })
+})
+
+test('station-eval CLI передаёт --now в общий parseEvalNow без Date.parse миллисекунд', async () => {
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(new URL('./station-eval.mjs', import.meta.url), 'utf8')
+  assert.ok(src.includes('parseEvalNow(nowRaw)'), 'station-eval должен звать parseEvalNow(nowRaw)')
+  assert.ok(!src.includes('Date.parse(nowRaw)'), 'Date.parse(nowRaw) превращает миллисекунды в NaN')
 })

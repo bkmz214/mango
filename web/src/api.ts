@@ -9,28 +9,33 @@ export function hubImg(u?: string): string {
 
 // Адрес и доступ к Navidrome приходят с хаба (/config): держать пароль в бандле нельзя,
 // его видно в исходниках фронта. Пока конфиг не загружен — пустые значения.
-let BASE = 'http://127.0.0.1:4533/rest'
+const DEFAULT_BASE = 'http://127.0.0.1:4533/rest'
+let BASE = DEFAULT_BASE
 let CREDS = { u: '', p: '' }
 let CLIENT = 'MangoMusic'
 let VERSION = '1.16.1'
 let configReady: Promise<void> | null = null
 
-/** Загрузить настройки с хаба один раз. Ошибка сети не ломает приложение — остаются пустые.
- */
+/** Делим один запрос между вызовами, но после сбоя разрешаем повтор. */
 export function loadConfig(): Promise<void> {
   if (!configReady) {
-    configReady = (async () => {
-      try {
-        const r = await fetch(HUB_BASE + '/config')
-        const j = await r.json()
-        if (j && j.navidrome) {
-          BASE = j.navidrome.base || BASE
-          CREDS = { u: j.navidrome.user || '', p: j.navidrome.password || '' }
-          CLIENT = j.navidrome.client || CLIENT
-          VERSION = j.navidrome.version || VERSION
-        }
-      } catch { /* нет хаба — работаем как есть */ }
-    })()
+    const request: Promise<void> = Promise.resolve().then(async () => {
+      const r = await fetch(HUB_BASE + '/config', { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+      if (r.ok === false) throw new Error('Hub config unavailable')
+      const { navidrome } = await r.json()
+      if (!navidrome?.user) throw new Error('Navidrome config unavailable')
+      if (configReady !== request) return
+      BASE = navidrome.base || DEFAULT_BASE
+      CREDS = { u: navidrome.user, p: navidrome.password || '' }
+      CLIENT = navidrome.client || 'MangoMusic'
+      VERSION = navidrome.version || '1.16.1'
+    }).catch(() => {
+      if (configReady !== request) return
+      configReady = null
+      BASE = DEFAULT_BASE
+      CREDS = { u: '', p: '' }
+    })
+    configReady = request
   }
   return configReady
 }
@@ -57,7 +62,9 @@ function qs(extra: Record<string, string | number | string[] | undefined>): stri
 
 export async function nd(endpoint: string, extra: Record<string, string | number | string[] | undefined> = {}) {
   // Настройки грузятся один раз на старте; без ожидания первый запрос ушёл бы без пароля.
-  await loadConfig()
+  const request = loadConfig()
+  await request
+  if (configReady !== request) throw new Error('Hub config unavailable')
   const url = `${BASE}/${endpoint}?${qs(extra)}`
   let raw: string
   if (tauri?.core?.invoke) {
@@ -90,6 +97,9 @@ export type Album = {
 }
 
 export type Song = {
+  autoCover?: boolean
+  ytId?: string
+  path?: string
   id: string
   title: string
   artist?: string
@@ -114,17 +124,43 @@ export type Playlist = {
   source?: string
 }
 
-export async function ping(retries = 6): Promise<boolean> {
+// Явный повтор всегда запрашивает актуальные настройки до первого ping.
+export async function refreshLibraryConnection(): Promise<boolean | 'auth'> {
+  configReady = null
+  return ping(1)
+}
+
+export async function ping(retries = 6): Promise<boolean | 'auth'> {
   for (let i = 0; i < retries; i++) {
     try {
       const r = await nd('ping')
       if (r?.status === 'ok') return true
+      if (r?.status === 'failed' && Number(r.error?.code) === 40) {
+        configReady = null
+        return 'auth'
+      }
     } catch {
       /* сервер ещё поднимается */
     }
-    await new Promise((res) => setTimeout(res, 1000))
+    if (i + 1 < retries) await new Promise((res) => setTimeout(res, 1000))
   }
   return false
+}
+
+// Проверяем ввод до записи, только на локальном сервере приложения.
+export async function reconnectLibrary(password: string): Promise<boolean> {
+  if (!password || password !== password.trim() || !tauri?.core?.invoke) return false
+  try {
+    await loadConfig()
+    if (!configReady || BASE !== 'http://127.0.0.1:4533/rest') return false
+    const response = await nd('ping', { p: password })
+    if (response?.status !== 'ok') return false
+    const saved = await hubSetupSave({ navidrome: { password } })
+    configReady = null
+    return saved.ok && saved.navidrome?.ok === true
+  } catch {
+    return false
+  }
 }
 
 export async function albumList(type = 'alphabeticalByName', size = 60): Promise<Album[]> {
@@ -240,6 +276,12 @@ export async function setPlaylistCover(id: string, cover: string): Promise<void>
     body: JSON.stringify({ id, cover }),
   })
   if (!r.ok) throw new Error('не удалось сохранить обложку')
+  // Старый Hub не различает собственную обложку и результат автоматического выбора.
+  try {
+    const key = 'mango.customPlaylistCover.' + id
+    if (cover.trim()) localStorage.setItem(key, '1')
+    else localStorage.removeItem(key)
+  } catch { /* хранилище недоступно */ }
 }
 
 export async function playlists(): Promise<Playlist[]> {
@@ -275,6 +317,7 @@ export async function playlistSongs(id: string): Promise<Song[]> {
     for (const t of tracks) {
       list.push({
         id: 'cat:' + t.id,
+        autoCover: raw.playlist.autoCoverId === t.id,
         title: t.title || '',
         artist: t.artist || '',
         album: t.album || '',
@@ -368,6 +411,9 @@ export async function addToPlaylist(playlistId: string, songId: string) {
 }
 
 export type HubMedia = {
+  lyricMatch?: boolean
+  popularity?: number
+  artistPhoto?: string
   source?: string
   reason?: string
   preview?: string
@@ -459,7 +505,7 @@ export async function deleteLocalFile(songId: string): Promise<boolean> {
   } catch { return false }
 }
 
-export type HistoryItem = { artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string; scUrl?: string; at?: number }
+export type HistoryItem = { artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string; scUrl?: string; at?: number; ytId?: string; duration?: number }
 
 /**
  * Ручные пометки «этот трек сгенерирован ИИ».
@@ -546,7 +592,11 @@ export async function hubDislikes(): Promise<DislikeItem[]> {
 }
 
 export type WeeklyItem = { artist: string; title: string; score: number }
-export type TasteInfo = { plays: number; artists: { name: string; count: number }[]; tracks: { artist: string; title: string }[] }
+export type TasteInfo = {
+  plays: number; artists: { name: string; count: number }[]; tracks: { artist: string; title: string }[]
+  playlist?: { lists: number; total: number; matched: number; artists: number } | null
+  wave?: { starts: number; finishes: number; skips: number; saves: number }
+}
 
 /** Микс недели: локальные треки по вкусовому профилю. */
 export async function hubWeekly(limit = 18): Promise<WeeklyItem[]> {
@@ -585,13 +635,16 @@ export type ListenEvent = {
    * остаются в журнале (видно, чего не нашлось), но вес у них 0.
    */
   preview?: boolean
+  /** Технический сбой потока, а не отказ от музыки: в вес вкуса не входит. */
+  technical?: boolean
+  selected?: boolean
 }
 
 /**
  * POST /listen — одно событие, одна попытка сети, ошибки глотаем.
  * Старый хаб без /listen не должен ни падать, ни спамить.
  */
-export function hubListen(e: ListenEvent): void {
+export function hubListen(e: ListenEvent): Promise<boolean> {
   const body = JSON.stringify({
     type: e.type,
     key: e.key || undefined,
@@ -603,6 +656,8 @@ export function hubListen(e: ListenEvent): void {
     dur: e.dur === undefined ? undefined : Math.max(0, Math.round(e.dur)),
     src: e.src || 'web',
     station: e.station || undefined,
+    technical: e.technical || undefined,
+    selected: e.type === 'start' && e.selected === true || undefined,
     // Превью — не прослушивание: 30 с против 4 минут. Хаб сохранит событие,
     // но вкус по нему не считается (см. eventWeight в tools/rank.mjs).
     preview: e.preview || undefined,
@@ -617,9 +672,9 @@ export function hubListen(e: ListenEvent): void {
         if (!r.ok) throw new Error('хаб не записал событие (' + r.status + ')')
         return r.text()
       })
-    Promise.resolve(p).catch((e) => console.warn('listen:', String((e && e.message) || e)))
+    return Promise.resolve(p).then(() => true, e => { console.warn('listen:', String(e?.message || e)); return false })
   } catch {
-    /* хаб старее контракта — молчим */
+    return Promise.resolve(false)
   }
 }
 
@@ -712,8 +767,15 @@ export async function hubSuggest(q: string): Promise<HubMedia[]> {
   }
 }
 
-export async function hubSearchYT(q: string): Promise<HubMedia[]> {
-  const raw = await hubCall(withNoAi('/search-yt?q=' + encodeURIComponent(q)))
+export async function hubSearchSC(q: string): Promise<HubMedia[]> {
+  const raw = await hubCall(withNoAi('/search-sc?q=' + encodeURIComponent(q)))
+  const reply = JSON.parse(raw)
+  if (reply.unavailable || reply.error) throw new Error('SoundCloud недоступен')
+  return reply.results ?? []
+}
+
+export async function hubSearchYT(q: string, youtubeOnly = false): Promise<HubMedia[]> {
+  const raw = await hubCall(withNoAi('/search-yt?q=' + encodeURIComponent(q) + (youtubeOnly ? '&youtubeOnly=1' : '')))
   return JSON.parse(raw).results ?? []
 }
 
@@ -811,10 +873,52 @@ export async function setStar(id: string, star: boolean) {
   return nd(star ? 'star' : 'unstar', { id })
 }
 
+// Record the returned ID before readback: a failed read does not mean creation failed.
+export async function createProfilePlaylist(name: string, localIds: string[],
+  existing: ReadonlySet<string>, recordCreated: (id: string) => void, request = nd): Promise<string> {
+  if (!name.trim() || localIds.some(id => typeof id !== 'string' || !id.trim())) {
+    throw Error('Некорректные данные локального плейлиста')
+  }
+  const created = assertNd(await request('createPlaylist', { name, songId: localIds }), 'создание плейлиста')
+  const id = created.playlist?.id
+  if (created.status !== 'ok' || typeof id !== 'string' || !id.trim() || existing.has(id)) {
+    throw Error('Navidrome не подтвердил создание нового плейлиста')
+  }
+  recordCreated(id)
+  const result = assertNd(await request('getPlaylist', { id }), 'проверка плейлиста')
+  const playlist = result.playlist
+  if (result.status !== 'ok' || playlist?.id !== id || playlist.name !== name) {
+    throw Error('Не удалось подтвердить созданный плейлист')
+  }
+  const entries = playlist.entry === undefined ? [] : playlist.entry
+  if (!Array.isArray(entries) || entries.length !== localIds.length ||
+      (playlist.songCount !== undefined && playlist.songCount !== localIds.length) ||
+      !entries.every((track, index) => track?.id === localIds[index])) {
+    throw Error('Состав или порядок песен в созданном плейлисте отличается от архива')
+  }
+  return id
+}
+
+export const profileLikes = {
+  async read(): Promise<string[]> {
+    const result = assertNd(await nd('getStarred2'), 'избранное')
+    const starred = result.starred2
+    if (result.status !== 'ok' || !starred || typeof starred !== 'object' || Array.isArray(starred)
+      || (starred.song !== undefined && !Array.isArray(starred.song))) {
+      throw Error('Не удалось проверить избранное Navidrome')
+    }
+    return (starred.song ?? []).map((song: Song) => song.id)
+  },
+  async set(id: string, liked: boolean): Promise<void> {
+    const result = assertNd(await setStar(id, liked), 'изменение избранного')
+    if (result.status !== 'ok') throw Error('Navidrome не подтвердил изменение избранного')
+  },
+}
+
 export type Station = { id: string; name: string; kind: string; image: string; color?: string }
 
-export async function hubOnbStatus(): Promise<{ done: boolean; evidence?: number; ts?: number }> {
-  try { return JSON.parse(await hubCall('/onboarding/status')) } catch { return { done: true } }
+export async function hubOnbStatus(): Promise<{ done: boolean; evidence?: number; ts?: number } | null> {
+  try { return JSON.parse(await hubCall('/onboarding/status')) } catch { return null }
 }
 
 /** Ползунок новизны: 0 — строго по вкусу, 1 — исследовать. */
@@ -853,11 +957,11 @@ export type WaveReply = {
   ready?: boolean
 }
 
-export async function hubWaveDetail(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[], salt?: number): Promise<WaveReply> {
+export async function hubWaveDetail(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[], salt?: number, previous?: string): Promise<WaveReply> {
   const nov = novelty == null ? waveNovelty() : novelty
   const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov)) + waveExcludeQs(exclude) + (salt ? '&salt=' + Math.abs(Math.floor(salt)) : '')
   try {
-    const j = JSON.parse(await hubCall(withNoAi(q)))
+    const j = JSON.parse(await hubCall(withNoAi(q + (previous ? '&previous=' + encodeURIComponent(previous) : ''))))
     const d = j && j.degraded
     return {
       results: (j && j.results) ?? [],
@@ -912,8 +1016,20 @@ export async function hubLocalSimilar(artist: string, title: string, limit = 12)
 }
 
 /** Поток трека с YouTube через хаб (кэш на диске, Range) — не зависит от подписки Яндекса. */
-export function hubAudioUrl(artist: string, title: string, quality: 'high' | 'eco' = 'high'): string {
-  return HUB_BASE + '/yt-audio?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title) + '&q=' + quality
+export function hubAudioUrl(artist: string, title: string, quality: 'high' | 'eco' = 'high', ytId?: string): string {
+  return HUB_BASE + '/yt-audio?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title) + '&q=' + quality + videoParam(ytId)
+}
+
+export async function hubPlaybackTrace(trace: string, stage: 'playing' | 'progress' | 'error') {
+  try {
+    await fetch(HUB_BASE + '/api/playback-trace', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trace, stage }),
+    })
+  } catch { /* Диагностика не должна задерживать или прерывать воспроизведение. */ }
+}
+
+function videoParam(ytId?: string) {
+  return ytId === undefined ? '' : '&ytId=' + encodeURIComponent(ytId)
 }
 
 /**
@@ -926,9 +1042,9 @@ export function hubAudioUrl(artist: string, title: string, quality: 'high' | 'ec
  * factor — множитель для GainNode. Если хаб ещё не мерил трек, вернётся 1:
  * ждать 0.76 с ради поправки плеер не должен.
  */
-export async function hubGain(artist: string, title: string): Promise<{ db: number; factor: number; lufs: number | null }> {
+export async function hubGain(artist: string, title: string, ytId?: string): Promise<{ db: number; factor: number; lufs: number | null }> {
   try {
-    const j = JSON.parse(await hubCall('/yt-gain?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title)))
+    const j = JSON.parse(await hubCall('/yt-gain?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title) + videoParam(ytId)))
     const factor = Number(j.factor)
     const db = Number(j.db)
     return {
@@ -961,17 +1077,17 @@ export async function hubPrepare(artist: string, title: string): Promise<boolean
  * гонял yt-dlp (~4.6 с) и только потом качал. С готовым файлом клик по треку
  * отдаётся за 0.19 с вместо ~6 с.
  */
-export async function hubWarm(artist: string, title: string): Promise<boolean> {
+export async function hubWarm(artist: string, title: string, ytId?: string, quality: 'high' | 'eco' = 'high'): Promise<boolean> {
   try {
-    const j = JSON.parse(await hubCall('/yt-warm?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title)))
+    const j = JSON.parse(await hubCall('/yt-warm?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title) + '&q=' + quality + videoParam(ytId)))
     return !!(j.ready || j.queued)
   } catch { return false }
 }
 
 /** Прямой аудио-URL с YouTube (yt-dlp на стороне хаба) — чтобы не зависеть от подписки Яндекса. */
-export async function hubYtUrl(artist: string, title: string): Promise<string> {
+export async function hubYtUrl(artist: string, title: string, ytId?: string): Promise<string> {
   try {
-    const j = JSON.parse(await hubCall('/yt-url?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title)))
+    const j = JSON.parse(await hubCall('/yt-url?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title) + videoParam(ytId)))
     return j.url || ''
   } catch { return '' }
 }
@@ -981,7 +1097,7 @@ export async function hubStations(): Promise<Station[]> {
 }
 
 export async function hubStation(id: string, limit = 25, exclude?: string[]): Promise<HubMedia[]> {
-  try { return (JSON.parse(await hubCall('/station?id=' + encodeURIComponent(id) + '&limit=' + limit + waveExcludeQs(exclude))).results ?? []) } catch { return [] }
+  try { return (JSON.parse(await hubCall('/station?id=' + encodeURIComponent(id) + '&limit=' + limit + (exclude ? waveExcludeQs(exclude) : '&start=1'))).results ?? []) } catch { return [] }
 }
 
 export async function hubSimilar(id: string, limit = 20): Promise<HubMedia[]> {
@@ -1080,6 +1196,7 @@ export async function hubSetupSave(patch: unknown): Promise<SetupSaveResult> {
 
 /** Что за машина и что на ней разумно запускать. Считает хаб, не браузер. */
 export type HardwareReport = {
+  cleanup?: { gpuMb: number; weightsMb: number } | null
   hardware: {
     cpu: string
     cores: number
@@ -1186,16 +1303,15 @@ export async function hubSeedState(): Promise<SeedState | null> {
 
 /** GET /hardware — детект железа и рекомендация по нагрузке. */
 export async function hubHardware(): Promise<HardwareReport | null> {
-  try { return JSON.parse(await hubCall('/hardware')) } catch { return null }
+  try {
+    const report = JSON.parse(await hubCall('/hardware'))
+    return report?.hardware?.disk && Array.isArray(report.options) && report.options.every((o: unknown) => o && typeof o === 'object') ? report : null
+  } catch { return null }
 }
 
-/** GET /hardware/install — как идёт установка быстрого режима. */
-/**
- * Удалить быстрый режим. Сносится только своя папка .venv-gpu: рабочий
- * venv и уже посчитанные векторы остаются, поэтому удаление безопасно.
- */
-export async function hubInstallRemove(): Promise<{ ok: boolean; error?: string; removedMb?: number; needsRestart?: boolean }> {
-  try { return JSON.parse(await hubCall('/hardware/install', '{}', 'DELETE')) } catch (e: any) { return { ok: false, error: String((e && e.message) || e) } }
+// Tauri routes requests with a body through hub_post, not DELETE.
+export async function hubInstallRemove(weights = false): Promise<{ ok: boolean; error?: string; removedMb?: number; needsRestart?: boolean }> {
+  try { return JSON.parse(await hubCall('/hardware/remove', JSON.stringify({weights}))) } catch (e: any) { return { ok: false, error: String((e && e.message) || e) } }
 }
 
 /** Комплект: что из ffmpeg/Python/yt-dlp стоит и чего не хватает. */
@@ -1231,7 +1347,7 @@ export async function hubInstallStart(backend: 'torch'): Promise<{ ok: boolean; 
 }
 
 // --- популярное по странам ---
-export type ChartCountry = { code: string; name: string }
+export type ChartCountry = { code: string; name: string; sources?: string[] }
 
 export type ChartTrack = {
   id: string
@@ -1246,6 +1362,7 @@ export type ChartTrack = {
 }
 
 export type ChartResult = {
+  sources?: string[]
   country: string
   countryName: string
   results: ChartTrack[]
@@ -1262,10 +1379,10 @@ export async function hubChartCountries(): Promise<ChartCountry[]> {
 }
 
 /** GET /charts — популярное в стране. Пусто при недоступности сети. */
-export async function hubCharts(country: string, limit = 50): Promise<ChartResult> {
+export async function hubCharts(country: string, limit = 50, source = 'apple'): Promise<ChartResult> {
   const empty: ChartResult = { country, countryName: '', results: [] }
   try {
-    const j = JSON.parse(await hubCall(withNoAi('/charts?country=' + encodeURIComponent(country) + '&limit=' + limit)))
+    const j = JSON.parse(await hubCall(withNoAi('/charts?country=' + encodeURIComponent(country) + '&limit=' + limit + '&source=' + encodeURIComponent(source))))
     return { ...empty, ...j, results: Array.isArray(j?.results) ? j.results : [] }
   } catch {
     return { ...empty, error: 'чарт недоступен' }

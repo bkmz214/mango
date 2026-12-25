@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
 import { blendProfiles, cosine, buildProfile, buildProfiles, profileFromSeed, rankCatalog } from './wave-catalog.mjs';
+import { trackKey } from './rank.mjs';
 
 function freshDb(name) {
   const path = join(tmpdir(), `mango-wave-test-${name}-${process.pid}.db`);
@@ -322,4 +323,29 @@ test('prior (онбординг) влияет на многопрофильну�
   const withPrior = rankCatalog(db, { profiles, prior, limit: 12, perArtist: 2 });
   assert.notDeepEqual(withPrior.map((r) => r.id), plain.map((r) => r.id), 'prior не повлиял на выдачу');
   assert.ok(withPrior.filter((r) => r.artist.startsWith('Tec')).length > 0, 'prior должен подтянуть техно');
+});
+
+test('skipPenalties сдвигают скипнутые ниже, но не удаляют их из выдачи при нехватке', () => {
+  const db = freshDb('skip-penalties');
+  try {
+    // 8 близких к профилю треков: первые 3 скипнуты, остальные чистые.
+    // 8 треков вокруг одного конуса вкуса, без разворота оси после центрирования.
+    for (let i = 1; i <= 8; i++) { const d = (4.5 - i) * 0.03; addTrack(db, `Band${i}`, `Song ${i}`, [1 + d, 1 + d / 2, 1 - d]); }
+    const pens = new Map([[trackKey('Band1', 'Song 1'), 0.25], [trackKey('Band2', 'Song 2'), 0.25], [trackKey('Band3', 'Song 3'), 0.25]]);
+    const opts = { profile: { vec: [1, 1, 1], evidence: 10 }, limit: 8, perArtist: 8, novelty: 0 };
+    const clean = rankCatalog(db, opts);
+    const penalized = rankCatalog(db, { ...opts, skipPenalties: pens });
+    assert.equal(penalized.length, 8, 'выдача не укорочена: штраф не удаляет из каталога');
+    assert.deepEqual([...penalized.map((r) => r.id)].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8]);
+    const meanPos = (list, ids) => list.filter((r) => ids.includes(r.id)).reduce((s, r) => s + list.indexOf(r), 0) / ids.length;
+    assert.ok(meanPos(penalized, [1, 2, 3]) > meanPos(clean, [1, 2, 3]), 'средний ранг скипнутых опустился');
+    // Многопрофильная ветка тоже получает штрафы.
+    const multi = rankCatalog(db, {
+      profiles: [{ vec: [1, 1, 1], evidence: 10, share: 1, topArtists: [] }, { vec: [1, 1.1, 1], evidence: 10, share: 0.5, topArtists: [] }],
+      limit: 8, perArtist: 8, novelty: 0, skipPenalties: pens,
+    });
+    assert.ok(meanPos(multi, [1, 2, 3]) > meanPos(clean, [1, 2, 3]), 'штраф работает и в многопрофильной ветке');
+  } finally {
+    db.close();
+  }
 });

@@ -1,7 +1,8 @@
-import { normalizeKey, listWithVectors, getVector, openCatalog } from './catalog.mjs';
-import { matrixFor, cosineAt, cosinePair, centerVector } from './vector-cache.mjs'
+import { normalizeKey, getVector, openCatalog } from './catalog.mjs';
+import { versionBonus } from './version-taste.mjs'
+import { matrixFor, profileCosine, cosinePair, centerVector } from './vector-cache.mjs'
 // Вес события — общий с rank.mjs: иначе played_ratio считается по-разному в двух местах.
-import { eventWeight, cancelSkips, annotateSkips, READY_EVIDENCE, buildWhy, MAX_PER_ARTIST, trackKey } from './rank.mjs'
+import { eventWeight, feedbackEvents, READY_EVIDENCE, buildWhy, MAX_PER_ARTIST, trackKey } from './rank.mjs'
 import { decadeOfYear, yearBonus } from './year-signal.mjs'
 import { trackLang, langBonus, langLabel, langPenalty, LANG_BONUS_MAX } from './lang.mjs'
 import { artistKeyOf, affinityMap, AFFINITY_BOOST } from './artist-affinity.mjs'
@@ -98,9 +99,30 @@ function normalize(vec) {
  * (совпадение по нормализованному artist+title).
  */
 /** События → векторы с весами и затуханием. Общая часть для одного и для нескольких профилей. */
-function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVectors = null, seedVectors = null } = {}) {
-  const byKey = new Map();
-  for (const row of listWithVectors(db)) byKey.set(normalizeKey(row.artist, row.title), row.vec);
+// Профилю нужны сырые векторы только из истории. Сохраняем прежнее правило:
+// при совпадении нормализованных названий берём последний трек с вектором.
+const eventIndexes = new WeakMap();
+function eventIndex(db) {
+  const version = db.prepare('PRAGMA data_version').get().data_version;
+  const changes = db.prepare('SELECT total_changes() AS n').get().n;
+  const cached = eventIndexes.get(db);
+  if (cached?.version === version && cached.changes === changes) return cached.ids;
+  const ids = new Map();
+  for (const row of db.prepare('SELECT t.id, t.artist, t.title FROM tracks t JOIN vectors v ON v.track_id = t.id').iterate()) {
+    ids.set(normalizeKey(row.artist, row.title), row.id);
+  }
+  eventIndexes.set(db, { version, changes, ids });
+  return ids;
+}
+
+function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVectors = null, seedVectors = null, session = false } = {}) {
+  let byKey;
+  const vectors = new Map();
+  function vector(id) {
+    if (id == null) return null;
+    if (!vectors.has(id)) vectors.set(id, getVector(db, id));
+    return vectors.get(id);
+  }
   // Локальные треки (PC-загрузки, импорт из Яндекса) в каталог не попадают — их векторы
   // лежат в data/library-vectors.json, ключ — songId Navidrome. Ищем по songId, затем по artist+title.
   const libById = new Map();
@@ -125,13 +147,13 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
   const rows = [];
   const artists = new Map();
   // Скип, за которым было дослушивание, в профиль не идёт: человек трек принял.
-  for (const ev of annotateSkips(cancelSkips(events), now)) {
+  for (const ev of feedbackEvents(events, now, session)) {
     const weight = eventWeight(ev);
     if (!weight) continue;
     const vec = ev.catalogId
-      ? getVector(db, ev.catalogId)
-      : byKey.get(normalizeKey(ev.artist, ev.title))
-        || (ev.songId ? libById.get(String(ev.songId)) : null)
+      ? vector(ev.catalogId)
+      : (ev.songId ? libById.get(String(ev.songId)) : null)
+        || vector((byKey ??= eventIndex(db)).get(normalizeKey(ev.artist, ev.title)))
         || libByKey.get(normalizeKey(ev.artist, ev.title))
         || seedByKey.get(normalizeKey(ev.artist, ev.title));
     if (!vec) continue;
@@ -143,7 +165,7 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
     // в docs/DESIGN-NEXT-CHAT-8.md.
     if (weight > 0) artists.set(ev.artist, (artists.get(ev.artist) || 0) + weight * decay);
     rows.push({
-      vec, weight, decay, artist: ev.artist,
+      vec, weight, decay, artist: ev.artist, track: trackKey(ev.artist, ev.title),
       // Сессионному слою нужны время, тип и метка быстрого скипа. aggregateRows
       // читает только vec/weight/decay, поэтому лишние поля ничего не ломают.
       ts: Number(ev.ts) || now,
@@ -163,7 +185,7 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
  * журнал через sessionEvents(), а потом просит здесь векторы.
  */
 export function sessionRows(db, events, opts = {}) {
-  return collectEvents(db, events, opts).rows;
+  return collectEvents(db, events, { ...opts, session: true }).rows;
 }
 
 function aggregateRows(rows, dim) {
@@ -454,7 +476,33 @@ function seededRnd(seed) {
  * Ранжирование каталога: близость к профилю + штраф за похожесть на уже выбранное (MMR),
  * не больше perArtist треков на исполнителя.
  */
-export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false }) {
+export function rankCatalog(db, options) {
+  return rankMatrix(matrixFor(db), options)
+}
+
+export function rankMatrix(m, options) {
+  const { playlistBonus, limit = 20, visible = limit, perArtist = MAX_PER_ARTIST } = options
+  if (playlistBonus?.length !== m.count || !playlistBonus.some(Boolean)) return rankBase(m, options)
+  // Резерв для фильтров не должен увеличивать защищённую часть видимой очереди.
+  const rows = rankBase(m, { ...options, playlistBonus: null })
+  const protect = Math.floor(Math.min(visible, rows.length) * 0.75)
+  if (!protect) return rankBase(m, options)
+  const result = rows.slice(0, protect)
+  const chosen = new Set(result.map(r => r.id))
+  const counts = new Map()
+  for (const r of result) counts.set(r.artist, (counts.get(r.artist) || 0) + 1)
+  for (const r of rankBase(m, options).concat(rows)) {
+    if (result.length >= rows.length) break
+    const count = counts.get(r.artist) || 0
+    if (chosen.has(r.id) || count >= perArtist) continue
+    result.push(r)
+    chosen.add(r.id)
+    counts.set(r.artist, count + 1)
+  }
+  return result
+}
+
+function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null }) {
   // Приоритетные жанры станции: квота, а не добавка к оценке.
   //
   // Почему квота. Жанры в каталоге крайне неравны: Dance — 849 треков,
@@ -477,11 +525,11 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
       const quota = Math.max(1, Math.round(limit * CORE_GENRE_SHARE))
       const seen = new Set()
       const out = []
-      const corePart = rankCatalog(db, {
+      const corePart = rankBase(m, {
         profile, profiles, prior, limit: quota + seen.size, perArtist, excludeIds, reasonWhenEmpty,
         genres: coreList, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
         langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
-        affinity, affinityBoost, banArtists, seedCentered,
+        affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties,
       }) || []
       for (const item of corePart) {
         if (out.length >= quota) break
@@ -490,11 +538,11 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
         out.push(item)
       }
       if (out.length < limit) {
-        const rest = rankCatalog(db, {
+        const rest = rankBase(m, {
           profile, profiles, prior, limit: limit + seen.size, perArtist, excludeIds, reasonWhenEmpty,
           genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
           langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
-          affinity, affinityBoost, banArtists, seedCentered,
+          affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties,
         }) || []
         for (const item of rest) {
           if (out.length >= limit) break
@@ -541,7 +589,7 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
       // влиял ни на что. Примешиваем его к каждому направлению, а не к общему
       // центроиду: так направления остаются раздельными и не сходятся в «среднее».
       const pv = prior && prior.vec ? blendProfiles(prior, p) : p;
-      const part = rankCatalog(db, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered });
+      const part = rankBase(m, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties });
       let added = 0;
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
@@ -556,7 +604,6 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
   const rawProfile = profile && profile.vec ? profile.vec : profile
   // Одна плоская матрица на каталог вместо чтения всех строк на каждый запрос:
   // раньше это давало 571 МБ RSS и 518 мс на 50k.
-  const m = matrixFor(db)
   const n = m.count
   if (!n) return []
   // Матрица и профиль должны жить в одном пространстве. Строки матрицы центрированы
@@ -679,7 +726,8 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
   const order = []
   // Что подняло трек поверх чистого косинуса. Нужно для «почему этот трек»:
   // без этого человек видит «похоже на твой вкус» и не понимает, за что.
-  const whyOf = new Map()
+  const whyOf = new Array(n)
+  const similarity = profileCosine(m, profileVec)
   // Соль — не рандом ради рандома: разброс в 2% от диапазона косинусов двигает
   // только близкие по оценке треки. Вкус по-прежнему решает, но «Обновить» при
   // новизне 0% перестаёт возвращать ровно тот же список.
@@ -693,8 +741,8 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
   const softRand = Number(salt) ? seededRnd(Number(salt) * 104729 + 7) : Math.random
   for (let i = 0; i < n; i += 1) {
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
-    if ((genreOk || langOk || eraOk || tempoOk) && !ok(m.meta[i])) { base[i] = Infinity; continue }
-    base[i] = cosineAt(m, i, profileVec)
+    if (!ok(m.meta[i])) { base[i] = Infinity; continue }
+    base[i] = similarity(i)
     const signals = { cos: base[i], trend: 0, lang: '', langLabel: '', affinity: 0, year: 0, decade: 0 }
 
     // Язык: только подъём, никогда не штраф. Считаем добавкой, а не множителем:
@@ -791,8 +839,15 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
         if (w) { base[i] += w * affinityBoost; signals.affinity = w }
       }
     }
+    if (playlistBonus?.length === n) base[i] += playlistBonus[i]
+    if (versionTaste?.size) base[i] += versionBonus(versionTaste,m.meta[i])
+    if (skipPenalties?.size) {
+      const rowMeta = m.meta[i]
+      const pen = skipPenalties.get(trackKey(rowMeta.artist, rowMeta.title))
+      if (pen) { base[i] -= pen; signals.skipPenalty = pen }
+    }
     if (jitter) base[i] += (jitter() - 0.5) * 0.02
-    whyOf.set(i, signals)
+    whyOf[i] = signals
     order.push(i)
   }
   order.sort((a, b) => base[b] - base[a])
@@ -872,16 +927,19 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
   // выросло с 1.5% до 4.3%, медиана вкуса на дефолте упала с 0.565 до 0.546.
   const T = nv > 0 ? Math.max(1e-6, spreadOf(pool, base) * nv * NOVELTY_SHARE) : 0
 
+  // Пул только сокращается. За один шаг добавляется ровно одна новая пара
+  // для каждого оставшегося кандидата; предыдущий максимум уже известен.
+  const similarities = new Float64Array(m.meta.length)
   while (chosen.length < limit && pool.length > 0) {
     const cands = []
     for (let p = 0; p < pool.length; p += 1) {
       const i = pool[p]
       const cand = m.meta[i]
       if ((artistCount.get(cand.artist) || 0) >= perArtist) continue
-      let maxSim = 0
-      for (let c = 0; c < chosen.length; c += 1) {
-        const sim = cosinePair(m, i, chosen[c].i)
-        if (sim > maxSim) maxSim = sim
+      let maxSim = similarities[i]
+      if (chosen.length) {
+        const sim = cosinePair(m, i, chosen[chosen.length - 1].i)
+        if (sim > maxSim) similarities[i] = maxSim = sim
       }
       cands.push({ p, score: 0.75 * base[i] + 0.25 * (1 - maxSim) })
     }
@@ -922,7 +980,7 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
         // прослушиваний у каталога под рукой нет, и «ещё не играл» было бы
         // выдумкой; профиль и так отсеял услышанное через heardIds.
         why: (() => {
-          const sig = whyOf.get(picked)
+          const sig = whyOf[picked]
           if (!sig) return null
           return buildWhy({
             sim: sig.cos, plays: null,
@@ -942,4 +1000,3 @@ export function rankCatalog(db, { profile, profiles, prior = null, limit = 20, p
     return { ...item, reason: share <= 1 / 3 ? 'похоже на твой вкус' : share <= 2 / 3 ? 'рядом с твоим вкусом' : 'новое для тебя' }
   })
 }
-

@@ -27,6 +27,7 @@ const JS_RUNTIME = (() => {
   return /node(\.exe)?$/i.test(exe) ? ['--js-runtimes', 'node:' + exe] : []
 })()
 const YM_TOKEN_FILE = C.paths.ymToken
+import { recoverPlaylist, playlistPath, sameRecording, transferSuffix } from './ym-transfer.mjs'
 const YM_API = 'https://api.music.yandex.net'
 
 // недавно сыгранное: повторный запуск волны/станции не должен начинать с того же трека
@@ -240,6 +241,8 @@ function runWithProgress(args, onProgress, timeoutMs = YT_DL_TIMEOUT) {
   })
 }
 
+import { deezerMetadata } from './catalog-search.mjs'
+
 export async function deezerSearch(q, limit = 12) {
   const url = 'https://api.deezer.com/search?q=' + encodeURIComponent(q) + '&limit=' + limit
   const j = await (await fetch(url, { signal: AbortSignal.timeout(4000) })).json()
@@ -252,6 +255,7 @@ export async function deezerSearch(q, limit = 12) {
     duration: t.duration,
     explicit: t.explicit_lyrics ? 1 : 0,
     source: 'deezer',
+    ...deezerMetadata(t),
   }))
 }
 
@@ -267,6 +271,7 @@ export async function deezerTrack(id) {
     duration: t.duration,
     explicit: t.explicit_lyrics ? 1 : 0,
     source: 'deezer',
+    ...deezerMetadata(t),
   }
 }
 
@@ -293,6 +298,8 @@ export async function itunesSearch(q, limit = 12) {
     duration: Math.round((t.trackTimeMillis || 0) / 1000),
     // Жанр нужен пополнению каталога: без него трек не попадёт в жанровые станции.
     genre: String(t.primaryGenreName || '').trim(),
+    releaseDate: t.releaseDate || null,
+    year: Number(/^\d{4}(?=-)/.exec(t.releaseDate || '')?.[0]) || null,
     explicit: t.trackExplicitness === 'explicit' || t.collectionExplicitness === 'explicit' ? 1 : 0,
     source: 'itunes',
   }))
@@ -463,7 +470,7 @@ export async function ymSearch(q, limit = 10) {
     const cover = t.coverUri || album.coverUri || ''
     return {
       id: 'ym:' + t.id + ':' + (album.id || ''),
-      title: t.title || '',
+      title: ymTrackTitle(t.title, t.version),
       artist: (t.artists || []).map((a) => a.name).join(', '),
       album: album.title || '',
       cover: cover ? 'https://' + cover.replace('%%', '600x600') : '',
@@ -472,6 +479,13 @@ export async function ymSearch(q, limit = 10) {
       source: 'yandex',
     }
   })
+}
+
+export function ymTrackTitle(title, version) {
+  const name = (title || '').trim()
+  const suffix = (version || '').trim()
+  if (!name || !suffix || name.toLowerCase().endsWith(`(${suffix.toLowerCase()})`)) return name
+  return `${name} (${suffix})`
 }
 
 function flatFromJson(stdout, mapFn) {
@@ -500,11 +514,17 @@ export async function ytSearch(q, limit = 8) {
   }))
 }
 
-export async function scSearch(q, limit = 6) {
+export async function scSearch(q, limit = 6, timeout = 45000) {
   const { stdout } = await run(PY, [
-    '-m', 'yt_dlp', 'scsearch' + limit + ':' + q,
-    '--flat-playlist', '--dump-json', '--no-warnings', '--quiet',
-  ], { timeout: 45000, maxBuffer: 1024 * 1024 * 12 })
+    // Берём только выдачу: обработка каждой обложки может исчерпать весь таймаут.
+    '-X', 'utf8', '-c', [
+      'import json, sys, yt_dlp',
+      'with yt_dlp.YoutubeDL(dict(quiet=True, no_warnings=True, cachedir=False, extract_flat=True, skip_download=True, socket_timeout=3, extractor_retries=0, retries=0)) as y:',
+      '    result = y.extract_info(sys.argv[1], download=False, process=False)',
+      '    for row in result["entries"]:',
+      '        if row and row.get("id"): print(json.dumps({k:row.get(k) for k in ("id","uploader","title","duration","url","thumbnails")}))',
+    ].join('\n'), 'scsearch' + limit + ':' + q,
+  ], { timeout, maxBuffer: 1024 * 1024 * 12 })
   return flatFromJson(stdout, (j) => {
     const uploader = j.uploader || ''
     const rawTitle = j.title || ''
@@ -568,7 +588,7 @@ async function embedCover(mp3, coverFile, meta) {
       '-metadata:s:v', 'comment=Cover (front)',
       '-metadata', 'title=' + cleanT,
       '-metadata', 'artist=' + meta.artist,
-      '-metadata', 'album=' + (cleanT || 'Импорт'),
+      '-metadata', 'album=' + ((meta.ymImportId && meta.album) || cleanT || 'Импорт'),
       '-metadata', 'album_artist=' + meta.artist,
       tmp,
     )
@@ -601,10 +621,16 @@ async function probeDuration(file) {
 }
 
 async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {}) {
+  // ID из выдачи задаёт конкретную версию, даже если клиент не передал URL.
+  const sourceId = String(meta.id || '')
+  const videoId = sourceId.startsWith('yt:') ? sourceId.slice(3) : null
+  if (videoId !== null && !/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+    throw new Error('Некорректный ID ролика YouTube')
+  }
   fs.mkdirSync(STAGING, { recursive: true })
   fs.mkdirSync(LIBRARY, { recursive: true })
 
-  let target = meta.url || ''
+  let target = videoId ? 'https://www.youtube.com/watch?v=' + videoId : meta.url || ''
   if (!target) {
     const parts = artistParts(meta.artist)
     const primary = cleanArtist(meta.artist)
@@ -638,7 +664,9 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
 
   const cleanA = cleanArtist(meta.artist)
   const cleanT = String(meta.title || '').replace(/^\s*Topic\s*-\s*/i, '').trim()
-  const base = safe(cleanA + ' - ' + cleanT)
+  // В Windows регистр пути незначим, а регистр ID значим. Суффикс — после обрезки имени.
+  const suffix = videoId ? ' [yt-' + Buffer.from(videoId).toString('hex') + ']' : meta.ymImportId ? transferSuffix(meta) : ''
+  const base = safe(cleanA + ' - ' + cleanT) + suffix
   const stag = base + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
   const outTpl = path.join(STAGING, stag + '.%(ext)s')
   onLog('качаю: ' + base)
@@ -714,17 +742,24 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
   }
 
   const final = path.join(LIBRARY, base + '.mp3')
+  const tagged = meta.ymImportId ? path.join(STAGING, stag + '.tagged.mp3') : final
   await run(FF, [
     '-y', '-v', 'error', '-i', raw, '-c', 'copy',
     '-metadata', 'title=' + cleanT,
     '-metadata', 'artist=' + meta.artist,
-    '-metadata', 'album=' + (cleanT || 'Импорт'),
+    '-metadata', 'album=' + ((meta.ymImportId && meta.album) || cleanT || 'Импорт'),
     '-metadata', 'album_artist=' + meta.artist,
-    final,
+    tagged,
   ], { timeout: 120000 })
   fs.rmSync(raw, { force: true })
   const coverFile = await fetchCover(meta.cover, stag)
-  await embedCover(final, coverFile, meta)
+  await embedCover(tagged, coverFile, meta)
+  if (tagged !== final) {
+    const pending = final + '.partial'
+    fs.copyFileSync(tagged, pending)
+    fs.renameSync(pending, final)
+    fs.rmSync(tagged, { force: true })
+  }
   onProgress(100)
   onLog('готово: ' + base)
   return final
@@ -851,7 +886,7 @@ export async function ymLoginStart() {
   const r = await fetch('https://oauth.yandex.ru/device/code', { method: 'POST', body })
   const j = await r.json()
   if (!j.device_code) throw new Error('device/code failed')
-  return { deviceCode: j.device_code, userCode: j.user_code, url: j.verification_url || 'https://ya.ru/device', interval: (j.interval || 5) * 1000 }
+  return { deviceCode: j.device_code, userCode: j.user_code, url: j.verification_url || 'https://ya.ru/device', interval: (j.interval || 5) * 1000, expiresIn: j.expires_in }
 }
 
 export async function ymLoginPoll(deviceCode) {
@@ -872,36 +907,56 @@ export async function ymLoginPoll(deviceCode) {
       uid = String(acc?.result?.account?.uid || '')
     } catch { /* ignore */ }
     ymSaveToken(j.access_token, uid)
+    ymAuthOk()
     return { ok: true, uid }
   }
   if (j.error === 'authorization_pending') return { ok: false, pending: true }
   return { ok: false, error: j.error || 'unknown' }
 }
 
+export async function ymTasteLists() {
+  if (!ymToken()) throw new Error('Войди в Яндекс Музыку')
+  async function get(route) {
+    const res = await fetch(YM_API + route, { headers: YM_HEADERS(), signal: AbortSignal.timeout(12000) })
+    ymAuthCheck(res)
+    if (!res.ok) throw new Error('Не удалось получить коллекцию')
+    return (await res.json()).result
+  }
+  const uid = String((await get('/account/status'))?.account?.uid || '')
+  if (!/^\d+$/.test(uid)) throw new Error('Аккаунт недоступен')
+  const lists = await get(`/users/${uid}/playlists/list`)
+  return [{kind:3,title:'Мне нравится'}, ...lists.filter(p => Number(p.kind) !== 3 && /^\d+$/.test(String(p.kind)))].map(p => ({
+    title: p.title, liked: Number(p.kind) === 3, url: `https://music.yandex.ru/users/${uid}/playlists/${p.kind}`,
+  }))
+}
+
 export async function ymPlaylistTracks(url) {
-  const token = ymToken()
-  if (!token) throw new Error('нет токена Яндекса — нужен вход')
-  const cleanUrl = String(url).split('?')[0].replace(/\/$/, '')
-  const mUser = cleanUrl.match(/users\/([^/]+)\/playlists\/(\d+)/)
-  const mUuid = cleanUrl.match(/playlists?\/([0-9a-f-]{20,})/i)
-  let apiUrl = ''
-  if (mUser) apiUrl = YM_API + '/users/' + mUser[1] + '/playlists/' + mUser[2]
-  else if (mUuid) apiUrl = YM_API + '/playlist/' + mUuid[1]
-  else throw new Error('не понял ссылку на плейлист')
-  const r = await fetch(apiUrl, { headers: { Authorization: 'OAuth ' + token, 'User-Agent': 'MangoMusic/0.1' } })
-  const j = await r.json()
-  const pl = j.result || {}
-  const tracks = (pl.tracks || []).map((t) => {
-    const tr = t.track || t
-    return {
-      title: tr.title || '',
-      artist: (tr.artists || []).map((a) => a.name).join(', '),
-      album: ((tr.albums || [])[0] || {}).title || '',
-      duration: Math.round((tr.durationMs || 0) / 1000),
-      cover: tr.coverUri ? 'https://' + tr.coverUri.replace('%%', '600x600') : '',
-    }
-  }).filter((t) => t.title)
-  return { title: pl.title || 'Яндекс', count: tracks.length, tracks }
+  if (!ymToken()) throw new Error('нет токена Яндекса — нужен вход')
+  const apiPath = playlistPath(url)
+  const r = await fetch(YM_API + apiPath, { headers: YM_HEADERS(), signal: AbortSignal.timeout(20000) })
+  ymAuthCheck(r)
+  if (!r.ok) throw new Error(`Яндекс: не удалось открыть плейлист (${r.status})`)
+  const deadline = AbortSignal.timeout(8000)
+  return recoverPlaylist((await r.json()).result, apiPath, async ids => {
+    const response = await fetch(YM_API + '/tracks', {
+      method: 'POST', headers: { ...YM_HEADERS(), 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ 'track-ids': ids.join(',') }), signal: deadline,
+    })
+    if (!response.ok) return null
+    return (await response.json()).result
+  })
+}
+
+export async function hasYmRecording(track) {
+  const base = safe(cleanArtist(track.artist) + ' - ' + track.title.replace(/^\s*Topic\s*-\s*/i, '').trim())
+  if (fs.existsSync(path.join(LIBRARY, base + transferSuffix(track) + '.mp3'))) return true
+  const q = cfg().navidrome.query
+  try {
+    const query = encodeURIComponent(track.artist + ' ' + track.title)
+    const r = await fetch(`http://127.0.0.1:4533/rest/search3?${q}&query=${query}&songCount=25`, { signal: AbortSignal.timeout(5000) })
+    const songs = (await r.json())['subsonic-response']?.searchResult3?.song || []
+    return songs.some(s => sameRecording(track, s))
+  } catch { return false }
 }
 
 

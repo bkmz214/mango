@@ -419,7 +419,7 @@ export default function App() {
   useEffect(() => {
     let alive = true
     ;(async () => {
-      const ok = await ping()
+      const ok = (await ping()) === true
       if (!alive) return
       setOnline(ok)
       if (!ok) return

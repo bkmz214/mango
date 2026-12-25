@@ -17,49 +17,56 @@ const memo = new WeakMap(); // db -> { stamp, ids, dim, mat, invNorms, meta, mea
  * без перезапуска, а повторные запросы ничего не читают из БД.
  */
 export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
+  const cached = memo.get(db);
+  if (cached && Date.now() - cached.at < maxAgeMs) return cached;
   const info = db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(track_id), 0) AS mx FROM vectors').get();
   const stamp = `${info.n}:${info.mx}`;
-  const cached = memo.get(db);
   // Пока идёт досчёт векторов, отпечаток меняется после каждого трека. Перестраивать
   // матрицу на каждый запрос — это +800 мс к каждой волне (поймано /perf). Поэтому
   // изменения подхватываем не чаще раза в maxAgeMs.
-  if (cached && (cached.stamp === stamp || Date.now() - cached.at < maxAgeMs)) return cached;
+  if (cached && cached.stamp === stamp) return cached;
 
-  const rows = db
+  const query = db
     .prepare(
       `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.cover_url, t.deezer_id, t.popularity, t.genre, t.tag, COALESCE(t.trend_rank, 0) AS trend_rank, COALESCE(t.release_year, 0) AS release_year, v.dim, v.vec
        FROM tracks t JOIN vectors v ON v.track_id = t.id
        ORDER BY t.id`,
-    )
-    .all();
-
-  const n = rows.length;
-  const dim = n ? rows[0].dim : 0;
-  const mat = new Float32Array(n * dim);
-  const invNorms = new Float32Array(n);
-  const ids = new Int32Array(n);
-  const meta = new Array(n);
+    );
+  query.setReturnArrays(true);
+  let n = 0;
+  let dim = 0;
+  let mat = new Float32Array(0);
+  const meta = [];
 
   // Первый проход: сырые векторы и средний вектор по каталогу.
-  const mean = CENTER ? new Float64Array(dim) : null;
-  for (let i = 0; i < n; i += 1) {
-    const r = rows[i];
-    const buf = Buffer.from(r.vec);
-    const src = new Float32Array(buf.buffer, buf.byteOffset, r.dim);
-    const off = i * dim;
+  let mean = CENTER ? new Float64Array(0) : null;
+  for (const [id, artist, title, album, preview_url, cover_url, deezer_id, popularity, genre, tag, trend, year, size, buf] of query.iterate()) {
+    if (!n) {
+      dim = size;
+      if (mean) mean = new Float64Array(dim);
+      // Одна матрица для Hub и worker. После нормализации — только чтение.
+      mat = new Float32Array(new SharedArrayBuffer(info.n * dim * 4));
+    }
+    // Другой процесс успел добавить вектор между COUNT и SELECT.
+    if (n >= info.n) return matrixFor(db, { maxAgeMs: 0 });
+    const src = new Float32Array(buf.buffer, buf.byteOffset, size);
+    const off = n * dim;
     for (let k = 0; k < dim; k += 1) {
       const v = k < src.length ? src[k] : 0;
       mat[off + k] = v;
       if (mean) mean[k] += v;
     }
-    ids[i] = r.id;
+    meta.push({ id, artist, title, album, preview_url, cover_url, deezer_id, popularity, genre, tag,
+      trend_rank: Number(trend) || 0, release_year: Number(year) || 0 });
+    n++;
   }
+  const ids = Int32Array.from(meta, row => row.id);
+  const invNorms = new Float32Array(n);
   if (mean) for (let k = 0; k < dim; k += 1) mean[k] /= n;
 
   // Второй проход: убираем общее направление и нормируем строки.
   // Центрированные строки сразу единичные, поэтому invNorms = 1.
   for (let i = 0; i < n; i += 1) {
-    const r = rows[i];
     const off = i * dim;
     let norm = 0;
     if (mean) {
@@ -78,22 +85,6 @@ export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
     } else {
       invNorms[i] = 0;
     }
-    meta[i] = {
-      id: r.id,
-      artist: r.artist,
-      title: r.title,
-      album: r.album,
-      preview_url: r.preview_url,
-      cover_url: r.cover_url,
-      deezer_id: r.deezer_id,
-      popularity: r.popularity,
-      genre: r.genre,
-      tag: r.tag,
-      // Место в живом чарте: 0 — не тренд. Нужно выдаче для пометки «в топе».
-      trend_rank: Number(r.trend_rank) || 0,
-      // Год выпуска: 0 — неизвестен. По нему фильтруют станции эр.
-      release_year: Number(r.release_year) || 0,
-    };
   }
 
   const data = { stamp, ids, dim, mat, invNorms, meta, count: n, at: Date.now(), mean, centered: Boolean(mean) };
@@ -144,6 +135,24 @@ export function cosineAt(m, i, vec) {
   }
   if (nb === 0) return 0;
   return (dot * m.invNorms[i]) / Math.sqrt(nb);
+}
+
+// Профиль общий для всех строк. Сохраняем порядок сложения и точность Number.
+export function profileCosine(m, vec) {
+  const values = new Float64Array(m.dim);
+  let norm = 0;
+  for (let k = 0; k < m.dim; k++) {
+    const b = values[k] = Number(vec[k]) || 0;
+    norm += b * b;
+  }
+  norm = Math.sqrt(norm);
+  const { mat, dim, invNorms } = m;
+  return i => {
+    let dot = 0;
+    const off = i * dim;
+    for (let k = 0; k < dim; k++) dot += mat[off + k] * values[k];
+    return norm === 0 ? 0 : (dot * invNorms[i]) / norm;
+  };
 }
 
 /** Косинус между двумя строками матрицы. */

@@ -127,10 +127,14 @@ export function hasTorch({ root = ROOT } = {}) {
 }
 
 /** Есть ли ONNX-модель: без неё CPU-путь тоже не заработает. */
-export function hasOnnxModel({ root = ROOT } = {}) {
-  try {
-    return fs.statSync(path.join(root, 'embedder', 'models', 'audio.onnx')).isFile()
-  } catch { return false }
+export function hasOnnxModel({ root = ROOT, data = DATA_DIR } = {}) {
+  const candidates = [
+    path.join(data, 'models', 'onnx-v1', 'audio.onnx'),
+    path.join(root, 'embedder', 'models', 'audio.onnx'),
+  ]
+  return candidates.some((p) => {
+    try { return fs.statSync(p).isFile() } catch { return false }
+  })
 }
 
 /** Сколько места на диске, ГБ. statfs есть с Node 18; на сбое — null, а не 0. */
@@ -162,7 +166,7 @@ export function detectHardware(opts = {}) {
     torch: opts.torch !== undefined ? opts.torch : hasTorch(),
     // Веса MuQ в поставку не входят: без них torch-путь не поднимется.
     weights: opts.weights !== undefined ? opts.weights : hasWeights({ root: opts.root || ROOT }),
-    onnx: opts.onnx !== undefined ? opts.onnx : hasOnnxModel(),
+    onnx: opts.onnx !== undefined ? opts.onnx : hasOnnxModel({ root: opts.root || ROOT, data: opts.data || DATA_DIR }),
     ffmpeg: opts.ffmpeg !== undefined ? opts.ffmpeg : Boolean(detectFfmpeg()),
     disk: opts.disk || detectDisk(),
   }

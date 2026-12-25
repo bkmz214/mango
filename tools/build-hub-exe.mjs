@@ -53,6 +53,11 @@ export async function bundle({ root = ROOT, tmp = TMP, entry = ENTRY } = {}) {
   fs.mkdirSync(tmp, { recursive: true })
   const file = path.join(tmp, 'hub-bundle.mjs')
   await build({
+    input: path.join(root, 'tools', 'wave-rank-worker.mjs'),
+    platform: 'node', external: [/^node:/],
+    output: { file: path.join(tmp, 'wave-rank.mjs'), format: 'esm', codeSplitting: false, banner: BANNER },
+  })
+  await build({
     input: entry,
     platform: 'node',
     external: [/^node:/],
@@ -60,7 +65,8 @@ export async function bundle({ root = ROOT, tmp = TMP, entry = ENTRY } = {}) {
       file,
       format: 'esm',
       codeSplitting: false,
-      banner: BANNER,
+      // Run before any bundled application initializer, including config migration.
+      banner: BANNER + '\n' + fs.readFileSync(path.join(ROOT, 'tools', 'hub-test-mode.mjs'), 'utf8'),
     },
   })
   return file
@@ -78,7 +84,9 @@ export function sea(bundleFile, out, { root = ROOT, tmp = TMP } = {}) {
       fail('exe занят: закрой запущенный ' + path.basename(out) + ' и повтори')
     }
   }
-  fs.writeFileSync(cfgFile, JSON.stringify(seaConfig({ main: bundleFile, output: out }), null, 2) + '\n')
+  const config = seaConfig({ main: bundleFile, output: out })
+  config.assets = { 'wave-rank.mjs': path.join(tmp, 'wave-rank.mjs') }
+  fs.writeFileSync(cfgFile, JSON.stringify(config, null, 2) + '\n')
   const r = spawnSync(process.execPath, ['--build-sea=' + cfgFile], { cwd: root, encoding: 'utf8' })
   if (r.status !== 0) fail('node --build-sea упал:\n' + (r.stderr || r.stdout || '').trim())
   if (!fs.existsSync(out)) fail('exe не появился: ' + out)

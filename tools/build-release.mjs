@@ -81,7 +81,7 @@ function checkResources() {
   }
   if (missing.length) {
     fail('в поставке нет:\n  ' + missing.join('\n  ') + '\n\nЧем добрать:\n' +
-      '  bin/, embedder/models/  → node tools/fetch-runtime.mjs (+ get-model-weights.ps1)\n' +
+      '  bin/                  → node tools/fetch-runtime.mjs\n' +
       '  build/mango-hub.exe     → node tools/build-hub-exe.mjs\n' +
       '  build/embedder/…        → node tools/build-embedder-exe.mjs\n' +
       '  navidrome.exe           → node tools/fetch-navidrome.mjs')
@@ -110,7 +110,6 @@ function installerFreshness() {
     path.join(ROOT, 'build', 'mango-hub.exe'),
     path.join(ROOT, 'build', 'embedder', 'mango-embedder', 'mango-embedder.exe'),
     path.join(ROOT, 'bin', 'ffmpeg.exe'),
-    path.join(ROOT, 'embedder', 'models', 'audio.onnx'),
     ROOT, // корень: сюда копируется MangoMusic.exe
   ]
   let newest = 0
@@ -147,7 +146,10 @@ function main() {
   // и сам добавляет нужные фичи cargo. Отдельный `cargo build` здесь — лишняя
   // полная перекомпиляция, поэтому его нет.
   step('приложение и установщик (tauri build, это долго)')
-  run('npx', ['tauri', 'build', ...(NO_INSTALLER ? ['--no-bundle'] : [])], {
+  // Вызываем локальный CLI Tauri напрямую через текущий node: на Windows npx — .cmd,
+  // а в части окружений npx вообще сломан; фичи и beforeBuildCommand у tauri build те же.
+  const tauriCli = path.join(ROOT, 'web', 'node_modules', '@tauri-apps', 'cli', 'tauri.js')
+  run(process.execPath, [tauriCli, 'build', ...(NO_INSTALLER ? ['--no-bundle'] : [])], {
     cwd: path.join(ROOT, 'web'),
     env: buildEnv(),
   })
