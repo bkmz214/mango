@@ -1,0 +1,65 @@
+/* Фирменный селект Mango Music: тихий каркас, цвет только в выбранном/фокусе. */
+.sm-select-wrap { position: relative; display: inline-block; min-width: 200px; }
+.sm-select-btn {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 42px;
+  padding: 0 12px 0 14px; border-radius: 12px;
+  background: var(--card); border: 1px solid var(--line-2);
+  color: var(--txt); font: inherit; font-size: 14px; font-weight: 500;
+  text-align: left; cursor: pointer;
+  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+}
+.sm-select-btn:hover:not(:disabled) { background: var(--card-hi); border-color: color-mix(in srgb, var(--accent) 38%, var(--line-2)); }
+.sm-select-wrap.sm-open .sm-select-btn {
+  background: var(--card-hi); border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.sm-select-btn:disabled { opacity: .5; cursor: not-allowed; }
+.sm-select-btn:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
+.sm-select-icon { display: inline-flex; align-items: center; color: var(--accent); flex: none; }
+.sm-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sm-placeholder { color: var(--txt-2); }
+.sm-chevron { flex: none; color: var(--txt-2); transition: transform 180ms var(--ease), color 180ms var(--ease); }
+.sm-open .sm-chevron { transform: rotate(180deg); color: var(--accent); }
+
+.sm-menu {
+  position: absolute; z-index: 320; top: calc(100% + 6px); left: 0;
+  width: 100%; min-width: 100%; max-width: calc(100vw - 24px);
+  background: color-mix(in srgb, var(--card) 94%, #ffffff 6%);
+  border: 1px solid var(--line-2); border-radius: 14px;
+  box-shadow: 0 22px 48px -18px rgba(0, 0, 0, .78), 0 0 0 1px rgba(0, 0, 0, .2);
+  overflow: hidden;
+  transform-origin: top center;
+  animation: smMenuIn 165ms var(--ease) both;
+}
+.sm-menu-up { top: auto; bottom: calc(100% + 6px); transform-origin: bottom center; }
+.sm-menu-right { left: auto; right: 0; }
+@keyframes smMenuIn {
+  from { opacity: 0; transform: translateY(-4px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+.sm-search {
+  display: flex; align-items: center; gap: 8px; padding: 9px 12px;
+  border-bottom: 1px solid var(--line); color: var(--txt-3);
+}
+.sm-search input { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--txt); font: inherit; font-size: 13px; }
+.sm-search input::placeholder { color: var(--txt-3); }
+.sm-options { max-height: 256px; overflow-y: auto; padding: 5px; display: flex; flex-direction: column; gap: 2px; }
+.sm-option {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px;
+  padding: 7px 10px; border-radius: 9px; text-align: left; cursor: pointer;
+  color: var(--txt); font: inherit; font-size: 13.5px;
+  transition: background 110ms ease;
+}
+.sm-option.sm-active { background: rgba(255, 255, 255, .065); }
+.sm-option.sm-selected { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.sm-option.sm-selected.sm-active { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.sm-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sm-option-hint { flex: none; font-size: 12px; color: var(--txt-3); font-variant-numeric: tabular-nums; }
+.sm-check { flex: none; color: var(--accent); animation: smCheckIn 160ms var(--ease) both; }
+@keyframes smCheckIn { from { transform: scale(.5); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+.sm-empty { padding: 12px; text-align: center; font-size: 13px; color: var(--txt-3); }
+
+@media (prefers-reduced-motion: reduce) {
+  .sm-menu, .sm-check { animation: none; }
+  .sm-chevron { transition: none; }
+}

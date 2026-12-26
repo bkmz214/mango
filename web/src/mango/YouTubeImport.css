@@ -82,11 +82,12 @@
   .yt-actions .btn { flex: 1 1 auto; }
   .yt-choices form.yt-line { flex-wrap: wrap; }
 }
-.yt-playlist select { flex: 0 1 280px; }
+.yt-playlist .yt-target-select { flex: 0 1 300px; min-width: 220px; }
 .yt-playlist input { flex: 1 1 240px; }
 .yt-playlist .btn { flex: 0 0 auto; white-space: nowrap; }
 @container (max-width: 520px) {
-  .yt-playlist select, .yt-playlist input, .yt-playlist .btn { flex: 1 1 100%; }
+  .yt-playlist .yt-target-select, .yt-playlist input, .yt-playlist .btn { flex: 1 1 100%; }
+  .yt-playlist .yt-target-select { min-width: 0; }
 }
 @container (max-width: 400px) {
   .yt-tabs button { padding: 8px; }

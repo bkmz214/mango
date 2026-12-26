@@ -1,9 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { ArrowLeft, ArrowRight, Check, CheckCircle2, Disc3, ExternalLink, Link2, Music2, Play, Plus, Search, X } from 'lucide-react';
 import './onboarding.css';
+import SelectMenu from './SelectMenu';
 import ProfileBackup from './ProfileBackup';
 import FirstRunHardware from './FirstRunHardware';
 import { hubCall, ymLogin, ymStatus } from '../api';
 import { previewYandex, transferYandex } from './yandexTransfer';
+
+function pluralRu(n: number, one: string, few: string, many: string): string {
+  const m10 = Math.abs(n) % 10;
+  const m100 = Math.abs(n) % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
+  return many;
+}
+
+/** Спокойный оттенок жанра: живой цвет только внутри плитки, каркас остаётся тёмным. */
+function genreTone(label: string): string {
+  const s = label.toLowerCase();
+  if (/фонк|хард|дрифт|рейв|дабстеп|драм|брейк/.test(s)) return '#f47c92';
+  if (/хаус|техно|электрон|дип|транс|псай|idm|electro/.test(s)) return '#67c6f7';
+  if (/рэп|реп|хип|трэп|хипхоп|русск/.test(s)) return '#f2a65a';
+  if (/рок|альт|инди|метал|панк|гранж/.test(s)) return '#a9d982';
+  if (/джаз|блюз|чилл|lo-?fi|лоуфай|соул|r&b/.test(s)) return '#c5a8ff';
+  if (/поп|шансон|клуб/.test(s)) return '#f7b2d0';
+  return '#a78bfa';
+}
+
+function waveBars(seed: number): number[] {
+  const base = [7, 13, 18, 11, 16, 9];
+  return [0, 1, 2, 3, 4].map(i => base[(seed + i * 2) % base.length]);
+}
 
 export type OnboardingChoice = { clusterIds: number[]; artists: string[]; trackIds?: number[]; likedIds?: number[]; playlistIds?: number[] };
 type Track = ClusterSample & { preview?: string; cover?: string };
@@ -208,6 +235,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
     setDraft('');
     setSugg([]);
     setSuggIdx(-1);
+    setSuggOpen(false);
   }, [draft]);
 
   /** Выбрать подсказку из каталога. */
@@ -219,6 +247,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
     setSugg([]);
     setSuggIdx(-1);
     inputRef.current?.focus();
+    setSuggOpen(false);
   }, []);
 
   // Популярное в каталоге — показываем, пока поле пустое.
@@ -312,12 +341,6 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
     return clusters.filter((c) => c.label.toLowerCase().includes(q) || (c.tag || '').toLowerCase().includes(q));
   }, [clusters, tileQuery]);
 
-  const counter = useMemo(() => {
-    const n = selected.length;
-    if (MIN_CLUSTERS > 0 && n < MIN_CLUSTERS) return `Выбрано ${n}. Нужно минимум ${MIN_CLUSTERS}, максимум ${MAX_CLUSTERS}.`;
-    return `Выбрано ${n} из ${MAX_CLUSTERS}. Можно переходить дальше.`;
-  }, [selected.length, MIN_CLUSTERS]);
-
   function go(next: typeof step) { preview.current?.pause(); setError(null); setStep(next) }
   function submitChoice() {
     if (firstRun && hardware === 'pending') {
@@ -329,7 +352,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   const hasChoice = !!(selected.length || artists.length || picks.length || likedIds.length || playlistIds.length);
   return (
     <div className="onb" role="dialog" aria-modal="true" aria-label={restoring ? 'Восстановление профиля' : hardware === 'visible' ? 'Режим анализа' : undefined} aria-labelledby={restoring || hardware === 'visible' ? undefined : 'onb-title'} onKeyDown={e => e.stopPropagation()}>
-      <div className={`onb-panel${welcome || busy ? ' onb-centered' : ''}`}>
+      <div className={`onb-panel${welcome || busy ? ' onb-centered' : step !== 1 ? ' onb-panel-narrow' : ''}`}>
         {(welcome || busy) && <img className="onb-logo" src="/logo.png" alt="" width={80} height={80} />}
         {restoring ? <ProfileBackup onBack={() => setRestoring(false)} /> : hardware === 'visible' ? (
           <FirstRunHardware onContinue={() => { setHardware('done'); void finish(artists) }} />
@@ -347,16 +370,86 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
           {'__TAURI_INTERNALS__' in window && <div className="onb-row">
             <button className="onb-btn" onClick={() => setRestoring(true)}>Восстановить профиль из .mango</button>
           </div>}</>}
-        {step === 4 && <><h1 id="onb-title" className="onb-title">Яндекс Музыка</h1>
-          {login.authed && login.state !== 'expired' ? <><p className="onb-sub">Выбери плейлист или вставь ссылку. Добавим без скачивания. Уже добавленные списки не заменяем.</p>
-            {lists.length > 0 && <select aria-label="Коллекция Яндекс Музыки" className="onb-input" value={link} onChange={e => setLink(e.target.value)}><option value="">Выбрать из коллекции</option>{lists.map(l => <option key={l.url} value={l.url}>{l.title}</option>)}</select>}
-            <input className="onb-input" placeholder="Ссылка на плейлист" value={link} onChange={e => setLink(e.target.value)} />
-            <button className="onb-btn" disabled={!link.trim()} onClick={importList}>Добавить плейлист</button>
-            {imported.map(title => <p key={title}>Добавлено: {title}</p>)}
-            {hasChoice && <button className="onb-btn onb-btn-primary" onClick={submitChoice}>Собрать волну</button>}</> : <>
-            <button className="onb-btn" onClick={async () => { const r = await ymLogin(); if (r.error) setError('Не удалось войти. Попробуйте ещё раз.'); else setLogin({ authed: !!r.already, code:r.code, url:r.url }) }}>Получить код</button>
-            {login.code && <p>{login.code} <a href={login.url} target="_blank" rel="noreferrer">Войти в Яндекс</a></p>}</>}
-          <button className="onb-link" onClick={() => go(1)}>Уточнить вручную</button></>}
+        {step === 4 && <div className="onb-ym-wrap">
+          <header className="onb-head">
+            <div>
+              <p className="onb-kicker">Перенос коллекции</p>
+              <h1 id="onb-title" className="onb-title">Яндекс Музыка</h1>
+              <p className="onb-sub">Выбери плейлист или вставь ссылку. Добавим без скачивания. Уже добавленные списки не заменяем.</p>
+            </div>
+            <span className="onb-ym-mark" aria-hidden="true"><Disc3 size={22} strokeWidth={1.6} /></span>
+          </header>
+          {login.authed && login.state !== 'expired' ? (
+            <div className="onb-ym">
+              <div className="onb-ym-card">
+                {lists.length > 0 && (
+                  <div className="onb-field-group">
+                    <span className="onb-label">Плейлист из коллекции</span>
+                    <SelectMenu
+                      ariaLabel="Коллекция Яндекс Музыки"
+                      className="onb-select"
+                      icon={<Music2 size={16} strokeWidth={1.8} />}
+                      placeholder="Выбрать из коллекции"
+                      value={lists.some(l => l.url === link) ? link : ''}
+                      options={lists.map(l => ({ value: l.url, label: l.title, hint: l.liked ? 'Лайки' : undefined }))}
+                      onChange={setLink}
+                    />
+                  </div>
+                )}
+                {lists.length > 0 && <div className="onb-or" aria-hidden="true"><span>или вставь ссылку</span></div>}
+                <div className="onb-url-box">
+                  <Link2 size={17} strokeWidth={1.8} className="onb-url-icon" aria-hidden="true" />
+                  <input
+                    placeholder="Ссылка на плейлист"
+                    aria-label="Ссылка на плейлист"
+                    value={link}
+                    onChange={e => setLink(e.target.value)}
+                  />
+                  {link && <button type="button" className="onb-url-clear" aria-label="Очистить ссылку" onClick={() => setLink('')}><X size={14} strokeWidth={2} /></button>}
+                </div>
+                <div className="onb-ym-actions">
+                  <button type="button" className="onb-btn onb-btn-primary" disabled={!link.trim()} onClick={importList}><Plus size={17} strokeWidth={2.2} />Добавить плейлист</button>
+                  <button type="button" className="onb-btn onb-btn-ghost" onClick={() => go(1)}>Уточнить вручную</button>
+                </div>
+                {imported.length > 0 && (
+                  <ul className="onb-imported" aria-label="Добавленные плейлисты">
+                    {imported.map(title => (
+                      <li key={title} className="onb-imported-item">
+                        <CheckCircle2 size={18} strokeWidth={2} className="onb-imported-ic" aria-hidden="true" />
+                        <span>{title}</span>
+                        <em>Добавлено</em>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <footer className="onb-foot">
+                <p className="onb-counter">{hasChoice ? 'Коллекция выбрана — можно собрать волну.' : 'Можно перенести несколько плейлистов подряд.'}</p>
+                {hasChoice && (
+                  <div className="onb-row">
+                    <button type="button" className="onb-btn onb-btn-primary" onClick={submitChoice}>Собрать волну<ArrowRight size={16} strokeWidth={2} /></button>
+                  </div>
+                )}
+              </footer>
+            </div>
+          ) : (
+            <div className="onb-ym">
+              <div className="onb-ym-card onb-ym-login">
+                <p className="onb-sub">Войди в аккаунт Яндекса, чтобы забрать лайки и плейлисты в Mango Music.</p>
+                <div className="onb-row">
+                  <button type="button" className="onb-btn onb-btn-primary" onClick={async () => { const r = await ymLogin(); if (r.error) setError('Не удалось войти. Попробуйте ещё раз.'); else setLogin({ authed: !!r.already, code:r.code, url:r.url }) }}>Получить код</button>
+                  <button type="button" className="onb-btn onb-btn-ghost" onClick={() => go(1)}>Уточнить вручную</button>
+                </div>
+                {login.code && (
+                  <div className="onb-ym-code">
+                    <code>{login.code}</code>
+                    {login.url && <a href={login.url} target="_blank" rel="noreferrer">Войти в Яндекс<ExternalLink size={14} strokeWidth={1.8} /></a>}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>}
         {(step === 1 || step === 2) &&
         <header className="onb-head">
           <div>
@@ -370,6 +463,11 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                 : 'Артист или группа — выбери из подсказок или впиши сам. Шаг можно пропустить.'}
             </p>
           </div>
+          <ol className="onb-steps" aria-label={`Шаг ${step} из 3`}>
+            {['Жанры', 'Артисты', 'Песни'].map((label, i) => (
+              <li key={label} className={`onb-step${step === i + 1 ? ' on' : ''}`}><i>{i + 1}</i><span>{label}</span></li>
+            ))}
+          </ol>
         </header>}
 
         {step === 1 && status === 'loading' && (
@@ -402,29 +500,31 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
         {step === 1 && status === 'ready' && (
           <>
             <div className="onb-search">
-              <input
-                className="onb-input onb-search-input"
-                type="search"
-                value={tileQuery}
-                onChange={(e) => setTileQuery(e.target.value)}
-                placeholder="Поиск жанра — фонк, хаус, хардстайл…"
-                aria-label="Поиск по подборкам"
-              />
+              <div className="onb-search-box">
+                <Search size={16} strokeWidth={1.8} aria-hidden="true" />
+                <input
+                  type="text"
+                  value={tileQuery}
+                  onChange={(e) => setTileQuery(e.target.value)}
+                  placeholder="Поиск жанра — фонк, хаус, хардстайл…"
+                  aria-label="Поиск по подборкам"
+                />
+                {tileQuery && <button type="button" className="onb-url-clear" aria-label="Сбросить поиск" onClick={() => setTileQuery('')}><X size={14} strokeWidth={2} /></button>}
+              </div>
               {tileQuery ? (
-                <button type="button" className="onb-link" onClick={() => setTileQuery('')}>
-                  Сбросить
-                </button>
+                <span className="onb-count-pill">{visibleTiles.length} из {clusters.length}</span>
               ) : (
-                <span className="onb-hint">{clusters.length} подборок</span>
+                <span className="onb-count-pill">{clusters.length} подборок</span>
               )}
             </div>
             {visibleTiles.length === 0 && (
               <p className="onb-hint">Ничего не нашлось. Сбросьте поиск или впишите артиста на следующем шаге.</p>
             )}
             <div className="onb-grid" role="group" aria-label="Подборки">
-              {visibleTiles.map((c) => {
+              {visibleTiles.map((c, idx) => {
                 const on = selected.includes(c.id);
                 const disabled = !on && selected.length >= MAX_CLUSTERS;
+                const tone = genreTone(c.label);
                 return (
                   <button
                     type="button"
@@ -434,21 +534,51 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                     aria-label={`${c.label}, треков: ${c.count}`}
                     disabled={disabled}
                     onClick={() => toggle(c.id)}
+                    style={{ '--tone': tone, '--i': Math.min(idx, 28) } as CSSProperties}
                   >
-                    {on && <span className="onb-tick" aria-hidden="true" />}
+                    <span className="onb-tile-top">
+                      <span className="onb-eq" aria-hidden="true">
+                        {waveBars(c.id).map((h, bar) => <i key={bar} style={{ height: h }} />)}
+                      </span>
+                      <span className="onb-check" aria-hidden="true">
+                        <svg viewBox="0 0 16 16" width="11" height="11"><path d="M3.4 8.3l2.9 2.9 6.3-6.6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                      </span>
+                    </span>
                     <span className="onb-tile-label">{c.label}</span>
+                    {c.count > 0 && <span className="onb-tile-meta">{c.count.toLocaleString('ru-RU')} {pluralRu(c.count, 'трек', 'трека', 'треков')}</span>}
                   </button>
                 );
               })}
             </div>
+            {selected.length > 0 && (
+              <div className="onb-picked" aria-label="Выбранные жанры">
+                {selected.map(id => {
+                  const c = clusters.find(x => x.id === id);
+                  return (
+                    <button type="button" key={id} className="onb-pick-chip" onClick={() => toggle(id)}>
+                      {c?.label || `Жанр ${id}`}<X size={13} strokeWidth={2.2} aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <footer className="onb-foot">
-              <p className="onb-counter" aria-live="polite">
-                {counter}
-              </p>
+              <div className="onb-counter-box">
+                <p className="onb-counter" aria-live="polite">
+                  {MIN_CLUSTERS > 0 && selected.length < MIN_CLUSTERS
+                    ? `Выбрано ${selected.length} · нужно минимум ${MIN_CLUSTERS}`
+                    : selected.length
+                      ? `Выбрано ${selected.length} из ${MAX_CLUSTERS}`
+                      : 'Пока ничего не выбрано — можно просто идти дальше'}
+                </p>
+                <span className="onb-meter" aria-hidden="true">
+                  {Array.from({ length: MAX_CLUSTERS }, (_, i) => <i key={i} className={i < selected.length ? 'on' : ''} />)}
+                </span>
+              </div>
               <div className="onb-row">
-                <button type="button" className="onb-link" onClick={() => setStep(2)}>
-                  Ничего не подходит — введу артистов сам
+                <button type="button" className="onb-btn onb-btn-ghost" onClick={() => setStep(2)}>
+                  Ввести артистов сам
                 </button>
                 <button
                   type="button"
@@ -456,7 +586,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                   disabled={!canNext}
                   onClick={() => setStep(2)}
                 >
-                  Далее
+                  Далее<ArrowRight size={16} strokeWidth={2} />
                 </button>
               </div>
             </footer>
@@ -569,18 +699,45 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
             </footer>
           </>
         )}
-        {step === 3 && <><p className="onb-kicker">Шаг 3 из 3</p><h1 id="onb-title" className="onb-title">Какие песни тебе нравятся?</h1>
-          <p className="onb-sub">Выбери до 10 записей. Можно продолжить без песен.</p>
-          <input className="onb-input" placeholder="Поиск песни или исполнителя" value={query} onChange={e => setQuery(e.target.value)} />
-          <div style={{overflowY:'auto', maxHeight:'38vh'}}>{[...picks, ...tracks.filter(t => !picks.some(p => p.id === t.id))].map(t => {
-            const picked = picks.some(p => p.id === t.id);
-            return <div key={t.id} className="onb-row">{t.cover && <img src={t.cover} width={36} height={36} alt="" />}
-              <button className="onb-btn" aria-pressed={picked} disabled={!picked && picks.length >= 10} onClick={() => setPicks(picked ? picks.filter(p => p.id !== t.id) : [...picks, t])}>{picked ? '✓ ' : ''}{t.artist} — {t.title}</button>
-              {t.preview && <button className="onb-link" onClick={() => { const old = preview.current; old?.pause(); if (old?.src === t.preview) { preview.current = null; return } const audio = new Audio(t.preview); preview.current = audio; void audio.play().catch(() => setError('Фрагмент недоступен')) }}>Фрагмент</button>}</div>
-          })}</div><div className="onb-row"><button className="onb-btn" onClick={() => go(2)}>Назад</button><button className="onb-btn onb-btn-primary" disabled={!hasChoice} onClick={submitChoice}>Собрать волну</button></div></>}
+        {step === 3 && <>
+          <header className="onb-head">
+            <div>
+              <p className="onb-kicker">Шаг 3 из 3</p>
+              <h1 id="onb-title" className="onb-title">Какие песни тебе нравятся?</h1>
+              <p className="onb-sub">Выбери до 10 записей. Можно продолжить без песен.</p>
+            </div>
+            <ol className="onb-steps" aria-label="Шаг 3 из 3">
+              {['Жанры', 'Артисты', 'Песни'].map((label, i) => (
+                <li key={label} className={`onb-step${i === 2 ? ' on' : ''}`}><i>{i + 1}</i><span>{label}</span></li>
+              ))}
+            </ol>
+          </header>
+          <div className="onb-search">
+            <div className="onb-search-box">
+              <Search size={17} strokeWidth={1.9} aria-hidden="true" />
+              <input type="text" placeholder="Поиск песни или исполнителя" aria-label="Поиск песни или исполнителя" value={query} onChange={e => setQuery(e.target.value)} />
+              {query && <button type="button" className="onb-search-clear" aria-label="Очистить поиск" onClick={() => setQuery('')}><X size={14} strokeWidth={2} /></button>}
+            </div>
+          </div>
+          <div className="onb-tracks" style={{overflowY:'auto', maxHeight:'min(44vh, 400px)'}}>
+            {[...picks, ...tracks.filter(t => !picks.some(p => p.id === t.id))].map(t => {
+              const picked = picks.some(p => p.id === t.id);
+              const togglePick = () => setPicks(picked ? picks.filter(p => p.id !== t.id) : [...picks, t]);
+              return <div key={t.id} className={`onb-track${picked ? ' on' : ''}`}>
+                {t.cover ? <img className="onb-track-cover" src={t.cover} width={44} height={44} alt="" /> : <span className="onb-track-cover onb-track-cover-empty"><Music2 size={18} strokeWidth={1.7} /></span>}
+                <button type="button" className="onb-track-pick" aria-pressed={picked} disabled={!picked && picks.length >= 10} onClick={togglePick}>{t.artist} — {t.title}</button>
+                {t.preview && <button type="button" className="onb-track-preview" onClick={() => { const old = preview.current; old?.pause(); if (old?.src === t.preview) { preview.current = null; return } const audio = new Audio(t.preview); preview.current = audio; void audio.play().catch(() => setError('Фрагмент недоступен')) }}><Play size={12} strokeWidth={2.2} />Фрагмент</button>}
+                <button type="button" className={`onb-check-btn${picked ? ' on' : ''}`} aria-label={picked ? `Убрать ${t.title}` : `Выбрать ${t.title}`} aria-pressed={picked} disabled={!picked && picks.length >= 10} onClick={togglePick}><Check size={15} strokeWidth={2.4} /></button>
+              </div>
+            })}
+          </div>
+          <footer className="onb-foot">
+            <p className="onb-counter">Выбрано песен: {picks.length} из 10</p>
+            <div className="onb-row"><button type="button" className="onb-btn" onClick={() => go(2)}>Назад</button><button type="button" className="onb-btn onb-btn-primary" disabled={!hasChoice} onClick={submitChoice}>Собрать волну<ArrowRight size={16} strokeWidth={2} /></button></div>
+          </footer></>}
         {error && <div className="onb-error" role="alert">{error}</div>}
-        <div className="onb-row">{step !== 0 && <button className="onb-link" onClick={() => go(0)}>К выбору способа</button>}
-        <button className="onb-link" onClick={() => onDone(null)}>Пропустить и начать слушать</button></div>
+        <div className="onb-bottom">{step !== 0 && <button type="button" className="onb-link onb-back-link" onClick={() => go(0)}><ArrowLeft size={14} strokeWidth={1.9} />К выбору способа</button>}
+        <button type="button" className="onb-link onb-skip-link" onClick={() => onDone(null)}>Пропустить и начать слушать</button></div>
         </>}
       </div>
     </div>

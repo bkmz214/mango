@@ -526,6 +526,7 @@ import { hubOnbStatus } from '../api'
 import UpgradeBanner from './UpgradeBanner'
 import HardwareSettings from './HardwareSettings'
 import ProfileBackup from './ProfileBackup'
+import SelectMenu from './SelectMenu'
 import Updates from './Updates'
 
 type Tab = 'wave' | 'search' | 'library' | 'playlists' | 'charts' | 'import'
@@ -4572,20 +4573,15 @@ export default function App2() {
                 </div>
                 {chartCountries.length > 0 && (
                   <div className="chart-controls">
-                  <label className="chart-country">Источник
-                    <select value={chartSource} onChange={e=>setChartSource(e.target.value)}>
-                      {['all',...availableCharts].map(s=><option key={s} value={s}>{chartNames[s]}</option>)}
-                    </select>
-                  </label>
-                  <label className="chart-country">Страна
-                    <select value={chartCountry} onChange={e => {
-                      const code=e.target.value
-                      if (!chartCountries.find(c=>c.code===code)?.sources?.includes(chartSource)) setChartSource('all')
-                      setChartCountry(code)
-                    }}>
-                      {chartCountries.map(c => <option key={c.code} value={c.code}>{c.name}</option>)}
-                    </select>
-                  </label>
+                    <div className="chart-country"><span>Источник</span>
+                      <SelectMenu ariaLabel="Источник" value={chartSource} options={['all',...availableCharts].map(s=>({value:s,label:chartNames[s]||s}))} onChange={setChartSource} />
+                    </div>
+                    <div className="chart-country"><span>Страна</span>
+                      <SelectMenu ariaLabel="Страна" value={chartCountry} options={chartCountries.map(c=>({value:c.code,label:c.name}))} onChange={code=>{
+                        if (!chartCountries.find(c=>c.code===code)?.sources?.includes(chartSource)) setChartSource('all')
+                        setChartCountry(code)
+                      }} />
+                    </div>
                   </div>
                 )}
               </header>
@@ -5372,12 +5368,18 @@ export default function App2() {
       {copyTo && (
         <>
           <div className="pick-back" onClick={() => setCopyTo(null)} />
-          <div className="pick-menu" role="menu" tabIndex={-1} aria-label="Добавить в другой плейлист" style={{ left: 300, top: 200 }} onKeyDown={menuNav}>
+          <div className="pick-menu pl-pick-menu" role="menu" tabIndex={-1} aria-label="Добавить в другой плейлист" style={{ left: 300, top: 200 }} onKeyDown={menuNav}>
             <div className="pick-head">Добавить в другой плейлист</div>
-            {pls.filter((p2) => p2.id !== copyTo.id).map((p2) => (
-              <button key={p2.id} className="pick-row" onClick={() => { const from = copyTo; setCopyTo(null); void copyPlaylistTo(from, p2) }}>{p2.name}</button>
-            ))}
-            {!pls.filter((p2) => p2.id !== copyTo.id).length && <div className="pick-empty">Других плейлистов нет</div>}
+            <div className="pick-list">
+              {pls.filter((p2) => p2.id !== copyTo.id).map((p2) => (
+                <button key={p2.id} className="pick-row" onClick={() => { const from = copyTo; setCopyTo(null); void copyPlaylistTo(from, p2) }}>
+                  <span className="pick-art" aria-hidden="true"><ListMusic size={15} strokeWidth={1.8} /></span>
+                  <span className="pick-name">{p2.name}</span>
+                  {p2.songCount != null && <span className="pick-count">{p2.songCount}</span>}
+                </button>
+              ))}
+              {!pls.filter((p2) => p2.id !== copyTo.id).length && <div className="pick-empty">Других плейлистов нет</div>}
+            </div>
           </div>
         </>
       )}
@@ -5385,13 +5387,23 @@ export default function App2() {
       {plPick && (
         <>
           <div className="pick-back" onClick={() => setPlPick(null)} />
-          <div className="pick-menu" ref={pickRef} role="menu" tabIndex={-1} aria-label="В плейлист" onKeyDown={menuNav} style={{ left: Math.min(plPickAt.x, Math.max(16, window.innerWidth - 250)), top: Math.min(plPickAt.y, Math.max(16, window.innerHeight - 130 - pls.length * 38)) }}>
+          <div className="pick-menu pl-pick-menu" ref={pickRef} role="menu" tabIndex={-1} aria-label="В плейлист" onKeyDown={menuNav} style={{ left: Math.min(plPickAt.x, Math.max(16, window.innerWidth - 272)), top: Math.min(plPickAt.y, Math.max(16, window.innerHeight - 150 - Math.min(pls.length, 8) * 46)) }}>
             <div className="pick-head">В плейлист</div>
-            {pls.map((p2) => (
-              <button key={p2.id} className="pick-row" onClick={() => addToChosen(p2, plPick)}>{p2.name}</button>
-            ))}
-            {!pls.length && <div className="pick-empty">Плейлистов пока нет</div>}
-            <button className="pick-row pick-new" onClick={() => { setPlPick(null); newPlaylist() }}>+ Новый плейлист</button>
+            <div className="pick-list">
+              {pls.map((p2) => (
+                <button key={p2.id} className="pick-row" onClick={() => addToChosen(p2, plPick)}>
+                  <span className="pick-art" aria-hidden="true"><ListMusic size={15} strokeWidth={1.8} /></span>
+                  <span className="pick-name">{p2.name}</span>
+                  {p2.songCount != null && <span className="pick-count">{p2.songCount}</span>}
+                </button>
+              ))}
+              {!pls.length && <div className="pick-empty">Плейлистов пока нет</div>}
+            </div>
+            <div className="ctx-sep" />
+            <button className="pick-row pick-new" onClick={() => { setPlPick(null); newPlaylist() }}>
+              <span className="pick-art pick-art-new" aria-hidden="true"><Plus size={15} strokeWidth={2.2} /></span>
+              <span className="pick-name">Новый плейлист</span>
+            </button>
           </div>
         </>
       )}

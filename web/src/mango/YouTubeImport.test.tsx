@@ -14,6 +14,7 @@ beforeEach(()=>{
   vi.mocked(hubDownload).mockClear().mockResolvedValue('job-1')
   vi.mocked(hubJobs).mockReset().mockResolvedValue([{id:'job-1',status:'done',log:'',title:''}])
   vi.mocked(getAllSongs).mockReset().mockResolvedValue([])
+  vi.mocked(searchSongs).mockReset().mockResolvedValue([])
   vi.mocked(addToPlaylist).mockReset().mockResolvedValue({})
   vi.mocked(addCatalogToPlaylist).mockReset().mockResolvedValue(undefined)
 })
@@ -221,14 +222,15 @@ it('очищает поисковую строку ручного поиска �
 })
 
 it('одиночная ссылка скачивает ролик напрямую в выбранный плейлист без разбора и каталога',async()=>{
-  const hex=Array.from('abcdefghijk',c=>c.charCodeAt(0).toString(16)).join('')
-  vi.mocked(getAllSongs).mockResolvedValue([{id:'nd-song-1',title:'NA LUNA',path:'C:/Music/nightfxrce - NA LUNA [yt-'+hex+'].mp3'} as any])
+  // В живом Navidrome song.path виртуальный («Артист/Альбом/Трек.mp3») без [yt-…].
+  vi.mocked(searchSongs).mockImplementation(async()=>[{id:'nd-song-1',title:'NA LUNA',artist:'nightfxrce, dvspair',path:'nightfxrce/NA LUNA/NA LUNA.mp3'} as any])
   vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({title:'nightfxrce, dvspair - NA LUNA (Official Video)',author_name:'Channel',thumbnail_url:'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg'})})))
   try {
     const onRefresh=vi.fn()
     render(<YouTubeImport playlists={[{id:'nd1',name:'Мой плейлист'},{id:'cat:c9',name:'Каталожный',source:'catalog'}]} onRefresh={onRefresh} visible />)
     fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://youtu.be/abcdefghijk'}})
-    fireEvent.change(screen.getByLabelText('Добавить в'),{target:{value:'nd1'}})
+    fireEvent.click(screen.getByLabelText('Добавить в'))
+    fireEvent.click(await screen.findByRole('option',{name:'Мой плейлист'}))
     fireEvent.click(screen.getByRole('button',{name:'Скачать и добавить'}))
     await waitFor(()=>expect(vi.mocked(addToPlaylist)).toHaveBeenCalledWith('nd1','nd-song-1'),{timeout:8000})
     expect(hubDownload).toHaveBeenCalledWith(expect.objectContaining({id:'yt:abcdefghijk',artist:'nightfxrce, dvspair',title:'NA LUNA'}))
@@ -236,12 +238,12 @@ it('одиночная ссылка скачивает ролик напряму
     expect(hubSearch).not.toHaveBeenCalled()
     expect(createPlaylist).not.toHaveBeenCalled()
     expect(onRefresh).toHaveBeenCalled()
+    expect(getAllSongs).not.toHaveBeenCalled()
   } finally { vi.unstubAllGlobals() }
 },12000)
 
 it('одиночная ссылка создаёт новый плейлист Navidrome и добавляет скачанный файл',async()=>{
-  const hex=Array.from('RDYrsBm8McM',c=>c.charCodeAt(0).toString(16)).join('')
-  vi.mocked(getAllSongs).mockResolvedValue([{id:'nd-new',title:'Track',path:'D:/Music/a - b [yt-'+hex+'].mp3'} as any])
+  vi.mocked(searchSongs).mockImplementation(async()=>[{id:'nd-new',title:'YouTube RDYrsBm8McM',artist:'YouTube',path:'YouTube/Track/Track.mp3'} as any])
   vi.mocked(createPlaylist).mockReset().mockResolvedValue({playlist:{id:'new-nd'}} as any)
   vi.stubGlobal('fetch',vi.fn(async()=>{throw new Error('oembed down')}))
   try {
@@ -253,6 +255,22 @@ it('одиночная ссылка создаёт новый плейлист N
     expect(hubDownload).toHaveBeenCalledWith(expect.objectContaining({id:'yt:RDYrsBm8McM'}))
   } finally { vi.unstubAllGlobals() }
 },12000)
+
+it('пропавшая из списка хаба джоба даёт ошибку, а не вечное ожидание',async()=>{
+  vi.useFakeTimers()
+  vi.stubGlobal('fetch',vi.fn(async()=>{throw new Error('offline')}))
+  vi.mocked(hubJobs).mockReset().mockResolvedValue([])
+  try {
+    const {downloadSingleVideo}=await import('./youtubeTransfer')
+    const p=downloadSingleVideo('abcdefghijk',{name:''},[],new AbortController().signal)
+    const check=expect(p).rejects.toThrow(/Загрузка пропала с сервера/)
+    await vi.advanceTimersByTimeAsync(17000)
+    await check
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
 
 it('ссылка на плейлист в режиме «Весь плейлист» идёт через разбор и не скачивает одиночный ролик',async()=>{
   vi.mocked(hubCall).mockReset().mockResolvedValueOnce('{"id":"pl"}').mockResolvedValueOnce(JSON.stringify({state:'done',result:{title:'Playlist',rows:[{index:0,label:'A — B'}]}}))

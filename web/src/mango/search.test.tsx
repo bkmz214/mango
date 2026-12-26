@@ -32,14 +32,21 @@ it('Популярное: источники зависят от страны и
   await start()
   await act(async()=>{fireEvent.click(screen.getByText('Популярное'))})
   const country=screen.getByLabelText(/Страна/)
-  const source=screen.getByLabelText(/Источник/) as HTMLSelectElement
-  expect(within(source).queryByText('Яндекс Музыка')).toBeNull()
-  await act(async()=>{fireEvent.change(country,{target:{value:'ru'}})})
-  expect(within(source).getByText('Яндекс Музыка')).toBeTruthy()
-  await act(async()=>{fireEvent.change(source,{target:{value:'yandex'}})})
+  const source=screen.getByLabelText(/Источник/)
+  const openMenu=async(el:HTMLElement)=>{ if(el.getAttribute('aria-expanded')!=='true') await act(async()=>{fireEvent.click(el)}) }
+  const closeMenu=async(el:HTMLElement)=>{ if(el.getAttribute('aria-expanded')==='true') await act(async()=>{fireEvent.keyDown(el,{key:'Escape'})}) }
+  await openMenu(source)
+  expect(screen.queryByRole('option',{name:'Яндекс Музыка'})).toBeNull()
+  await closeMenu(source)
+  await openMenu(country)
+  await act(async()=>{fireEvent.click(screen.getByRole('option',{name:'Россия'}))})
+  await openMenu(source)
+  expect(screen.getByRole('option',{name:'Яндекс Музыка'})).toBeTruthy()
+  await act(async()=>{fireEvent.click(screen.getByRole('option',{name:'Яндекс Музыка'}))})
   expect(document.querySelector('.chart-status')?.textContent).toBe('Яндекс Музыка')
-  await act(async()=>{fireEvent.change(country,{target:{value:'us'}})})
-  expect(source.value).toBe('all')
+  await openMenu(country)
+  await act(async()=>{fireEvent.click(screen.getByRole('option',{name:'США'}))})
+  expect(source.textContent).toContain('Общий')
   expect(document.querySelector('.chart-status')?.textContent).toBe('Apple Music, Shazam')
 })
 

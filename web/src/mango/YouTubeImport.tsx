@@ -1,7 +1,9 @@
 import {useEffect,useRef,useState} from 'react'
+import {ListMusic} from 'lucide-react'
 import {HUB_BASE, hubImg, hubYtStreamUrl, streamUrl, type HubMedia, type Playlist} from '../api'
 import {analyze,candidates,cleanLabel,commitRows,downloadSingleVideo,localPreviewId,matchRows,rankChoices,versionTags,yandexPreviewToRows,type PickRow,type Preview} from './youtubeTransfer'
 import {previewYandex} from './yandexTransfer'
+import SelectMenu from './SelectMenu'
 import './YouTubeImport.css'
 
 function clock(t:number) {
@@ -127,7 +129,7 @@ export function YouTubeImport({visible,playlists,onRefresh}:Props) {
       const vid=urlVideoId(input)!
       void run(async signal=>{
         setMessage('Узнаю ролик и скачиваю в MP3…')
-        const res=await downloadSingleVideo(vid,{id:target || undefined,name:name.trim()},playlists,signal)
+        const res=await downloadSingleVideo(vid,{id:target || undefined,name:name.trim()},playlists,signal,(text)=>{if(!signal.aborted)setMessage(text)})
         setMessage(`Готово: «${res.artist} — ${res.title}» скачан и добавлен в плейлист.`)
         setInput(''); onRefresh()
       })
@@ -216,14 +218,14 @@ export function YouTubeImport({visible,playlists,onRefresh}:Props) {
         </div>
       })}</div>
       <b>Добавить в плейлист</b>
-      <div className="yt-line yt-playlist"><select aria-label="Добавить в" value={target} disabled={busy || !!retry} onChange={e=>setTarget(e.target.value)}><option value="">+ Новый плейлист</option>{playlists.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select>
+      <div className="yt-line yt-playlist"><SelectMenu ariaLabel="Добавить в" className="yt-target-select" icon={<ListMusic size={16} strokeWidth={1.8}/>} value={target} disabled={busy || !!retry} options={[{value:'',label:'+ Новый плейлист',hint:'Создать'},...playlists.map(p=>({value:p.id,label:p.name,hint:p.songCount!=null?`${p.songCount} тр.`:(p.source==='catalog'?'Каталог':undefined)}))]} onChange={setTarget}/>
         {!target && <input aria-label="Название плейлиста" value={name} disabled={busy} onChange={e=>setName(e.target.value)}/>}
         <button className="btn btn-primary" disabled={busy || !count || (!target && !name.trim())} onClick={save}>{retry?'Повторить':'Импортировать'} · {count}</button>
       </div>
     </>}
     {directTrack && <>
       <b>Добавить в плейлист</b>
-      <div className="yt-line yt-playlist"><select aria-label="Добавить в" value={target} disabled={busy} onChange={e=>setTarget(e.target.value)}><option value="">+ Новый плейлист</option>{playlists.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select>
+      <div className="yt-line yt-playlist"><SelectMenu ariaLabel="Добавить в" className="yt-target-select" icon={<ListMusic size={16} strokeWidth={1.8}/>} value={target} disabled={busy} options={[{value:'',label:'+ Новый плейлист',hint:'Создать'},...playlists.map(p=>({value:p.id,label:p.name,hint:p.songCount!=null?`${p.songCount} тр.`:(p.source==='catalog'?'Каталог':undefined)}))]} onChange={setTarget}/>
         {!target && <input aria-label="Название плейлиста" value={name} disabled={busy} onChange={e=>setName(e.target.value)}/>}
       </div>
     </>}

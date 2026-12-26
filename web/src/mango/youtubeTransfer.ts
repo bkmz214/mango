@@ -1,4 +1,4 @@
-import {addCatalogToPlaylist, addToPlaylist, createPlaylist, getAllSongs, hubCall, hubDownload, hubJobs, hubSearch, hubSearchSC, hubSearchYT, playlistSongs, searchSongs, type HubMedia, type Playlist} from '../api'
+import {addCatalogToPlaylist, addToPlaylist, createPlaylist, hubCall, hubDownload, hubJobs, hubSearch, hubSearchSC, hubSearchYT, playlistSongs, searchSongs, type HubMedia, type Playlist} from '../api'
 
 type Row = {index:number; label:string; seconds?:number; duration?:number; issue?:string; manual?:boolean; videoId?:string}
 export type Preview = {title:string; cover?:string; duration?:number; videoId?:string; rows:Row[]}
@@ -283,12 +283,13 @@ export async function commitRows(rows:PickRow[],target:Target,signal:AbortSignal
 // Одиночная ссылка на ролик: качаем строго этот videoId (yt:<id>) в MP3 без
 // разбора глав и без подбора совпадений в каталоге, затем кладём локальный файл
 // в выбранный плейлист (Navidrome или каталожный).
-export async function downloadSingleVideo(videoId:string,target:{id?:string;name:string},playlists:Playlist[],signal:AbortSignal) {
+export async function downloadSingleVideo(videoId:string,target:{id?:string;name:string},playlists:Playlist[],signal:AbortSignal,onStatus?:(text:string)=>void) {
   signal.throwIfAborted()
   const watchUrl='https://www.youtube.com/watch?v='+videoId
   let rawTitle='YouTube '+videoId, author='', cover=`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
   try {
-    const res=await fetch('https://www.youtube.com/oembed?url='+encodeURIComponent(watchUrl)+'&format=json',{signal})
+    // Таймаут 8 с: зависший внешний запрос к oEmbed не должен держать кнопку вечно.
+    const res=await fetch('https://www.youtube.com/oembed?url='+encodeURIComponent(watchUrl)+'&format=json',{signal:AbortSignal.any([signal,AbortSignal.timeout(8000)])})
     if(res.ok) {
       const data=await res.json()
       if(typeof data.title==='string'&&data.title.trim()) rawTitle=data.title.trim()
@@ -301,24 +302,43 @@ export async function downloadSingleVideo(videoId:string,target:{id?:string;name
   const parts=clean.split(/\s+[-–—]\s+/)
   const artist=parts.length>=2?parts.shift()||author||'YouTube':author||'YouTube'
   const title=parts.length?parts.join(' — '):clean
+  onStatus?.('Скачиваю ролик в MP3…')
   const jobId=await hubDownload({id:'yt:'+videoId,title,artist,cover})
+  const deadline=Date.now()+10*60*1000
+  let missing=0
   for(;;) {
     signal.throwIfAborted()
     await new Promise(resolve=>setTimeout(resolve,1000))
     const jobs=await hubJobs()
     const job=jobs.find(j=>j.id===jobId)
+    if(job) {
+      missing=0
+      onStatus?.(job.progress ? `Скачиваю ролик · ${Math.round(job.progress)}%` : job.log || 'Скачиваю ролик в MP3…')
+    } else if(++missing>=15) {
+      // Хаб перезапустился и потерял джобу — раньше здесь крутилось вечное ожидание.
+      throw new Error('Загрузка пропала с сервера (вероятно, хаб перезапускался). Повторите попытку.')
+    }
+    if(Date.now()>deadline) throw new Error('Скачивание заняло слишком много времени. Проверьте соединение и повторите попытку.')
     if(job?.status==='done') break
     if(job?.status==='error') throw new Error(job.log || 'Не удалось скачать ролик')
   }
-  // Navidrome подхватывает файл после scanLibrary с небольшой задержкой.
-  // Ищем строго по hex-суффиксу videoId — так исключаем чужие файлы с тем же именем.
-  const hex=Array.from(videoId,c=>c.charCodeAt(0).toString(16)).join('')
+  // Хаб пишет в ID3-теги ровно наши title и artist. Поле path в Subsonic — виртуальное
+  // («Артист/Альбом/Название.mp3») без суффикса « [yt-…]», поэтому ищем через search3
+  // по тегам: один запрос вместо перебора всех альбомов через getAllSongs.
+  const wantA=normal(artist), wantT=normal(title)
+  const query=title.slice(0,120)
+  onStatus?.('Добавляю скачанный файл в медиатеку…')
   let songId: string|undefined
-  for(let attempt=0;attempt<12;attempt++) {
+  for(let attempt=0;attempt<20;attempt++) {
     signal.throwIfAborted()
     try {
-      const all=await getAllSongs()
-      songId=all.find(s=>s.path?.endsWith(` [yt-${hex}].mp3`))?.id
+      const songs=await searchSongs(query)
+      const exact=songs.filter(s=>s.id && normal(s.artist || '')===wantA && normal(s.title || '')===wantT)
+      if(exact.length) songId=exact[0].id
+      else {
+        const byTitle=songs.filter(s=>s.id && normal(s.title || '')===wantT)
+        if(byTitle.length===1) songId=byTitle[0].id
+      }
     } catch { /* медиатека обновляется */ }
     if(songId) break
     await new Promise(resolve=>setTimeout(resolve,1000))
@@ -326,10 +346,14 @@ export async function downloadSingleVideo(videoId:string,target:{id?:string;name
   if(!songId) {
     throw new Error('Файл скачан в библиотеку, но Navidrome ещё не проиндексировал его. Добавьте его в плейлист через минуту.')
   }
+  onStatus?.('Добавляю в плейлист…')
   const chosen=playlists.find(p=>p.id===target.id)
   if(chosen) {
     if(chosen.source==='catalog') await addCatalogToPlaylist(chosen.id,{id:'yt:'+videoId,artist,title,cover},chosen.name)
-    else await addToPlaylist(chosen.id,songId)
+    else {
+      const res=await addToPlaylist(chosen.id,songId) as {status?:string;error?:unknown}|undefined
+      if(res?.status==='failed'||res?.error) throw new Error(typeof res.error==='object'&&res.error ? String((res.error as {message?:unknown}).message||'Navidrome не добавил трек в плейлист') : String(res.error || 'Navidrome не добавил трек в плейлист'))
+    }
   } else {
     const created=await createPlaylist(target.name || title,[songId])
     if(!created?.playlist?.id) throw new Error('Не удалось создать плейлист')

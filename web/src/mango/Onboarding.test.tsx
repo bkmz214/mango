@@ -52,8 +52,8 @@ it('один жанр и конкретная запись готовят пер
 it('импортирует лайки как онлайн-плейлист и передаёт точный ID каталога',async()=>{
   const {done}=setup()
   fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
-  const select=await screen.findByLabelText('Коллекция Яндекс Музыки')
-  fireEvent.change(select,{target:{value:'https://music.yandex.ru/users/1/playlists/3'}})
+  fireEvent.click(await screen.findByLabelText('Коллекция Яндекс Музыки'))
+  fireEvent.click(await screen.findByRole('option',{name:/Мне нравится/}))
   fireEvent.click(screen.getByText('Добавить плейлист'))
   fireEvent.click(await screen.findByText('Собрать волну'))
   await waitFor(()=>expect(done).toHaveBeenCalledWith(expect.objectContaining({likedIds:[41],playlistIds:[]})),{timeout:2500})
@@ -93,7 +93,8 @@ it('на первом запуске показывает оборудовани
 it('после переноса Яндекса тоже ждёт выбора оборудования на первом запуске',async()=>{
   const {done}=setup(true,true)
   fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
-  fireEvent.change(await screen.findByLabelText('Коллекция Яндекс Музыки'),{target:{value:'https://music.yandex.ru/users/1/playlists/3'}})
+  fireEvent.click(await screen.findByLabelText('Коллекция Яндекс Музыки'))
+  fireEvent.click(await screen.findByRole('option',{name:/Мне нравится/}))
   fireEvent.click(screen.getByText('Добавить плейлист'))
   fireEvent.click(await screen.findByText('Собрать волну'))
   fireEvent.click(screen.getByText('Продолжить на процессоре'))

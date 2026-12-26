@@ -1,5 +1,6 @@
-/* Экран холодного старта. Только переменные из tokens.css, без новых цветов,
-   градиентов, свечений и эмодзи. Все классы с префиксом .onb-. */
+/* Экран первого запуска в языке основного плеера (tokens.css).
+   Каркас тихий и графитовый, акцент берётся из темы (--accent / --accent-ink),
+   оттенок жанра живёт только внутри своей плитки. */
 
 .onb {
   position: fixed;
@@ -9,8 +10,11 @@
   align-items: flex-start;
   justify-content: center;
   overflow-y: auto;
-  padding: 40px 24px;
-  background: var(--bg);
+  padding: 28px 28px 24px;
+  background:
+    radial-gradient(980px 560px at 6% -12%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 62%),
+    radial-gradient(800px 520px at 98% 4%, color-mix(in srgb, var(--accent) 4%, transparent), transparent 65%),
+    var(--bg);
   color: var(--txt);
   animation: onbIn var(--dur-2) var(--ease);
 }
@@ -22,126 +26,236 @@
 
 .onb-panel {
   width: 100%;
-  max-width: 1080px;
+  max-width: 1120px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 16px;
+  margin-block: auto;
 }
+.onb-panel-narrow { max-width: 820px; }
+.onb-panel-narrow .onb-search-box { max-width: 520px; }
 
-.onb-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.onb-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
 .onb-kicker {
   font-size: 11px;
+  font-weight: 700;
   letter-spacing: .16em;
   text-transform: uppercase;
-  color: var(--txt-2);
-  margin-bottom: 8px;
+  color: var(--accent);
+  margin-bottom: 9px;
 }
 .onb-title {
-  font-size: 30px;
+  font-size: clamp(26px, 2.6vw, 34px);
   font-weight: 800;
-  letter-spacing: -.02em;
-  line-height: 1.1;
+  letter-spacing: -.03em;
+  line-height: 1.12;
 }
-.onb-sub { margin-top: 8px; font-size: 14.5px; color: var(--txt-2); max-width: 62ch; line-height: 1.45; }
+.onb-sub { margin-top: 9px; font-size: 14.5px; color: var(--txt-2); max-width: 64ch; line-height: 1.5; }
 
-/* --- сетка плиток --- */
-.onb-search {
+/* Степпер 1 · 2 · 3 */
+.onb-steps {
+  list-style: none;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 4px;
+  margin: 0;
+  padding: 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card) 88%, #ffffff 4%);
+  border: 1px solid var(--line);
+}
+.onb-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 13px 4px 5px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--txt-3);
+  transition: background 200ms var(--ease), color 200ms var(--ease);
+}
+.onb-step i {
+  font-style: normal;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 12px;
+  background: rgba(255, 255, 255, .05);
+  color: var(--txt-2);
+  transition: background 200ms var(--ease), color 200ms var(--ease);
+}
+.onb-step.on { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--txt); }
+.onb-step.on i { background: var(--accent); color: var(--accent-ink, #141317); }
+
+/* --- поиск по плиткам --- */
+.onb-search { display: flex; align-items: center; gap: 12px; }
+.onb-search-box {
+  flex: 1;
+  max-width: 440px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 12px 0 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 92%, #ffffff 5%);
+  border: 1px solid var(--line-2);
+  color: var(--txt-3);
+  transition: border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+}
+.onb-search-box:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+.onb-search-box input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  outline: none;
+  color: var(--txt);
+  font-size: 14px;
+}
+.onb-search-box input::placeholder { color: var(--txt-3); }
+.onb-count-pill {
+  flex: none;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .04);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--txt-2);
+  font-variant-numeric: tabular-nums;
 }
 
-.onb-search-input {
-  max-width: 420px;
-}
-
+/* --- сетка плиток жанров --- */
 .onb-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
   gap: 10px;
-  /* Подборок больше экрана: прокручиваем сетку, чтобы счётчик и «Далее» остались на месте. */
-  max-height: calc(100vh - 420px);
+  max-height: calc(100vh - 390px);
+  min-height: 160px;
   overflow-y: auto;
-  padding-right: 4px;
+  padding: 2px 4px 6px 2px;
 }
 
 .onb-skel {
-  height: 92px;
-  border-radius: var(--r-md, 12px);
+  height: 112px;
+  border-radius: 16px;
   background: var(--card);
   border: 1px solid var(--line);
-  opacity: .55;
+  animation: onbSkel 1.4s ease-in-out infinite alternate;
 }
+@keyframes onbSkel { from { opacity: .45; } to { opacity: .85; } }
 
-/* Плитка — только имя жанра: тонкая линия сверху, ничего больше. */
 .onb-tile {
   position: relative;
   display: flex;
-  align-items: flex-end;
-  min-height: 92px;
-  padding: 14px;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 5px;
+  min-height: 98px;
+  padding: 12px 14px;
   text-align: left;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md, 12px);
+  border-radius: 16px;
   color: var(--txt);
-  transition: border-color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+  border: 1px solid var(--line);
+  background: linear-gradient(162deg, color-mix(in srgb, var(--tone, var(--accent)) 11%, var(--card)) 0%, var(--card) 82%);
+  cursor: pointer;
+  animation: onbTileIn .36s var(--ease) both;
+  animation-delay: calc(var(--i, 0) * 13ms);
+  transition:
+    border-color 160ms var(--ease),
+    background 160ms var(--ease),
+    transform 140ms var(--ease),
+    box-shadow 160ms var(--ease);
 }
-.onb-tile::before {
-  content: '';
-  position: absolute;
-  left: 14px;
-  top: 14px;
-  width: 16px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--line-2);
-  transition: width var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+@keyframes onbTileIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
 }
-.onb-tile:hover { border-color: var(--line-2); background: var(--card-hi); }
-.onb-tile:hover::before { background: var(--txt-2); }
-.onb-tile:active { transform: scale(.99); }
+.onb-tile:hover {
+  border-color: color-mix(in srgb, var(--tone, var(--accent)) 46%, var(--line-2));
+  background: linear-gradient(162deg, color-mix(in srgb, var(--tone, var(--accent)) 17%, var(--card-hi)) 0%, var(--card-hi) 84%);
+}
+.onb-tile:active { transform: scale(.98); }
 .onb-tile[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 9%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 68%, transparent);
+  background: linear-gradient(162deg, color-mix(in srgb, var(--tone, var(--accent)) 16%, color-mix(in srgb, var(--accent) 10%, var(--card))) 0%, color-mix(in srgb, var(--accent) 7%, var(--card)) 90%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
 }
-.onb-tile[aria-pressed="true"]::before {
-  width: 30px;
-  background: var(--accent);
-}
-.onb-tile[disabled] { opacity: .4; pointer-events: none; }
+.onb-tile[disabled] { opacity: .38; pointer-events: none; }
 
-.onb-tick {
-  position: absolute;
-  top: 11px;
-  right: 11px;
-  width: 18px;
-  height: 18px;
+.onb-tile-top { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 8px; }
+.onb-eq { display: inline-flex; align-items: flex-end; gap: 3px; height: 20px; color: var(--tone, var(--accent)); opacity: .92; }
+.onb-eq i { display: block; width: 3px; border-radius: 3px; background: currentColor; transition: transform 180ms var(--ease); }
+.onb-tile:hover .onb-eq i:nth-child(odd), .onb-tile[aria-pressed="true"] .onb-eq i:nth-child(even) { transform: scaleY(1.2); }
+.onb-tile:hover .onb-eq i:nth-child(even), .onb-tile[aria-pressed="true"] .onb-eq i:nth-child(odd) { transform: scaleY(.78); }
+
+.onb-check {
+  flex: none;
+  width: 21px;
+  height: 21px;
   border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid rgba(255, 255, 255, .2);
+  background: rgba(0, 0, 0, .22);
+  color: transparent;
+  transition: background 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease), transform 160ms var(--ease);
+}
+.onb-tile[aria-pressed="true"] .onb-check {
   background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink, #141317);
+  animation: onbPop 200ms var(--ease);
 }
-.onb-tick::after {
-  content: '';
-  position: absolute;
-  left: 6px;
-  top: 4px;
-  width: 5px;
-  height: 8px;
-  border-right: 2px solid var(--bg);
-  border-bottom: 2px solid var(--bg);
-  transform: rotate(40deg);
+.onb-tile[aria-pressed="true"] .onb-check path {
+  stroke-dasharray: 22;
+  stroke-dashoffset: 22;
+  animation: onbDraw 220ms 40ms var(--ease) forwards;
 }
+@keyframes onbDraw { to { stroke-dashoffset: 0; } }
+@keyframes onbPop { 0% { transform: scale(.72); } 70% { transform: scale(1.12); } 100% { transform: scale(1); } }
 
 .onb-tile-label {
+  margin-top: auto;
   font-size: 14.5px;
   font-weight: 600;
   letter-spacing: -.01em;
-  line-height: 1.25;
+  line-height: 1.24;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.onb-tile-meta { font-size: 11.5px; color: var(--txt-3); font-variant-numeric: tabular-nums; }
+
+/* Чипы выбранных жанров */
+.onb-picked { display: flex; flex-wrap: wrap; gap: 8px; margin-top: -4px; }
+.onb-pick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 31px;
+  padding: 0 11px 0 13px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 13%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--txt);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 140ms var(--ease), border-color 140ms var(--ease);
+  animation: onbChipIn 180ms var(--ease) both;
+}
+.onb-pick-chip:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, var(--card)); }
+.onb-pick-chip svg { color: var(--txt-2); }
+@keyframes onbChipIn { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: scale(1); } }
 
 /* --- подвал и кнопки --- */
 .onb-foot {
@@ -150,35 +264,184 @@
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  padding-top: 4px;
+  padding-top: 15px;
   border-top: 1px solid var(--line);
 }
+.onb-counter-box { display: flex; flex-direction: column; gap: 8px; }
 .onb-counter { font-size: 13px; color: var(--txt-2); }
-.onb-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.onb-meter { display: inline-flex; gap: 5px; }
+.onb-meter i { display: block; width: 24px; height: 4px; border-radius: 999px; background: var(--line-2); transition: background 180ms var(--ease); }
+.onb-meter i.on { background: var(--accent); }
 
-.onb-link { background: none; border: 0; padding: 0; color: var(--txt-2); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; align-self: center; }
-.onb-link:hover { color: var(--txt); }
-.onb-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.onb-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .onb-btn {
-  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  height: 44px;
   padding: 0 20px;
   border-radius: 999px;
   border: 1px solid var(--line-2);
-  background: transparent;
+  background: color-mix(in srgb, var(--card) 90%, #ffffff 5%);
   color: var(--txt);
   font-size: 13.5px;
   font-weight: 600;
-  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
-.onb-btn:hover { background: rgba(255, 255, 255, .07); }
-.onb-btn:active { transform: scale(.97); }
+.onb-btn:hover { background: var(--card-hi); border-color: color-mix(in srgb, var(--accent) 32%, var(--line-2)); }
+.onb-btn:active { transform: scale(.975); }
 .onb-btn[disabled] { opacity: .45; pointer-events: none; }
-.onb-btn-primary { background: var(--accent); border-color: transparent; color: var(--bg); }
-.onb-btn-primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--txt)); }
+
+.onb-btn-primary { background: var(--accent); border-color: transparent; color: var(--accent-ink, #141317); }
+.onb-btn-primary:hover { background: color-mix(in srgb, var(--accent) 88%, #ffffff); border-color: transparent; }
+.onb-btn-primary[disabled] {
+  background: var(--card-hi);
+  border-color: var(--line-2);
+  color: var(--txt-2);
+  opacity: 1;
+}
+
+.onb-btn-ghost { background: transparent; border-color: transparent; color: var(--txt-2); }
+.onb-btn-ghost:hover { background: rgba(255, 255, 255, .05); border-color: transparent; color: var(--txt); }
+
+.onb-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 28px;
+}
+.onb-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: 0;
+  padding: 5px 2px;
+  color: var(--txt-3);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 140ms var(--ease);
+}
+.onb-link:hover { color: var(--txt); }
+.onb-search-clear { display: grid; place-items: center; width: 24px; height: 24px; flex: none; padding: 0; border: 0; border-radius: 50%; background: rgba(255,255,255,.06); color: var(--txt-2); cursor: pointer; }
+.onb-search-clear:hover { background: rgba(255,255,255,.12); color: var(--txt); }
+.onb-skip-link { margin-left: auto; }
+
+/* --- Яндекс Музыка --- */
+.onb-ym-wrap { width: 100%; max-width: 780px; margin-inline: auto; display: flex; flex-direction: column; gap: 18px; animation: onbFadeUp .3s var(--ease) both; }
+.onb-ym-wrap .onb-ym { max-width: none; animation: none; }
+.onb-ym .onb-foot { border-top: 0; padding-top: 0; margin-top: -8px; }
+.onb-ym .onb-counter { font-size: 13px; }
+.onb-ym { width: 100%; max-width: 820px; display: flex; flex-direction: column; gap: 20px; animation: onbFadeUp .3s var(--ease) both; }
+@keyframes onbFadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.onb-ym-mark {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.onb-ym-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px;
+  border-radius: 20px;
+  background:
+    radial-gradient(640px 220px at 0% 0%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 70%),
+    color-mix(in srgb, var(--card) 94%, #ffffff 5%);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.onb-field-group { display: flex; flex-direction: column; gap: 8px; }
+.onb-label { font-size: 12.5px; font-weight: 600; color: var(--txt-2); }
+.onb-select { width: 100%; }
+.onb-select .sm-select-btn { height: 48px; font-size: 14px; }
+.onb-select .sm-menu { width: 100%; }
+.onb-or { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--txt-3); }
+.onb-or::before, .onb-or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.onb-url-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  padding: 0 12px 0 14px;
+  border-radius: 12px;
+  background: var(--bg-3);
+  border: 1px solid var(--line-2);
+  color: var(--txt-3);
+  transition: border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+}
+.onb-url-box:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.onb-url-box:focus-within .onb-url-icon { color: var(--accent); }
+.onb-url-box input { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--txt); font-size: 14px; }
+.onb-url-box input::placeholder { color: var(--txt-3); }
+.onb-url-clear {
+  flex: none;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, .07);
+  color: var(--txt-2);
+  transition: background 140ms ease, color 140ms ease;
+}
+.onb-url-clear:hover { background: rgba(255, 255, 255, .14); color: var(--txt); }
+.onb-ym-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.onb-imported { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.onb-imported-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .03);
+  border: 1px solid var(--line);
+  font-size: 13.5px;
+  animation: onbFadeUp .24s var(--ease) both;
+}
+.onb-imported-ic { flex: none; color: var(--accent); }
+.onb-imported-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.onb-imported-item em {
+  margin-left: auto;
+  flex: none;
+  font-style: normal;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.onb-ym-login .onb-sub { margin-top: 0; }
+.onb-ym-code { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.onb-ym-code code {
+  font-size: 22px;
+  letter-spacing: .12em;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: var(--bg-3);
+  border: 1px solid var(--line-2);
+}
+.onb-ym-code a { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); font-size: 14px; text-decoration: none; }
 
 /* --- состояния загрузки/ошибки --- */
 .onb-state {
-  padding: 56px 24px;
+  padding: 48px 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -186,44 +449,50 @@
   text-align: center;
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: var(--r-md, 12px);
+  border-radius: var(--r-lg, 18px);
 }
 .onb-state-title { font-size: 17px; font-weight: 700; }
 .onb-state-sub { font-size: 13.5px; color: var(--txt-2); max-width: 46ch; }
 .onb-state .onb-row { margin-top: 8px; }
 
 /* --- шаг с исполнителями --- */
-.onb-artists { display: flex; flex-direction: column; gap: 16px; max-width: 640px; }
+.onb-artists { display: flex; flex-direction: column; gap: 16px; }
 .onb-add { display: flex; gap: 10px; position: relative; }
 .onb-input {
   flex: 1;
   min-width: 0;
-  height: 42px;
-  padding: 0 14px;
-  border-radius: var(--r-md, 12px);
+  height: 46px;
+  padding: 0 15px;
+  border-radius: 12px;
   border: 1px solid var(--line-2);
-  background: var(--card);
+  background: color-mix(in srgb, var(--card) 94%, #ffffff 5%);
   color: var(--txt);
   font-size: 14px;
+  transition: border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
 }
-.onb-input::placeholder { color: var(--txt-2); }
-.onb-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.onb-input::placeholder { color: var(--txt-3); }
+.onb-input:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
 
-.onb-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
+.onb-chips { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; }
 .onb-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 6px 0 12px;
+  height: 34px;
+  padding: 0 6px 0 14px;
   border-radius: 999px;
-  background: var(--card);
-  border: 1px solid var(--line-2);
+  background: color-mix(in srgb, var(--accent) 11%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
   font-size: 13px;
+  animation: onbChipIn 180ms var(--ease) both;
 }
 .onb-chip-x {
-  width: 22px;
-  height: 22px;
+  width: 23px;
+  height: 23px;
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -237,52 +506,98 @@
 .onb-hint { font-size: 13px; color: var(--txt-2); }
 
 .onb-error {
-  max-width: 640px;
-  padding: 12px 14px;
+  max-width: 680px;
+  padding: 13px 16px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  border-radius: var(--r-md, 12px);
-  border: 1px solid var(--line-2);
-  background: var(--card);
+  border-radius: 12px;
+  border: 1px solid rgba(255, 107, 127, .32);
+  background: rgba(255, 107, 127, .08);
   font-size: 13.5px;
   color: var(--txt);
 }
-.onb-link {
-  font-size: 13px;
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  padding: 0;
-}
 
-/* --- клавиатура --- */
-.onb :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.onb-tile:focus-visible { outline-offset: -2px; }
-
-@media (prefers-reduced-motion: reduce) {
-  .onb { animation: none; }
-  .onb-tile, .onb-btn, .onb-chip-x { transition: none; }
-  .onb-tile:active, .onb-btn:active { transform: none; }
+/* --- шаг с песнями --- */
+.onb-tracks { display: flex; flex-direction: column; gap: 7px; padding-right: 4px; }
+.onb-track {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  transition: background 140ms var(--ease), border-color 140ms var(--ease);
 }
+.onb-track:hover { background: var(--card-hi); }
+.onb-track.on {
+  background: color-mix(in srgb, var(--accent) 9%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+}
+.onb-track-cover { width: 44px; height: 44px; border-radius: 9px; object-fit: cover; flex: none; }
+.onb-track-cover-empty { display: grid; place-items: center; color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, var(--card-hi)); }
+.onb-track-pick {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--txt);
+  padding: 6px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.onb-track-pick:disabled { opacity: .4; cursor: default; }
+.onb-track-preview {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .05);
+  color: var(--txt-2);
+  font-size: 12px;
+  transition: color 140ms var(--ease), background 140ms var(--ease);
+}
+.onb-track-preview:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.onb-check-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--line-2);
+  color: transparent;
+  transition: background 150ms var(--ease), border-color 150ms var(--ease), color 150ms var(--ease);
+}
+.onb-check-btn.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink, #141317); }
+.onb-check-btn:disabled { opacity: .35; }
 
 /* подсказки исполнителей из каталога */
 .onb-sugg {
   position: absolute;
   left: 0;
-  right: 0;
-  top: calc(100% + 6px);
+  right: 56px;
+  top: calc(100% + 8px);
   z-index: 8;
   margin: 0;
   padding: 6px;
   list-style: none;
   background: var(--card-hi, #1b1b1f);
-  border: 1px solid var(--line-2, #2a2a30);
-  border-radius: 12px;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, .5);
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  box-shadow: 0 22px 48px -14px rgba(0, 0, 0, .7);
   max-height: 268px;
   overflow: auto;
+  animation: onbFadeUp .16s var(--ease) both;
 }
 .onb-sugg-row {
   display: flex;
@@ -290,32 +605,22 @@
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  padding: 9px 10px;
+  padding: 10px 11px;
   background: none;
   border: 0;
-  border-radius: 8px;
-  color: var(--txt, #f2f2f4);
+  border-radius: 9px;
+  color: var(--txt);
   font: inherit;
   font-size: 14px;
   text-align: left;
   cursor: pointer;
 }
-.onb-sugg-row:hover, .onb-sugg-row.on { background: rgba(255, 255, 255, .06); }
-.onb-sugg-count { font-size: 12px; color: var(--txt-2, #9a9aa2); flex: none; }
-.onb-sugg-head {
-  padding: 7px 10px 5px;
-  font-size: 11.5px;
-  letter-spacing: .04em;
-  text-transform: uppercase;
-  color: var(--txt-2, #9a9aa2);
-}
-.onb-sugg-empty {
-  padding: 9px 10px 10px;
-  font-size: 13px;
-  line-height: 1.4;
-  color: var(--txt-2, #9a9aa2);
-}
+.onb-sugg-row:hover, .onb-sugg-row.on { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.onb-sugg-count { font-size: 12px; color: var(--txt-2); flex: none; }
+.onb-sugg-head { padding: 7px 10px 5px; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--txt-3); }
+.onb-sugg-empty { padding: 9px 10px 10px; font-size: 13px; line-height: 1.45; color: var(--txt-2); }
 
+/* --- приветствие, вход в центре и сборка волны --- */
 .onb-centered {
   margin-block: auto;
   max-width: 620px;
@@ -323,30 +628,37 @@
   text-align: center;
   gap: clamp(14px, 3vh, 26px);
 }
+.onb-centered .onb-bottom { justify-content: center; gap: 26px; width: 100%; }
+.onb-centered .onb-skip-link { margin-left: 0; }
+.onb-centered .onb-link { color: var(--txt-2); }
+.onb-centered .onb-link:hover { color: var(--txt); }
 .onb-logo { width: clamp(56px, 11vh, 88px); height: auto; }
 .onb-intro .onb-kicker { margin: 0 0 14px; color: var(--accent); font-weight: 700; }
-.onb-intro .onb-title {
-  margin: 0;
-  font-size: clamp(26px, 4vw, 44px);
-  text-wrap: balance;
-}
+.onb-intro .onb-title { margin: 0; font-size: clamp(26px, 4vw, 44px); text-wrap: balance; }
 .onb-intro .onb-sub { margin: 14px auto 6px; max-width: 44ch; text-wrap: balance; }
 .onb-centered .onb-row { justify-content: center; width: 100%; }
-.onb-centered .onb-btn { min-height: 44px; height: auto; padding-block: 10px; }
-.onb-centered .onb-link { color: var(--txt-2); padding: 6px; }
-.onb-centered .onb-link:hover { color: var(--txt); }
+.onb-centered .onb-btn { min-height: 46px; height: auto; padding-block: 10px; }
 .onb-build { width: 100%; display: grid; justify-items: center; gap: 16px; }
 .onb-build .onb-title { margin: 0; font-size: clamp(22px, 3vw, 30px); text-wrap: balance; }
-.onb-build progress { width: min(100%, 360px); height: 12px; accent-color: var(--accent); }
+.onb-build progress { width: min(100%, 360px); height: 10px; accent-color: var(--accent); }
 .onb-build-note { margin: 0; font-size: 14px; color: var(--txt-2); font-variant-numeric: tabular-nums; }
-@media (max-width: 560px) {
+
+/* --- клавиатура и адаптивность --- */
+.onb :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.onb-input:focus-visible, .onb-search-box input:focus-visible, .onb-url-box input:focus-visible { outline: none; }
+.onb-tile:focus-visible { outline-offset: 1px; }
+
+@media (max-width: 720px) {
   .onb { padding: 24px 16px; }
-  .onb-centered .onb-btn { width: 100%; max-width: 340px; }
+  .onb-steps { display: none; }
+  .onb-grid { grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); max-height: none; }
+  .onb-foot .onb-row .onb-btn { padding: 0 15px; }
+  .onb-bottom { flex-wrap: wrap; }
+  .onb-ym-card { padding: 18px; }
 }
-@media (prefers-reduced-motion: no-preference) {
-  .onb-logo { animation: onbLogoIn .42s var(--ease) both; }
-  @keyframes onbLogoIn {
-    from { opacity: 0; transform: translateY(8px) rotate(-8deg) scale(.94); }
-    to { opacity: 1; transform: none; }
-  }
+
+@media (prefers-reduced-motion: reduce) {
+  .onb, .onb-tile, .onb-pick-chip, .onb-ym, .onb-imported-item, .onb-sugg, .onb-chip, .onb-skel { animation: none; }
+  .onb-check, .onb-meter i, .onb-eq i { transition: none; }
+  .onb-tile[aria-pressed="true"] .onb-check, .onb-tile[aria-pressed="true"] .onb-check path { animation: none; stroke-dashoffset: 0; }
 }
