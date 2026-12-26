@@ -21,6 +21,7 @@ async function wave(manual = false) {
     results: Array.from({ length: manual ? 21 : 10 }, (_, i) => ({ id: String(manual ? i : i + 1), artist: 'Band', title: 'Song' + (manual ? i - 1 : i) })),
     degraded: null,
   })
+  vi.spyOn(api, 'hubStreamResolve').mockRejectedValue(Object.assign(new Error('нет точного источника'), { code: 'CAT_NO_SOURCE' }))
   vi.spyOn(api, 'hubGain').mockResolvedValue({ db: 0, factor: 1, lufs: null })
   await act(async () => { render(<App2 />) })
   await act(async () => { fireEvent.click(screen.getByText('Включить')) })
@@ -1242,6 +1243,7 @@ it('если первые записи станции недоступны ил�
   await wave()
   const station = { id: 'activity:Для тренировки', name: 'Для тренировки' }
   const songs = ['Broken', 'Preview', 'Ferrari', 'Next'].map((title, i) => ({ id: 'cat:' + i, title, artist: 'Alice Gas', duration: 180 }))
+  vi.spyOn(api, 'hubStreamResolve').mockRejectedValue(Object.assign(new Error('нет точного источника'), { code: 'CAT_NO_SOURCE' }))
   vi.spyOn(api, 'hubStation').mockResolvedValue(songs)
   vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
   const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')!
@@ -1445,6 +1447,46 @@ it('контекстное «Играть» в плейлисте сохраня
   await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Играть' })) })
   expect(screen.getByLabelText('Очередь: 3 из 3')).toBeTruthy()
 })
+
+it('волна: каталожный трек с только мёртвым превью идёт в YouTube и не падает обратно в превью при ошибках', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', vi.fn(async (input: any) => String(input).includes('prepare=') ? new Response(null, { status: 424 }) : Promise.reject(new Error('offline'))))
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+  vi.spyOn(api, 'hubWaveDetail').mockResolvedValue({
+    results: [
+      { id: 'cat:101', artist: 'TWXNY, Innxence', title: 'MONTAGEM LA', duration: 133, preview: 'https://cdnt-preview.dzcdn.net/dead.m4a', source: 'catalog' },
+      { id: 'cat:102', artist: 'Other', title: 'NextTrack', duration: 180, preview: 'https://cdnt-preview.dzcdn.net/next.m4a', source: 'catalog' },
+    ],
+    degraded: null,
+  } as any)
+  vi.spyOn(api, 'hubGain').mockResolvedValue({ db: 0, factor: 1, lufs: null })
+  vi.spyOn(api, 'hubStreamResolve').mockResolvedValue({ url: 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent('https://cdnt-preview.dzcdn.net/dead.m4a'), preview: true, source: 'preview' })
+  vi.spyOn(api, 'hubYtUrl').mockResolvedValue('')
+  const assigned: string[] = []
+  const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')!
+  vi.spyOn(HTMLMediaElement.prototype, 'src', 'set').mockImplementation(function (this: HTMLMediaElement, url: string) {
+    assigned.push(String(url))
+    desc.set!.call(this, url)
+  })
+
+  await act(async () => { render(<App2 />) })
+  await act(async () => { fireEvent.click(screen.getByText('Включить')) })
+  const audio = document.querySelector('audio')!
+  expect(audio.src).toContain('/yt-audio')
+
+  for (let i = 0; i < 5; i++) {
+    await act(async () => {
+      fireEvent.error(audio)
+      await vi.advanceTimersByTimeAsync(5000)
+    })
+  }
+  expect(assigned.every(u => !u.includes('dead.m4a') && !u.includes('next.m4a'))).toBe(true)
+  expect(screen.queryByText(/Превью не открылось/)).toBeNull()
+})
+
 
 it('волна: ручной выбор не подменяется соседним треком после ложного playing и ошибки стрима', async () => {
   vi.spyOn(api, 'hubYtUrl').mockResolvedValue('')

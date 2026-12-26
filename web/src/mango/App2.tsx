@@ -2253,10 +2253,12 @@ export default function App2() {
           }
           if (cancel) return
         }
-        else if ((!!current.preview && (current.source === 'catalog' || /^cat:\d+$/.test(current.key))) || (!stationModeRef.current && /^cat:\d+$/.test(current.key))) {
-          // Каталожный cat:NNN — внутренний id строки каталога, не ID Яндекса. Раньше он шёл
-          // сразу в /yt-audio (26+ с ожидания, затем 502/504 и ретраи на 0:00). Спрашиваем
-          // у хаба точный поток Яндекса или рабочее превью; в станции без них — сразу дальше.
+        else if (current.source === 'catalog' || /^cat:\d+$/.test(current.key)) {
+          // Каталожный cat:NNN — внутренний id строки каталога, не ID Яндекса.
+          // Берём у хаба только полный поток Яндекса. Если его нет (preview/CAT_NO_SOURCE),
+          // уходим ниже в полную копию YouTube (/yt-audio с проверкой длительности),
+          // а 30-секундное превью не ставим источником: мёртвая ссылка превью раньше
+          // вешала плеер на 0:00 («Превью не открылось»), не пробуя YouTube.
           try {
             let catTimer: number | undefined
             const resolved = await Promise.race([
@@ -2264,22 +2266,10 @@ export default function App2() {
               new Promise<never>((_, rej) => { catTimer = window.setTimeout(() => rej(new Error('cat-stream-timeout')), 9000) }),
             ]).finally(() => { window.clearTimeout(catTimer) })
             if (cancel) return
-            url = resolved.url
-            if (resolved.preview) {
-              previewRef.current = true
-              setNote('Полная версия не нашлась на Яндексе — играю превью')
-            }
+            if (resolved.url && !resolved.preview) url = resolved.url
+            else setNote('Ищу полную версию на YouTube…')
           } catch {
             if (cancel) return
-            if (current.preview) {
-              url = current.preview
-              previewRef.current = true
-              setNote('Полная версия недоступна — играю превью')
-            } else {
-              if (queue.length > 1) { setNote('Источник трека недоступен — переключаю'); next(false) }
-              else stopFailedStart('Трек недоступен в источниках')
-              return
-            }
           }
         }
 
@@ -2301,14 +2291,15 @@ export default function App2() {
           // первые байты, но на медленном канале обрывается.
           streamFallbackRef.current = current.key
         }
-        // В станции/волне превью не играем: там есть следующий трек.
-        if (!url && current.preview && !stationModeRef.current) {
+        // Превью в волне/станциях не играем вообще; вне их — только если недоступны и artist, и YouTube.
+        if (!url && current.preview && !stationModeRef.current && !waveQueue) {
           url = current.preview
-          // Превью помечаем: 30 секунд против 4 минут — это не прослушивание.
-          // Раньше превью доигрывало до конца и писало finish с весом 1.0,
-          // то есть учило модель «обожаю», хотя человек слышал обрывок.
           previewRef.current = true
           setNote('Полный трек не нашёлся — играю превью')
+        }
+        if (!url && !cancel && !audio.current?.error) {
+          stopFailedStart('Не нашлось полной версии трека в источниках')
+          return
         }
         if (cancel || !url || !audio.current) return
         srcKeyRef.current = current.key
@@ -5430,7 +5421,7 @@ export default function App2() {
             }
             // Станция: превью не играем, трек пропускается. failAudio ниже
             // сделает одну попытку (хаб мог быть занят), потом next().
-            if (stationModeRef.current) { failAudio('Не удалось открыть поток'); return }
+            if (stationModeRef.current || waveQueue) { failAudio('Не удалось открыть поток'); return }
             if (!videoOf(current) && current.preview && !previewRef.current) {
               watchAudioStart()
               a.src = 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(current.preview)

@@ -131,7 +131,7 @@ it('поиск: для уже скачанного cat:-трека вместо 
   expect(screen.getByRole('alertdialog')).toBeTruthy()
 })
 
-it('плеер: cat: с превью играет ссылку /audio от хаба (а не /yt-audio) и показывает плашку про превью', async () => {
+it('плеер: cat: при preview-ответе хаба не играет 30-с превью, а берёт полную версию YouTube (/yt-audio)', async () => {
   setupBase({ lib: [], hist: [axel] })
   const streamSpy = vi.spyOn(api, 'hubStreamResolve').mockResolvedValue({
     url: 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(axel.preview),
@@ -141,31 +141,43 @@ it('плеер: cat: с превью играет ссылку /audio от ха�
   await act(async () => { render(<App2 />) })
   await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Hardstyle — Axeldbp' })) })
   const audio = document.querySelector('audio') as HTMLAudioElement
-  await waitFor(() => expect(audio.src).toContain('/audio?u='))
-  expect(audio.src).not.toContain('/yt-audio')
+  await waitFor(() => expect(audio.src).toContain('/yt-audio'))
+  expect(audio.src).not.toContain(encodeURIComponent(axel.preview))
   expect(streamSpy).toHaveBeenCalled()
-  expect(screen.getByText(/Полная версия не нашлась на Яндексе — играю превью/)).toBeTruthy()
+  expect(screen.getByText(/Ищу полную версию на YouTube/)).toBeTruthy()
 })
 
-it('плеер: если /stream-url не смог, играет preview из карточки через /audio', async () => {
+it('плеер: если /stream-url не смог (CAT_NO_SOURCE и др.), cat: идёт в полную версию YouTube, а не в превью из карточки', async () => {
   setupBase({ lib: [], hist: [axel] })
-  vi.spyOn(api, 'hubStreamResolve').mockRejectedValue(new Error('YM_HTTP_400'))
+  vi.spyOn(api, 'hubStreamResolve').mockRejectedValue(Object.assign(new Error('нет источника'), { code: 'CAT_NO_SOURCE' }))
   await act(async () => { render(<App2 />) })
   await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Hardstyle — Axeldbp' })) })
   const audio = document.querySelector('audio') as HTMLAudioElement
-  await waitFor(() => expect(audio.src).toContain(encodeURIComponent(axel.preview)))
-  expect(audio.src).toContain('/audio?u=')
-  expect(screen.getByText(/Полная версия недоступна — играю превью/)).toBeTruthy()
+  await waitFor(() => expect(audio.src).toContain('/yt-audio'))
+  expect(audio.src).not.toContain(encodeURIComponent(axel.preview))
 })
 
-it('плеер: если ни полного источника, ни превью нет — стоп с понятной плашкой вместо вечного 0:00', async () => {
+it('плеер: cat: с точным потоком Яндекса от /stream-url играет его, а не /yt-audio', async () => {
+  setupBase({ lib: [], hist: [axel] })
+  vi.spyOn(api, 'hubStreamResolve').mockResolvedValue({
+    url: 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent('https://music.yandex.example/track.mp3'),
+    preview: false,
+    source: 'yandex',
+    ymId: '555',
+  })
+  await act(async () => { render(<App2 />) })
+  await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Hardstyle — Axeldbp' })) })
+  const audio = document.querySelector('audio') as HTMLAudioElement
+  await waitFor(() => expect(audio.src).toContain(encodeURIComponent('https://music.yandex.example/track.mp3')))
+  expect(audio.src).not.toContain('/yt-audio')
+})
+
+it('плеер: если у cat: нет ни превью, ни Яндекса — пробует полную версию YouTube (/yt-audio)', async () => {
   setupBase({ lib: [], hist: [] })
   vi.spyOn(api, 'playlists').mockResolvedValue([{ id: 'pl1', name: 'Mix', songCount: 1 }] as any)
   vi.spyOn(api, 'playlistSongs').mockResolvedValue([{ id: 'cat:999', title: 'NoSource', artist: 'Nobody', duration: 120 }] as any)
   vi.spyOn(api, 'hubStreamResolve').mockRejectedValue(Object.assign(new Error('нет источника'), { code: 'CAT_NO_SOURCE' }))
   await act(async () => { render(<App2 />) })
   for (const label of ['Плейлисты', 'Mix', 'NoSource']) await act(async () => { fireEvent.click(screen.getAllByText(label)[0]) })
-  await waitFor(() => expect(screen.getByText(/Трек недоступен в источниках/)).toBeTruthy())
-  const audio = document.querySelector('audio') as HTMLAudioElement
-  expect(audio.src).not.toContain('/yt-audio')
+  await waitFor(() => expect((document.querySelector('audio') as HTMLAudioElement).src).toContain('/yt-audio'))
 })
