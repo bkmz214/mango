@@ -73,6 +73,42 @@ export function exactRelease(rows, artist, title) {
   return lead.length === 1 ? lead[0] : undefined
 }
 
+// Нейтральные издательские пометки в конце названия: у Apple «Our Power», а в
+// Яндексе «Our Power (Original Mix)» — это один и тот же оригинал. Никогда не
+// снимаем версии исполнения (Sped Up, Slowed, Remix, Nightcore, Cover, Karaoke):
+// их смешение означает, что человек слышит не ту запись.
+const NEUTRAL_EDITION = /[\(\[]\s*(?:original mix|original version|original|radio edit|club mix|extended mix|main mix|album version|explicit|clean)\s*[\)\]]/gi
+
+export function stripEditionSuffix(title) {
+  return String(title || '')
+    .replace(NEUTRAL_EDITION, ' ')
+    .replace(/\s+-\s+(?:original mix|radio edit)\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * Точный релиз в Яндексе для потока /yt-audio: сначала строгое название, иначе —
+ * совпадение после снятия только нейтральных издательских скобок. Версии (Sped Up,
+ * Slowed, Remix) по-прежнему не подменяют запрошенную песню.
+ */
+export function ymAudioMatch(rows, artist, title) {
+  const exact = exactRelease(rows, artist, title)
+  if (exact) return exact
+  const norm = s => String(s || '').normalize('NFC').toLowerCase().trim().replace(/\s+/g, ' ')
+  const creditList = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().split(/\s*(?:,|&)\s*/).map(x => x.trim().replace(/\s+/g, ' ')).filter(Boolean)
+  const credits = s => [...new Set(creditList(s))].join(',')
+  const base = norm(stripEditionSuffix(title))
+  if (!base) return undefined
+  const candidates = (rows || []).filter(row => /^ym:\d+:\d*$/.test(row.id) && row.duration > 30 && norm(stripEditionSuffix(row.title)) === base)
+  const requested = credits(artist)
+  const exactC = candidates.find(row => credits(row.artist) === requested)
+  if (exactC || !requested || requested.includes(',')) return exactC
+  const lead = candidates.filter(row => creditList(row.artist)[0] === requested)
+  return lead.length === 1 ? lead[0] : undefined
+}
+
 // tools/yt-query.mjs — варианты поискового запроса для YouTube.
 //
 // Зачем. `ytsearch` возвращает ноль кандидатов, если в запросе два артиста

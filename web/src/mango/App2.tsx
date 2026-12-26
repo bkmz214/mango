@@ -127,7 +127,7 @@ function Timeline({ audio, duration, format }: { audio: AudioRef; duration: numb
   const elapsed = time ? format(time) : '0:00'
   return <div className="listen-time"><span>{elapsed}</span>
     <input type="range" aria-label="Перемотка большого плеера" min={0} max={duration || 1} disabled={!duration} value={Math.min(time,duration)} step={0.1} aria-valuetext={`${elapsed} из ${format(duration)}`} onKeyDown={e=>e.stopPropagation()} onChange={e=>{if(audio.current) audio.current.currentTime = e.target.valueAsNumber; update(e.target.valueAsNumber)}}/>
-    <span>{format(duration)}</span></div>
+    <span>{duration > 0 ? format(duration) : '—:—'}</span></div>
 }
 
 export function parseEnhanced(raw: string) {
@@ -500,7 +500,7 @@ dialog.artist-page { position:fixed; margin:0; border:0; box-sizing:border-box; 
 @media(max-width:820px){.big .big-body{display:flex;flex-direction:column;align-items:stretch;padding:16px;gap:18px}.big .big-art{width:min(32vh,60vw)}.reader{flex:none;height:56vh}.reader-tabs button,.reader-file{padding:8px;font-size:14px}}
 `
 import { isAiTagged } from '../ai-tags'
-import { aiKeyOf, hubAiMarks, hubAiMarkAdd, hubAiMarkRemove, setNoAi } from '../api'
+import { aiKeyOf, aiBaseKeyFromKey, hubAiMarks, hubAiMarkAdd, hubAiMarkRemove, setNoAi } from '../api'
 import { rebuildQueueForAi } from '../ai-queue'
 import {
   AudioLines, AudioWaveform, ChevronDown, ChevronLeft, ChevronRight, CloudRain, Disc2, Disc3, Download,
@@ -719,7 +719,7 @@ function hubToItem(h: MediaWithArt): Item {
   // SoundCloud-результат узнаём по id sc:… и храним его url: без него трек
   // из поиска нельзя ни играть, ни скачать.
   const scUrl = String(h.id || '').startsWith('sc:') ? String(h.url || '') : undefined
-  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: artUrl(h.cover), coverLarge: artUrl(h.coverLarge), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl, trend: h.trend, year: h.year, why: h.why }
+  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: artUrl(h.cover), coverLarge: artUrl(h.coverLarge), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl, trend: h.trend, year: h.year, why: h.why, ai: isAiTagged({ genres: (h as any).genres ?? (h as any).genre, comment: (h as any).comment, moods: (h as any).moods }) || undefined }
 }
 
 function searchKey(artist: string, title: string) {
@@ -1280,6 +1280,22 @@ export default function App2() {
   const [hideAi, setHideAi] = useState<boolean>(() => {
     try { return localStorage.getItem('hide-ai') === '1' } catch { return false }
   })
+  const aiBaseKeys = useMemo(() => {
+    const out = new Set<string>()
+    for (const k of aiKeys) {
+      const b = aiBaseKeyFromKey(k)
+      if (b) out.add(b)
+    }
+    return out
+  }, [aiKeys])
+  const isAiItem = useCallback((it: { artist?: string; title?: string; ai?: boolean; genre?: string; genres?: unknown; comment?: string; moods?: unknown }) => {
+    if (it.ai || isAiTagged({ genres: it.genres ?? it.genre, comment: it.comment, moods: it.moods })) return true
+    if (!it.artist) return false
+    const key = aiKeyOf(it.artist, it.title)
+    if (aiKeys.has(key)) return true
+    const base = aiBaseKeyFromKey(key)
+    return base ? aiBaseKeys.has(base) : false
+  }, [aiKeys, aiBaseKeys])
   const [sugg, setSugg] = useState<HubMedia[]>([])
   const [suggOpen, setSuggOpen] = useState(false)
   const [submitted, setSubmitted] = useState('')
@@ -2737,7 +2753,7 @@ export default function App2() {
       const add = r.map(hubToItem).filter(x => {
         const name = aiKeyOf(x.artist, x.title)
         if (waveSeed?.kind !== 'playlist' && coolingDown(x)) return false
-        if (seen.has(x.key) || names.has(name) || (hideAi && aiKeys.has(name))) return false
+        if (seen.has(x.key) || names.has(name) || (hideAi && isAiItem(x))) return false
         seen.add(x.key)
         names.add(name)
         return true
@@ -2757,7 +2773,7 @@ export default function App2() {
         const pool = sourcePool.current
         const newest = new Set(latest.slice(-Math.min(40,Math.max(0,pool.length-1))).map(x=>x.key))
         if(pool.length===1)newest.clear()
-        const allowed = pool.filter(x=>!newest.has(x.key) && !(hideAi && aiKeys.has(aiKeyOf(x.artist,x.title))))
+        const allowed = pool.filter(x=>!newest.has(x.key) && !(hideAi && isAiItem(x)))
         if(!allowed.length)throw new Error('Ждём следующую подборку')
         add.push(...allowed.slice(0,24))
       }
@@ -3261,7 +3277,7 @@ export default function App2() {
     const maxRetries = stationModeRef.current ? (failCountRef.current === 0 ? 1 : 0) : 3
     if (key && !current?.songId) {
       if (retryRef.current.key !== key) retryRef.current = { key, n: 0 }
-      const retryDelay = stationModeRef.current ? 750 : 4000
+        const retryDelay = stationModeRef.current ? 750 : 4000
       if (retryRef.current.n < maxRetries && (!waveDeadline.current || Date.now() + retryDelay < waveDeadline.current)) {
         retryRef.current.n++
         setNote(msg + ' — переподключаюсь')
@@ -3345,7 +3361,7 @@ export default function App2() {
     }
     void themed?.then(rows=>{
       if(rid!==searchReqRef.current)return
-      popular=rows.filter(r=>!hideAi || !aiKeys.has(aiKeyOf(r.artist||'',r.title||'')))
+      popular=rows.filter(r=>!hideAi || !isAiItem(hubToItem(r)))
       publish(ordinary)
     })
     try {
@@ -4071,12 +4087,6 @@ export default function App2() {
     void hubAiMarks().then((keys) => setAiKeys(new Set(keys)))
   }, [hideAi])
 
-  /** Трек считается ИИ, если помечен вручную или по тегам файла. */
-  const isAiItem = useCallback((it: { artist?: string; title?: string; ai?: boolean }) => {
-    if (it.ai) return true
-    return aiKeys.has(aiKeyOf(it.artist, it.title))
-  }, [aiKeys])
-
   /**
    * Тумблер включили, пока играет помеченный ИИ-трек: уходим на следующий.
    *
@@ -4110,20 +4120,20 @@ export default function App2() {
     const it = songToItem(s)
     const own = coverMap[coverKeyOf(it.artist, it.title)]
     return own ? { ...it, cover: own } : it
-  }).filter((it) => !(hideAi && (it.ai || aiKeys.has(aiKeyOf(it.artist, it.title))))), [lib, coverMap, hideAi, aiKeys])
+  }).filter((it) => !(hideAi && isAiItem(it))), [lib, coverMap, hideAi, isAiItem])
   const searchLibrary = useMemo(() => new Map(libItems.filter(it => it.songId).map(it => [searchKey(it.artist, it.title), it])), [libItems])
   function sameLength(a?:number,b?:number) {
     return !a || !b || Math.abs(a-b)<=Math.max(5,Math.min(a,b)*0.08)
   }
   function searchItem(h: HubMedia) {
     const local = !h.songId && !h.id.startsWith('yt:') && searchLibrary.get(searchKey(h.artist || '', h.title || ''))
-    if (local && sameLength(local.duration,h.duration)) return local
+    if (local && sameLength(local.duration,h.duration)) return { ...local, ai: local.ai || isAiTagged({ genres: (h as any).genres ?? (h as any).genre, comment: (h as any).comment, moods: (h as any).moods }) || undefined }
     const it = hubToItem(h)
     if (h.source === 'local') it.cover = h.cover || ''
     return { ...it, mediaId: it.songId ? undefined : String(h.id) }
   }
   const mixItems = useMemo<(Item & { reason?: string })[]>(
-    () => (mix?.results ?? []).filter((m) => !(hideAi && aiKeys.has(aiKeyOf(m.artist, m.title)))).map((m) => ({
+    () => (mix?.results ?? []).filter((m) => !(hideAi && isAiItem({ artist: m.artist, title: m.title, genres: (m as any).genres ?? (m as any).genre, comment: (m as any).comment, moods: (m as any).moods }))).map((m) => ({
       key: m.id?.startsWith('yt:') && !m.songId ? m.id : 'mx:' + (m.songId || (m.artist || '') + '|' + (m.title || '')),
       duration: m.duration,
       title: m.title || '',
@@ -4134,9 +4144,10 @@ export default function App2() {
       reason: m.reason,
       why: m.why,
     })),
-    [mix, hideAi, aiKeys],
+    [mix, hideAi, isAiItem],
   )
-  const plItems = useMemo(() => plSongs.map(playlistItem).filter((it) => !(hideAi && (it.ai || aiKeys.has(aiKeyOf(it.artist, it.title))))), [plSongs, hideAi, aiKeys, localYm])
+  const visibleSearchResults = hideAi ? results.filter(h => !isAiItem(searchItem(h))) : results
+  const plItems = useMemo(() => plSongs.map(playlistItem).filter((it) => !(hideAi && isAiItem(it))), [plSongs, hideAi, isAiItem, localYm])
   // Поиск внутри плейлиста: слова ищутся по «название + исполнитель», все сразу.
   const plShown = useMemo(() => {
     const q = normWords(plQuery)
@@ -4323,7 +4334,7 @@ export default function App2() {
           <button
             className={'ai-toggle' + (hideAi ? ' on' : '')}
             aria-pressed={hideAi}
-            data-tip={hideAi ? 'Помеченные ИИ-треки скрыты везде: библиотека, волна, микс, поиск, чарты' : 'Показывать помеченные ИИ-треки'}
+            data-tip={hideAi ? 'Скрывать ИИ включено: скрыты треки с ИИ-тегами, помеченные вами и их версии (библиотека, волна, микс, поиск, станции)' : 'Скрывать ИИ: треки с ИИ-тегами, помеченные вами и их версии'}
             onClick={() => {
               const next = !hideAi
               // Синхронно, до setState: загрузчики данных объявлены выше этого
@@ -4659,14 +4670,14 @@ export default function App2() {
             <>
               <div className="src-line">{offline ? 'Поиск по скачанным трекам' : 'Библиотека и онлайн-каталог · Яндекс · Deezer · iTunes · YouTube'}</div>
               {!offline && <SearchLists key={submitted} query={submitted} catalog={nativeCatalog} art={artUrl}
-                personal={mixItems} visible={(a,t)=>!hideAi || !aiKeys.has(aiKeyOf(a,t))}
+                personal={mixItems} visible={(a,t)=>!hideAi || !isAiItem({ artist: a, title: t })}
                 play={(rows,i,name)=>playOrdered(rows.map(searchItem),i,'Плейлист · '+name)}
                 saved={pls.map(p=>p.name)} refresh={async()=>setPls(await playlists())} pinned={pinnedCollections} togglePin={toggleCollectionPin} requested={requestedCollection}
                 reset={()=>{searchReqRef.current++;setSubmitted('');setQuery('');setResults([]);setSearched(false);setSearchBusy(false);setSearchErr('');setNote('')}} />}
               {submitted && <>
               {!offline && <SearchArtists q={submitted} rows={results} visit={name => visitSearchArtist(name, submitted)} />}
-              <div className="rail-head"><div className="rail-title">Результаты</div><div className="rail-more">{results.length}</div></div>
-              {results.map(h => {
+              <div className="rail-head"><div className="rail-title">Результаты</div><div className="rail-more">{visibleSearchResults.length}</div></div>
+              {visibleSearchResults.map(h => {
                 const it = searchItem(h)
                 const loading = dl.some(x => x.id === it.key && x.status === 'running')
                 return <div key={h.id} className={'track search-result' + (current?.key === it.key ? ' current' : '')} onContextMenu={e => openCtx(e, it)}>
@@ -4678,21 +4689,21 @@ export default function App2() {
                     </span>
                   </button>
                   {!it.songId && sourceOf(it).id !== 'catalog' && <SourceBadge item={it} />}
-                  <div className="track-dur">{fmt(h.duration)}</div>
+                  <div className="track-dur">{h.duration ? fmt(h.duration) : '—:—'}</div>
                   <button className="ghost-btn icon-btn" data-tip={it.songId ? 'В плейлист' : 'В плейлист (скачает и добавит)'} aria-label="Добавить в плейлист" onClick={e => openPick(it, e.clientX, e.clientY)}><Plus size={16} strokeWidth={STROKE} /></button>
                   {!offline && !it.songId && <button className="btn" data-tip="Скачать в библиотеку" disabled={loading} onClick={() => download(h)}>{loading ? 'качаю…' : 'Скачать'}</button>}
                   <button className="ghost-btn icon-btn" aria-label={'Действия: ' + it.title} aria-haspopup="menu" onClick={e => openCtxAt(e.currentTarget, it)}><MoreHorizontal size={16} /></button>
                 </div>
               })}
-              {searchBusy && !results.length && <div className="empty">Ищу…</div>}
+              {searchBusy && !visibleSearchResults.length && <div className="empty">Ищу…</div>}
               {!!searchErr && (
                 <div className="net-err" role="alert">
                   <span>{searchErr}</span>
                   <button className="btn" onClick={() => runSearch()}>Повторить</button>
                 </div>
               )}
-              {!searchBusy && !searchErr && !results.length && (
-                <div className="empty">{searched ? 'Ничего не нашлось — попробуй короче или латиницей' : 'Введи название и нажми Enter'}</div>
+              {!searchBusy && !searchErr && !visibleSearchResults.length && (
+                <div className="empty">{searched ? (results.length ? 'Все найденные треки скрыты фильтром «Скрывать ИИ»' : 'Ничего не нашлось — попробуй короче или латиницей') : 'Введи название и нажми Enter'}</div>
               )}
               </>}
             </>
@@ -5038,7 +5049,7 @@ export default function App2() {
               onClick={seek}
               onKeyDown={seekKey}
             ><i style={{ width: dur ? (pos / dur) * 100 + '%' : '0%' }} /></div>
-            <span className="time">{current ? fmt(dur || current.duration) : ''}</span>
+            <span className="time">{current ? (dur || current.duration ? fmt(dur || current.duration) : '—:—') : ''}</span>
           </div>
         </div>
 
@@ -5111,7 +5122,7 @@ export default function App2() {
               setNote(`Длительность YouTube не совпала: ${fmt(a.duration)} вместо ${fmt(current.duration)}. Воспроизведение остановлено`)
               return
             }
-            setDur(a.duration)
+            if (Number.isFinite(a.duration) && a.duration > 0) setDur(a.duration)
             const at = resumeAfterError.current
             resumeAfterError.current = 0
             if (at > 0 && at < a.duration) a.currentTime = at
@@ -5638,7 +5649,14 @@ export default function App2() {
 
       {dlOpen && (
         <div className="dl-panel">
-          <div className="eq-head"><span>Загрузки</span><span className="rail-more">{dl.length}</span></div>
+          <div className="eq-head dl-head">
+            <span>Загрузки</span>
+            <span className="dl-head-actions">
+              <span className="rail-more">{dl.length}</span>
+              {dl.some(x => x.status !== 'running') && <button type="button" className="dl-clear-btn" data-tip="Убрать завершённые и ошибки" onClick={() => setDl(list => list.filter(x => x.status === 'running'))}>Очистить</button>}
+              <button type="button" className="dl-icon-btn" aria-label="Закрыть загрузки" data-tip="Закрыть" onClick={() => setDlOpen(false)}><X size={15} strokeWidth={STROKE} /></button>
+            </span>
+          </div>
           {dl.length === 0 && <div className="dl-sub">Пока ничего не качается</div>}
           {dl.slice(-6).reverse().map((d) => (
             <div key={d.id} className="dl-row">
@@ -5647,6 +5665,7 @@ export default function App2() {
                 <div className="dl-sub">{d.artist} · {d.status === 'done' ? 'готово' : d.status === 'error' ? 'ошибка' : d.pct + '%'}</div>
                 <div className="dl-bar"><i style={{ width: (d.status === 'done' ? 100 : d.pct) + '%' }} /></div>
               </div>
+              <button type="button" className="dl-icon-btn dl-row-close" aria-label={'Убрать ' + d.title} data-tip={d.status === 'running' ? 'Скрыть из списка (скачивание продолжится)' : 'Убрать из списка'} onClick={() => setDl(list => list.filter(x => x.id !== d.id))}><X size={14} strokeWidth={STROKE} /></button>
             </div>
           ))}
         </div>
@@ -5695,6 +5714,7 @@ export default function App2() {
               <div className="big-title">{current?.title || 'ничего не играет'}</div>
               <div className="big-artist"><ArtistLinks artist={current?.artist || ''} visit={setArtistPage} /></div>
               <Timeline audio={audio} duration={dur || current?.duration || 0} format={fmt} />
+              {playing && slowStart && <div className="slow-start-note" role="status">Загружаю поток… {waitSec} с — если трек не ответит, включу следующий</div>}
               <div className="controls">
                 <button className="round icon-btn" data-tip="Предыдущий" aria-label="Предыдущий трек" onClick={() => prev(true)}><SkipBack size={20} strokeWidth={STROKE} /></button>
                 <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}><PlayGlyph playing={playing} size={24} /></button>

@@ -9,6 +9,7 @@ import {
   hubImg,
   featureKey,
   aiKeyOf,
+  aiBaseKeyFromKey,
   normWords,
   simTitle,
   rankByTitle,
@@ -135,6 +136,24 @@ describe('aiKeyOf', () => {
   it('пустые значения дают разделитель без содержимого', () => {
     expect(aiKeyOf()).toBe('|')
     expect(aiKeyOf('', '')).toBe('|')
+  })
+})
+
+describe('aiBaseKeyFromKey', () => {
+  it('ловит версию помеченного ИИ-трека того же артиста, не трогая других и обычных ремиксов', () => {
+    const base = aiBaseKeyFromKey(aiKeyOf('DJ SENSX', 'zany - slowed'))
+    expect(base).toBe('dj sensx|zany')
+    expect(aiBaseKeyFromKey(aiKeyOf('dj sensx', 'Zany (Slowed)'))).toBe(base)
+    expect(aiBaseKeyFromKey(aiKeyOf('DJ SENSX & WiNDeiL', 'Zany'))).toBe(base)
+    expect(aiBaseKeyFromKey(aiKeyOf('DJ SENSX', 'Zany [Sped Up + Reverb]'))).toBe(base)
+    expect(aiBaseKeyFromKey(aiKeyOf('Sean Slick', 'Zany'))).not.toBe(base)
+    expect(aiBaseKeyFromKey(aiKeyOf('DJ SENSX', 'Zany (Original Mix)'))).not.toBe(base)
+    expect(aiBaseKeyFromKey(aiKeyOf('DJ SENSX', 'Zany (Club Remix)'))).not.toBe(base)
+  })
+
+  it('для коротких названий (<2) и битых ключей возвращает пустую строку', () => {
+    expect(aiBaseKeyFromKey(aiKeyOf('A', 'Я'))).toBe('')
+    expect(aiBaseKeyFromKey('broken')).toBe('')
   })
 })
 

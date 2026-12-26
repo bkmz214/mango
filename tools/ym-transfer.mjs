@@ -77,9 +77,14 @@ export function parsePlaylist(pl, apiPath, recovered = new Map()) {
     const cover = tr.coverUri || album?.coverUri || ''
     const version = String(tr.version || '').trim()
     const title = version && !norm(tr.title).endsWith(`(${norm(version)})`) ? `${tr.title} (${version})` : tr.title
+    const albumYears = (Array.isArray(tr.albums) ? tr.albums : []).map((a) => Number(a && a.year) || 0).filter((y) => y >= 1900 && y <= 2100)
+    const selfYear = Number(tr.year) || 0
+    if (selfYear >= 1900 && selfYear <= 2100) albumYears.push(selfYear)
+    const year = albumYears.length ? Math.min(...albumYears) : 0
     tracks.push({ id, artist, title, album: album?.title || '', albumId: String(album?.id || ''),
       cover: cover ? 'https://' + cover.replace(/^https?:\/\//, '').replace('%%', '600x600') : '',
-      duration: Math.round((tr.durationMs || 0) / 1000) })
+      duration: Math.round((tr.durationMs || 0) / 1000),
+      year })
   }
   if (!tracks.length) throw new Error(`Яндекс не вернул данные ни одного трека из ${missing.length}`)
   return { title: pl.title || 'Яндекс', sourceId, count: tracks.length, tracks, missing }

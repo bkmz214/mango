@@ -31,7 +31,8 @@ import { openCatalog, countTracks, countWithVectors, findByKey, findByDeezerId, 
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv, cacheFileOk, dropBadCacheFile, sharedCapBytes, ytCacheKey } from './cache-lru.mjs'
 import { measureLoudness, gainDbFor, gainFactorFor } from './loudness.mjs'
-import { addAiMark, removeAiMark, aiKeySet, aiKey } from './ai-marks.mjs'
+import { addAiMark, removeAiMark, aiKeySet, aiKey, aiBaseKeyFromKey } from './ai-marks.mjs'
+import { ymPoolTrackFromRaw } from './ym-pool.mjs'
 import { SOURCES, autoSources, createProbeCache, sampleSpeed, SLOW_KBPS } from './sources.mjs'
 // Вкус станции по жанрам. Вынесен из этого файла ради теста: функция уже один
 // раз была молча сломана (SELECT без genre), и заметить это было нечем.
@@ -44,7 +45,9 @@ import { sleepSearch } from './sleep-search.mjs'
 const searchSleep = sleepSearch(itunesSearch)
 import { deviceLogin } from './ym-device.mjs'
 const ymDevice = deviceLogin(ymLoginStart, ymLoginPoll)
-import { activityPool, sleepPool, stationFill, stationHistory, stationOrder } from './station-selection.mjs'
+import { activityPool, sleepPool, stationFill, stationHistory, stationOrder, pickOwnTracks, blendStationTracks, isMixOrOutlier, slowedTitle, spreadStationArtists } from './station-selection.mjs'
+import { ymAudioMatch, stripEditionSuffix } from './yt-query.mjs'
+import { isAiTagged } from '../web/src/ai-tags.ts'
 const fillStation = stationFill(itunesSearch)
 import { freshWave } from './wave-fresh.mjs'
 const blendNewReleases = freshWave(itunesSearch)
@@ -3384,9 +3387,15 @@ function filterDisliked(list) {
  */
 function filterAiMarked(list, noAi) {
   if (!noAi || !Array.isArray(list)) return list
-  const bad = aiKeySet(readAiMarks())
-  if (!bad.size) return list
-  return list.filter((t) => !bad.has(aiKey(t)))
+  const marks = readAiMarks()
+  const bad = aiKeySet(marks)
+  const base = new Set((Array.isArray(marks) ? marks : []).map((m) => aiBaseKeyFromKey(aiKey(m))).filter(Boolean))
+  return list.filter((t) => {
+    if (bad.has(aiKey(t))) return false
+    const bk = aiBaseKeyFromKey(aiKey(t))
+    if (bk && base.has(bk)) return false
+    return !isAiTagged({ genres: t.genres ?? t.genre, comment: t.comment, moods: t.moods })
+  })
 }
 
 /** Флаг из запроса: клиент просит скрыть ИИ-треки. */
@@ -4814,8 +4823,106 @@ function catalogItem(row) {
   // тренда, языка и соседа по графу. Сборка элемента — единственное место,
   // где оно терялось: без этой строки фронт показывал только ярлык reason.
   if (row.why) item.why = row.why
+  if (Number(row.duration) > 0) item.duration = Number(row.duration)
   return item
 }
+
+// ── Свои треки для станций из плейлистов Яндекса слушателя ──────────────────
+const YM_POOL_FILE = path.join(DATA_DIR, 'ym-station-pool.json')
+const YM_POOL_TTL = 30 * 60 * 1000
+const YM_POOL_V = 2
+let ymPoolMemory = { at: 0, tracks: null, diskTried: false }
+let ymPoolFlight = null
+
+function readYmPoolDisk() {
+  if (ymPoolMemory.diskTried) return
+  ymPoolMemory.diskTried = true
+  try {
+    const raw = JSON.parse(fs.readFileSync(YM_POOL_FILE, 'utf8'))
+    if (raw && raw.v === YM_POOL_V && Array.isArray(raw.tracks) && raw.tracks.length) {
+      ymPoolMemory.tracks = raw.tracks
+      ymPoolMemory.at = Number(raw.at) || 0
+    }
+  } catch { /* первого снимка ещё нет */ }
+}
+
+function ymCatalogGenres() {
+  const map = new Map()
+  try {
+    const db = getCatalog()
+    if (db) {
+      for (const r of db.prepare('SELECT artist, title, genre, release_year FROM tracks').all()) {
+        const y = Number(r.release_year) || 0
+        if (r.genre || y) map.set(waveKeyOf(r.artist, r.title), { genre: r.genre || '', year: y >= 1900 && y <= 2100 ? y : 0 })
+      }
+    }
+  } catch { /* жанр — бонус; без него отбор работает по названию и артисту */ }
+  return map
+}
+
+function refreshYmPool() {
+  if (ymPoolFlight) return ymPoolFlight
+  ymPoolFlight = (async () => {
+    if (!ymToken() || ymAuthState().state === 'expired') return ymPoolMemory.tracks || []
+    const lists = await ymTasteLists()
+    const genreByKey = ymCatalogGenres()
+    const byId = new Map()
+    // Плейлисты грузим параллельно: весь пул подхватывается за ~1–2 с и успевает
+    // к первому ответу станции (бюджет ожидания пула — 3.5 с).
+    const fetched = await Promise.all((Array.isArray(lists) ? lists : []).filter(l => l && l.url).map(async (l) => {
+      try { return { l, r: await ymPlaylistTracks(l.url) } } catch { return null }
+    }))
+    for (const entry of fetched) {
+      if (!entry) continue
+      const { l, r } = entry
+      const arr = Array.isArray(r) ? r : (r && Array.isArray(r.tracks) ? r.tracks : [])
+      for (const raw of arr) {
+        const item = ymPoolTrackFromRaw(raw, l.title)
+        if (!item) continue
+        const existing = byId.get(item.id)
+        if (existing) {
+          if (l.title && !existing.lists.includes(l.title)) existing.lists.push(l.title)
+          continue
+        }
+        const g = genreByKey.get(waveKeyOf(item.artist, item.title))
+        if (g?.genre) item.genre = g.genre
+        if (!item.year && g?.year) item.year = g.year
+        byId.set(item.id, item)
+      }
+    }
+    const tracks = [...byId.values()]
+    ymPoolMemory = { at: Date.now(), tracks, diskTried: true }
+    try {
+      const tmp = YM_POOL_FILE + '.tmp'
+      fs.writeFileSync(tmp, JSON.stringify({ v: YM_POOL_V, at: ymPoolMemory.at, tracks }))
+      fs.renameSync(tmp, YM_POOL_FILE)
+    } catch { /* в памяти треки уже есть */ }
+    return tracks
+  })().finally(() => { ymPoolFlight = null })
+  return ymPoolFlight
+}
+
+async function getYmPool(maxWaitMs = 3500) {
+  readYmPoolDisk()
+  if (ymPoolMemory.tracks && Date.now() - ymPoolMemory.at < YM_POOL_TTL) return ymPoolMemory.tracks
+  if (ymPoolMemory.tracks && ymPoolMemory.tracks.length) {
+    refreshYmPool().catch(() => {})
+    return ymPoolMemory.tracks
+  }
+  try {
+    let timer
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(ymPoolMemory.tracks || []), maxWaitMs)
+      if (timer.unref) timer.unref()
+    })
+    const t = await Promise.race([refreshYmPool(), timeout])
+    if (timer) clearTimeout(timer)
+    return t || []
+  } catch { return ymPoolMemory.tracks || [] }
+}
+
+const ymPoolWarmTimer = setTimeout(() => { if (ymToken()) refreshYmPool().catch(() => {}) }, 8000)
+if (ymPoolWarmTimer.unref) ymPoolWarmTimer.unref()
 
 /**
  * События прослушивания, относящиеся к жанрам станции.
@@ -6243,9 +6350,13 @@ if (url.pathname === '/yt-audio') {
     let expired = false
     const lookup = async () => {
       const rows = await ymSearch(artist.replace(/\s*[,&]\s*/g, ' ') + ' ' + title)
-      let match = exactRelease(rows, artist, title)
-      if (!match && !expired && !res.destroyed && rows.length && !rows.some(r => r.title.toLowerCase() === title.toLowerCase())) {
-        match = exactRelease(await ymSearch(title), artist, title)
+      let match = ymAudioMatch(rows, artist, title)
+      if (!match && !expired && !res.destroyed) {
+        const lead = artist.split(/\s*[,;&]\s*/)[0]
+        const altQ = (lead + ' ' + stripEditionSuffix(title)).trim()
+        if (altQ && altQ.toLowerCase() !== (artist + ' ' + title).trim().toLowerCase()) {
+          match = ymAudioMatch(await ymSearch(altQ), artist, title)
+        }
       }
       if (match && !expired && !res.destroyed) return (await ymStreamUrl(match.id)).url
     }
@@ -6972,6 +7083,65 @@ if (url.pathname === '/yt-url') {
       // Жанровые и деятельные станции: играем каталог, отфильтрованный по жанрам.
       // Порядок оставляем по близости к профилю — это осмысленнее перемешивания.
       // Настроение каталога: волна от центроида кластера, а не список из 49 файлов.
+      let catalogReserve = []
+      const mixOwn = async (sourceItems, meta, sleep) => {
+        const noAi = wantsNoAi(url)
+        let out = dropExcluded(filterAiMarked(sourceItems, noAi), excluded)
+        // В активных жанрах/настроениях не ставим каталожные замедленные версии, если каталога и так хватает.
+        if (!sleep && meta && /dance|electronic|workout|трениров|пробежк|party|вечеринк|hardstyle|phonk/i.test(meta.name || '')) {
+          const noSlow = out.filter((t) => !slowedTitle(t.title))
+          if (noSlow.length >= 8) out = noSlow
+        }
+        // На колыбельную станцию не подмешиваем свои песни, но разносим подряд идущих одного исполнителя (напр. FM STAR).
+        if (!sleep && meta) {
+          try {
+            const metaName = String(meta.name || '')
+            const metaId = String(meta.id || '')
+            const coreActivity = ['activity:Для тренировки', 'activity:Пробежка', 'activity:Вечеринка', 'activity:Тяжёлое', 'activity:Рэп'].includes(metaId)
+            const eraStation = Boolean(meta.yearFrom) || meta.kind === 'era' || metaId.startsWith('era:')
+            const otherActivity = !coreActivity && (meta.kind === 'activity' || metaId.startsWith('activity:'))
+            const softActivity = otherActivity && /спокойн|мечтательн|грусть|романтик|чтени/i.test(metaName)
+            if (softActivity) {
+              const cleanCat = out.filter((t) => !/dog music|music for dogs/i.test(String(t.artist || '') + ' ' + String(t.title || '')))
+              if (cleanCat.length >= 8) out = cleanCat
+            }
+            const ownPool = await getYmPool()
+            const tempo = tempoMap()
+            const metaForOwn = (meta.kind === 'genre' || meta.kind === 'mood') && meta.name ? { ...meta, genres: [meta.name] } : meta
+            const ownPicked = pickOwnTracks(metaForOwn, ownPool, {
+              bpmOf: (t) => tempo.get(trackKey(t.artist, t.title)) || 0,
+              excluded,
+              allow: (t) => filterDisliked([t]).length > 0 && filterAiMarked([t], noAi).length > 0,
+              limit: Math.max(40, limit * 2),
+            })
+            let ratio = ownPicked.length >= limit ? 0.7 : 0.55
+            if (eraStation) ratio = 0.3
+            else if (softActivity) ratio = 0.25
+            else if (otherActivity) ratio = 0.3
+            // Передаём всех кандидатов ownPicked, а долю задаём ratio: если каталога не хватит до limit,
+            // blendStationTracks сам доберёт остаток своими (не обрезаем выдачу ниже limit).
+            // Жёсткий потолок доли своих для мягких активностей и era, но без потери итогового limit.
+            const ownTarget = (eraStation || otherActivity) ? Math.min(ownPicked.length, Math.max(1, Math.round(limit * ratio))) : ownPicked.length
+            const ownPart = ownPicked.slice(0, ownTarget)
+            if (ownPart.length) out = blendStationTracks(ownPart, out, limit, ratio)
+            // Если суммарно после дедупликации меньше limit — добираем каталогом станции до limit.
+            if (out.length < limit && catalogReserve.length) {
+              const seenIds = new Set(out.filter((t) => t.id != null && t.id !== '').map((t) => String(t.id)))
+              const seenKeys = new Set(out.map((t) => waveKeyOf(t.artist, t.title)))
+              const extra = dropExcluded(filterDisliked(filterAiMarked(catalogReserve, noAi), excluded))
+              for (const t of extra) {
+                if (out.length >= limit) break
+                const k = waveKeyOf(t.artist, t.title)
+                if ((t.id != null && t.id !== '' && seenIds.has(String(t.id))) || seenKeys.has(k)) continue
+                if (t.id != null && t.id !== '') seenIds.add(String(t.id))
+                seenKeys.add(k)
+                out.push(t)
+              }
+            }
+          } catch { /* пул Яндекса недоступен — станция продолжает каталогом */ }
+        }
+        return spreadStationArtists(out.slice(0, limit))
+      }
       const mMatch = /^mood:(\d+)$/.exec(id)
       if (mMatch) {
         const catMoods = catalogMoodStations()
@@ -6981,7 +7151,7 @@ if (url.pathname === '/yt-url') {
         const cat = await stationRank(events, want, { seedVec: Float32Array.from(center) })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         const meta = catMoods.find((x) => x.id === id) || { id }
-        return json(res, 200, { results: await select(meta, items), station: meta })
+        return json(res, 200, { results: await mixOwn(await select(meta, items), meta, false), station: meta })
       }
       const lMatch = /^lang:([a-z]{2})$/.exec(id)
       if (lMatch) {
@@ -6992,7 +7162,7 @@ if (url.pathname === '/yt-url') {
         // а не про отдельный вкус к русскому.
         const cat = await stationRank(events, want, { langs: meta.langs })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
-        return json(res, 200, { results: await select(meta, items), station: meta })
+        return json(res, 200, { results: await mixOwn(await select(meta, items), meta, false), station: meta })
       }
       const eMatch = /^era:(\d{4})$/.exec(id)
       if (eMatch || id === 'activity:Ностальгия') {
@@ -7003,7 +7173,7 @@ if (url.pathname === '/yt-url') {
         // выпуска, а не про отдельный вкус к 90-м.
         const cat = await stationRank(events, want, { yearFrom: meta.yearFrom, yearTo: meta.yearTo })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
-        return json(res, 200, { results: await select(meta, items), station: meta })
+        return json(res, 200, { results: await mixOwn(await select(meta, items), meta, false), station: meta })
       }
       const gMatch = /^genre:(.+)$/.exec(id)
       const aMatch = /^activity:(.+)$/.exec(id)
@@ -7090,6 +7260,7 @@ if (url.pathname === '/yt-url') {
           ...(axisVec ? { seedVec, seedCentered: true, extraExclude: skipIds } : { tasteEvents }),
         })
         let items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
+        catalogReserve = Array.isArray(cat && cat.results) ? cat.results : []
         if (sleep) {
           const query = getCatalog().prepare('SELECT genre, album FROM tracks WHERE lower(title)=lower(?) AND lower(artist)=lower(?)')
           const {sleepCandidate}=await import('./stations-spec.mjs')
@@ -7112,6 +7283,27 @@ if (url.pathname === '/yt-url') {
           })
         }
         items = sleep ? order(items) : await select(meta, items)
+        items = await mixOwn(items, meta, sleep)
+        // Если после выбора и подмешивания своих порция меньше limit — добираем локальным каталогом
+        // по жанрам станции (без сети iTunes, с реальной длительностью из catalog.db).
+        if (!sleep && items.length < limit && Array.isArray(genres) && genres.length) {
+          try {
+            const haveKeys = new Set(items.map((t) => waveKeyOf(t.artist, t.title)))
+            const haveIds = new Set(items.filter((t) => t.id).map((t) => String(t.id)))
+            const lowered = genres.map((g) => String(g).toLowerCase())
+            const ph = lowered.map(() => '?').join(',')
+            const rows = getCatalog().prepare(`SELECT * FROM tracks WHERE lower(genre) IN (${ph}) ORDER BY RANDOM() LIMIT 400`).all(...lowered)
+            const clean = dropExcluded(filterDisliked(filterAiMarked(rows.map((r) => catalogItem(r)), wantsNoAi(url)), excluded))
+            for (const t of clean) {
+              if (items.length >= limit) break
+              const k = waveKeyOf(t.artist, t.title)
+              if (haveKeys.has(k) || (t.id && haveIds.has(String(t.id))) || slowedTitle(t.title)) continue
+              haveKeys.add(k); if (t.id) haveIds.add(String(t.id))
+              items.push(t)
+            }
+            items = spreadStationArtists(items.slice(0, limit))
+          } catch { /* если локального добора нет — возвращаем что есть */ }
+        }
         // own — сколько станция помнит своих прослушиваний. Без этого числа
         // не видно, работает память или станция живёт на общем вкусе.
         return json(res, 200, {

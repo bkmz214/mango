@@ -545,6 +545,26 @@ export function aiKeyOf(artist?: string, title?: string): string {
   return norm(artist) + '|' + norm(title)
 }
 
+/** Название без суффиксов slowed/sped up/reverb — тот же алгоритм, что в tools/ai-marks.mjs. */
+export function cleanAiTitle(title?: string): string {
+  return String(title || '').toLowerCase()
+    .replace(/\s*[\(\[]([^\)\]]*slowed[^\)\]]*|[^\)\]]*sped\s*up[^\)\]]*|[^\)\]]*reverb[^\)\]]*|[^\)\]]*nightcore[^\)\]]*|[^\)\]]*daycore[^\)\]]*)[\)\]]/g, ' ')
+    .replace(/\s+-\s+(?:slowed|slowed down|sped up|reverb|nightcore).*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Базовый ключ из ключа aiKeyOf (`artist|title`) — скрывает версию помеченного ИИ-трека того же артиста. */
+export function aiBaseKeyFromKey(key: string): string {
+  const k = String(key || '')
+  const bar = k.indexOf('|')
+  if (bar < 1) return ''
+  const t = cleanAiTitle(k.slice(bar + 1))
+  // Основной артист (первый до запятой, &, feat.) — тот же алгоритм, что в tools/ai-marks.mjs.
+  const lead = k.slice(0, bar).split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0].trim()
+  return t.length >= 2 && lead ? lead + '|' + t : ''
+}
+
 export async function hubAiMarks(): Promise<string[]> {
   try { return JSON.parse(await hubCall('/ai-marks')).keys ?? [] } catch { return [] }
 }
@@ -1110,11 +1130,11 @@ export async function hubStations(): Promise<Station[]> {
 }
 
 export async function hubStation(id: string, limit = 25, exclude?: string[]): Promise<HubMedia[]> {
-  try { return (JSON.parse(await hubCall('/station?id=' + encodeURIComponent(id) + '&limit=' + limit + (exclude ? waveExcludeQs(exclude) : '&start=1'))).results ?? []) } catch { return [] }
+  try { return (JSON.parse(await hubCall(withNoAi('/station?id=' + encodeURIComponent(id) + '&limit=' + limit + (exclude ? waveExcludeQs(exclude) : '&start=1')))).results ?? []) } catch { return [] }
 }
 
 export async function hubSimilar(id: string, limit = 20): Promise<HubMedia[]> {
-  try { return (JSON.parse(await hubCall('/similar?id=' + encodeURIComponent(id) + '&limit=' + limit)).results ?? []) } catch { return [] }
+  try { return (JSON.parse(await hubCall(withNoAi('/similar?id=' + encodeURIComponent(id) + '&limit=' + limit))).results ?? []) } catch { return [] }
 }
 
 /**

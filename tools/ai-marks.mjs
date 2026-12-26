@@ -34,7 +34,33 @@ export function aiKeySet(list) {
 }
 
 /** Есть ли трек в пометках. */
+/** Есть ли трек в пометках. */
 export function isAiMarked(list, item) {
   return aiKeySet(list).has(aiKey(item))
 }
 
+/**
+ * Название без суффиксов замедления/ускорения/реверберации.
+ * Помечают ИИ-трек «zany - slowed», а хаб/поиск играет ту же генерацию «Zany»
+ * или «Zany (Slowed)» — базовый ключ ловит эту же запись того же артиста,
+ * но не трогает одноимённый трек другого артиста и обычные ремиксы.
+ */
+export function cleanAiTitle(title) {
+  return String(title || '').toLowerCase()
+    .replace(/\s*[\(\[]([^\)\]]*slowed[^\)\]]*|[^\)\]]*sped\s*up[^\)\]]*|[^\)\]]*reverb[^\)\]]*|[^\)\]]*nightcore[^\)\]]*|[^\)\]]*daycore[^\)\]]*)[\)\]]/g, ' ')
+    .replace(/\s+-\s+(?:slowed|slowed down|sped up|reverb|nightcore).*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Базовый ключ из строки ключа aiKey (`artist|title`); для коротких названий (<2) — только точный ключ. */
+export function aiBaseKeyFromKey(key) {
+  const k = String(key || '')
+  const bar = k.indexOf('|')
+  if (bar < 1) return ''
+  const t = cleanAiTitle(k.slice(bar + 1))
+  // Основной артист: пометка «DJ SENSX — zany - slowed» должна скрывать и фит
+  // «DJ SENSX & WiNDeiL — Zany», но не трек «Sean Slick — Zany» по одному названию.
+  const lead = k.slice(0, bar).split(/\s*(?:,|&|\bfeat\.?|\bft\.?)\s*/i)[0].trim()
+  return t.length >= 2 && lead ? lead + '|' + t : ''
+}

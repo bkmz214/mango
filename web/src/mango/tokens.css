@@ -246,7 +246,7 @@ button:focus:not(:focus-visible) { outline: none; }
   transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 .ai-toggle:hover { color: var(--txt); border-color: rgba(255,255,255,.3); }
-.ai-toggle.on { color: #ffc9ac; border-color: rgba(255,122,61,.5); background: rgba(255,122,61,.1); }
+.ai-toggle.on { color: #fff; border-color: var(--accent); background: color-mix(in srgb, var(--accent) 34%, transparent); box-shadow: 0 0 0 1px rgba(255,122,61,.25), 0 4px 18px rgba(255,122,61,.2); }
 .ai-switch { width: 30px; height: 17px; border-radius: 999px; background: rgba(255,255,255,.16); position: relative; flex: none; transition: background var(--dur-1) var(--ease); }
 .ai-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: var(--txt-2); transition: transform var(--dur-1) var(--ease), background var(--dur-1) var(--ease); }
 .ai-toggle.on .ai-switch { background: var(--accent); }
@@ -780,6 +780,14 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 .dl-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; }
 .dl-main { flex: 1; min-width: 0; }
+.dl-head { align-items: center; }
+.dl-head-actions { display: inline-flex; align-items: center; gap: 8px; font-weight: 400; }
+.dl-icon-btn { display: inline-flex; align-items: center; justify-content: center; padding: 4px; border: 0; border-radius: 6px; background: transparent; color: var(--txt-3); cursor: pointer; transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease); }
+.dl-icon-btn:hover { color: var(--txt); background: rgba(255,255,255,.08); }
+.dl-row-close { flex: none; }
+.dl-clear-btn { padding: 3px 8px; border: 1px solid var(--line-2); border-radius: 999px; background: transparent; color: var(--txt-2); font-size: 11.5px; font-weight: 600; cursor: pointer; transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease); }
+.dl-clear-btn:hover { color: var(--txt); border-color: rgba(255,255,255,.3); }
+.slow-start-note { margin-top: 10px; padding: 8px 12px; border-radius: 10px; background: rgba(255,255,255,.06); border: 1px solid var(--line-2); color: var(--txt-2); font-size: 12.5px; line-height: 1.4; }
 .dl-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dl-sub { font-size: 11.5px; color: var(--txt-3); }
 .dl-bar { height: 4px; border-radius: 4px; background: rgba(255,255,255,.1); overflow: hidden; margin-top: 5px; }
