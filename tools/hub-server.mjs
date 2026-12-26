@@ -7117,7 +7117,9 @@ if (url.pathname === '/yt-url') {
     try {
       return json(res, 200, await ymStreamUrl(id))
     } catch (e) {
-      return json(res, 500, { error: e.message })
+      // Структурный отказ — тоже ответ: иначе hubCall повторяет 500 трижды, а плеер ждёт.
+      // unavailable:true («no-rights», снятая запись) НЕ означает, что токен мёртв.
+      return json(res, 200, { error: e?.message || String(e), code: e?.code || 'YM_STREAM_ERROR', unavailable: e?.kind === 'unavailable' })
     }
   }
 

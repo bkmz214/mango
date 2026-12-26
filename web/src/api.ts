@@ -1115,8 +1115,18 @@ export function hubScStreamUrl(trackUrl: string): string {
 
 export async function hubStreamUrl(id: string): Promise<string> {
   const j = JSON.parse(await hubCall('/stream-url?id=' + encodeURIComponent(id)))
-  if (!j.url) throw new Error(j.error || 'нет ссылки на поток')
+  if (!j.url) {
+    const err: any = new Error(j.error || 'нет ссылки на поток')
+    err.code = j.code || ''
+    err.unavailable = !!j.unavailable
+    throw err
+  }
   return j.url
+}
+
+/** Стрим конкретного ролика YouTube через хаб (для прослушивания оригинала в импорте). */
+export function hubYtStreamUrl(artist: string, title: string, ytId?: string): string {
+  return HUB_BASE + '/yt-stream?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title) + videoParam(ytId)
 }
 
 export async function hubOpen(url: string) {

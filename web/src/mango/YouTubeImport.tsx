@@ -1,16 +1,22 @@
 import {useEffect,useRef,useState} from 'react'
-import {streamUrl,type HubMedia,type Playlist} from '../api'
-import {analyze,candidates,commitRows,localPreviewId,matchRows,yandexPreviewToRows,type PickRow,type Preview} from './youtubeTransfer'
+import {HUB_BASE, hubImg, hubYtStreamUrl, streamUrl, type HubMedia, type Playlist} from '../api'
+import {analyze,candidates,cleanLabel,commitRows,localPreviewId,matchRows,rankChoices,versionTags,yandexPreviewToRows,type PickRow,type Preview} from './youtubeTransfer'
 import {previewYandex} from './yandexTransfer'
 import './YouTubeImport.css'
 
 function clock(t:number) {
   return [Math.floor(t/3600),Math.floor(t/60)%60,Math.floor(t)%60].slice(t>=3600?0:1).map(n=>String(n).padStart(2,'0')).join(':')
 }
-function LibraryButton({track,playing,busy,onListen}:{track:HubMedia;playing:boolean;busy:boolean;onListen:(id:string)=>void}) {
+function trackYtId(track:HubMedia) {
+  return track.id.match(/(?:^|:)yt:([\w-]{11})$/)?.[1]
+}
+function urlVideoId(u:string) {
+  return u.match(/[?&]v=([\w-]{11})/)?.[1] || u.match(/youtu\.be\/([\w-]{11})/)?.[1] || u.match(/\/(?:shorts|embed|live)\/([\w-]{11})/)?.[1]
+}
+
+function ListenButton({track,playing,busy,onListen}:{track:HubMedia;playing:boolean;busy:boolean;onListen:(localId:string|undefined)=>void}) {
   const button=useRef<HTMLButtonElement>(null)
   const [id,setId]=useState<string>()
-  const [retry,setRetry]=useState(0)
   useEffect(()=>{
     let active=true
     setId(undefined)
@@ -23,11 +29,11 @@ function LibraryButton({track,playing,busy,onListen}:{track:HubMedia;playing:boo
     },{rootMargin:'150px'})
     observer.observe(button.current)
     return ()=>{active=false;observer.disconnect()}
-  },[track,retry])
-  const label=playing?'Остановить':id?'Слушать':id==null?'Проверка…':'Нет в медиатеке'
-  return <button ref={button} type="button" className="btn" disabled={busy || id==null} aria-pressed={playing}
-    aria-label={`${label} ${track.artist} — ${track.title}`} title={id?'Доступно в медиатеке':'Проверить медиатеку повторно'}
-    onClick={()=>id?onListen(id):setRetry(n=>n+1)}>{label}</button>
+  },[track])
+  const label=playing?'Остановить':'Слушать'
+  return <button ref={button} type="button" className={'btn yt-listen'+(id?' yt-local':'')} disabled={busy} aria-pressed={playing}
+    aria-label={`${label} ${track.artist} — ${track.title}`} title={id?'В медиатеке — играть локальный файл':'В медиатеке нет — играть кандидата онлайн через хаб'}
+    onClick={()=>onListen(id || undefined)}>{label}</button>
 }
 
 type Props={visible:boolean; playlists:Playlist[]; onRefresh:()=>void}
@@ -51,7 +57,7 @@ export function YouTubeImport({visible,playlists,onRefresh}:Props) {
     setListening(''); setNotice('')
   }
   useEffect(()=>()=>stop(),[visible])
-  async function listen(songId:string,key:string) {
+  async function playStream(src:string,key:string,failText:string,seekSec=0) {
     stop()
     if(listening===key)return
     const player=new Audio()
@@ -59,17 +65,40 @@ export function YouTubeImport({visible,playlists,onRefresh}:Props) {
     setListening(key)
     function fail() {
       if(audio.current!==player)return
-      stop(); setNotice('Не удалось воспроизвести запись из медиатеки')
+      stop(); setNotice(failText)
     }
     try {
       player.onended=()=>{if(audio.current===player)stop()}
       player.onerror=fail
-      player.src=streamUrl(songId)
+      if(seekSec>0) player.onloadedmetadata=()=>{try{player.currentTime=seekSec}catch{/* метаданные уже готовы или сик недоступен */}}
+      player.src=src
       await player.play()
     } catch { fail() }
   }
+  function listenCandidate(track:HubMedia,key:string,localId?:string) {
+    if(localId) { void playStream(streamUrl(localId),key,'Не удалось воспроизвести запись из медиатеки'); return }
+    const src=track.preview
+      ? HUB_BASE+'/audio?u='+encodeURIComponent(track.preview)
+      : hubYtStreamUrl(track.artist||'',cleanLabel(track.title)||track.title,trackYtId(track))
+    void playStream(src,key,'Не удалось воспроизвести запись онлайн')
+  }
   function listenButton(track:HubMedia,key:string) {
-    return <LibraryButton key={key+':'+track.id} track={track} busy={busy} playing={listening===key} onListen={id=>void listen(id,key)}/>
+    return <ListenButton key={key+':'+track.id} track={track} busy={busy} playing={listening===key} onListen={localId=>listenCandidate(track,key,localId)}/>
+  }
+  function originVideoFor(r:PickRow) {
+    if(r.videoId) return r.videoId
+    if(mode!=='youtube' || (whole && /[?&]list=/.test(input))) return undefined
+    return preview?.videoId || urlVideoId(input)
+  }
+  function listenOrigin(r:PickRow) {
+    const vid=originVideoFor(r)
+    if(!vid)return
+    const clean=cleanLabel(r.label)||r.label
+    const parts=clean.split(/\s+[-–—]\s+/)
+    const artist=parts.length>=2?parts.shift() || '':''
+    const title=parts.length?parts.join(' — '):clean
+    const seek=vid!==(urlVideoId(input)||'')?0:(r.seconds||0)
+    void playStream(hubYtStreamUrl(artist,title,vid),'origin:'+r.index,'Не удалось воспроизвести оригинал YouTube',seek)
   }
   if(!visible) return null
   const ambiguous=mode==='youtube' && /[?&]list=/.test(input) && /youtu\.be\/|[?&]v=|\/shorts\//.test(input)
@@ -129,36 +158,53 @@ export function YouTubeImport({visible,playlists,onRefresh}:Props) {
     </div>
     {ambiguous && <div className="yt-tabs">{['Это видео','Весь плейлист'].map((label,i)=><button key={label} disabled={busy} aria-pressed={whole===!!i} onClick={()=>{reset();setWhole(!!i)}}>{label}</button>)}</div>}
     <small role="status">{message || 'Найдём песни в каталоге. Без автоматического скачивания.'}</small>
-    {preview && <div className="yt-line">{preview.cover && <img src={preview.cover} alt="" referrerPolicy="no-referrer"/>}<b>{preview.title}</b>{!!preview.duration && <small>{clock(preview.duration)}</small>}</div>}
+    {preview && <div className="yt-line yt-head">
+      {preview.cover && <img className="yt-cover yt-head-cover" src={hubImg(preview.cover)} alt="" referrerPolicy="no-referrer"/>}
+      <div className="yt-song"><b>{preview.title}</b>{!!preview.duration && <small>{clock(preview.duration)}</small>}</div>
+    </div>}
     {!!rows.length && <>
-      <small aria-live="polite">{notice || 'Прослушивание доступно для песен из локальной медиатеки.'}</small>
+      <small aria-live="polite" className="yt-hint">{notice || '«Слушать» — кандидат на замену (медиатека или онлайн), «Оригинал» — исходный ролик YouTube. Замена только по кнопке.'}</small>
       <div className="yt-line yt-summary"><b>Треки</b><small>Выбрано {count} из {rows.length}</small></div>
-      <div className="yt-results" role="list" aria-label="Треки для импорта">{rows.map(r=><div className="yt-row" role="listitem" key={r.index}>
-        <div className="yt-track">
-          <input type="checkbox" aria-label={r.label} disabled={!r.track || busy || !!retry} checked={r.selected} onChange={e=>change(r.index,{selected:e.target.checked})}/>
-          <small>{r.seconds!=null && r.duration==null?clock(r.seconds):r.index+1}</small>
-          <div className="yt-song">
-            <b>{r.label}</b>
-            {r.track && <small>{r.track.artist} — {r.track.title}{r.track.duration ? ` · ${clock(r.track.duration)}` : ''}</small>}
+      <div className="yt-results" role="list" aria-label="Треки для импорта">{rows.map(r=>{
+        const clean=cleanLabel(r.label)||r.label
+        const cover=r.track?.cover || preview?.cover
+        const oKey='origin:'+r.index
+        const tags=r.track?versionTags(r.track.title):[]
+        const wantTags=versionTags(r.label)
+        const tagDiff=tags.join(' ')!==wantTags.join(' ')
+        return <div className="yt-row" role="listitem" key={r.index}>
+          <div className="yt-track">
+            <input type="checkbox" aria-label={r.label} disabled={!r.track || busy || !!retry} checked={r.selected} onChange={e=>change(r.index,{selected:e.target.checked})}/>
+            <small className="yt-idx">{r.seconds!=null && r.duration==null?clock(r.seconds):r.index+1}</small>
+            {cover?<img className="yt-cover" src={hubImg(cover)} alt="" loading="lazy" referrerPolicy="no-referrer"/>:<span className="yt-cover yt-cover-ph" aria-hidden="true"/>}
+            <div className="yt-song">
+              <b title={r.label}>{clean}</b>
+              {r.track
+                ? <small className="yt-sub">{r.track.artist} — {r.track.title}{r.track.duration?` · ${clock(r.track.duration)}`:''}</small>
+                : <small className="yt-sub">Кандидат не выбран — нажмите «Найти»</small>}
+              {r.track && tagDiff && <span className="yt-tag">{tags.length?tags.join(' + '):'чистая версия'}</span>}
+            </div>
+            <small className="yt-match" data-review={!!r.issue || !!r.manual || !r.track}>
+              {r.issue || (r.track ? (r.manual ? 'Требуется проверка' : 'Точное совпадение') : (r.manual ? 'Нет глав. Выберите песню вручную' : 'Выберите совпадение'))}
+            </small>
+            <div className="yt-line yt-actions">
+              {r.track && listenButton(r.track,`row:${r.index}`)}
+              {originVideoFor(r) && <button type="button" className="btn yt-origin" disabled={busy} aria-pressed={listening===oKey} aria-label={`${listening===oKey?'Остановить':'Оригинал'} ${clean}`} title="Прослушать фрагмент исходного видео YouTube до замены" onClick={()=>void listenOrigin(r)}>Оригинал</button>}
+              <button type="button" className="btn" disabled={busy || !!retry} onClick={()=>{stop();setEdit(edit===r.index?undefined:r.index);setQuery(cleanLabel(r.label)||r.label)}}>{edit===r.index?'Закрыть':r.track?'Заменить':'Найти'}</button>
+            </div>
           </div>
-          <small className="yt-match" data-review={!!r.issue || !!r.manual || !r.track}>
-            {r.issue || (r.track ? (r.manual ? 'Требуется проверка' : 'Точное совпадение') : (r.manual ? 'Нет глав. Выберите песню вручную' : 'Выберите совпадение'))}
-          </small>
-          <div className="yt-line yt-actions">
-          {r.track && listenButton(r.track,`row:${r.index}`)}
-          <button className="btn" disabled={busy || !!retry} onClick={()=>{stop();setEdit(edit===r.index?undefined:r.index);setQuery(r.label)}}>{edit===r.index?'Закрыть':r.track?'Заменить':'Найти'}</button>
-          </div>
+          {edit===r.index && <div className="yt-choices"><form className="yt-line" onSubmit={e=>{e.preventDefault();void run(async signal=>{const found=await candidates(query.trim());signal.throwIfAborted();const ranked=found.length?rankChoices(found,query,r.duration||0):[];if(ranked.length)change(r.index,{choices:ranked});setMessage(ranked.length?'':r.choices?.length?'По этому запросу пусто — оставил прежние варианты ниже.':'По этому запросу ничего не нашлось — уберите скобки, [подпись автора эдита] и слова вроде TikTok Version.')})}}>
+            <input aria-label="Поиск песни" value={query} onChange={e=>setQuery(e.target.value)}/><button type="submit" className="btn yt-search-btn" disabled={busy || !query.trim()}>Искать</button></form>
+            {r.choices?.map(t=><div className={'yt-line yt-cand'+(r.track?.id===t.id?' current':'')} key={t.id}>
+              {t.cover&&<img className="yt-cover yt-cand-cover" src={hubImg(t.cover)} alt="" loading="lazy" referrerPolicy="no-referrer"/>}
+              <button className="yt-choice" disabled={busy} onClick={()=>{stop();change(r.index,{track:t,selected:true,issue:'Выбрано вручную'});setEdit(undefined)}}>{t.artist} — {t.title} {t.duration?clock(t.duration):''}<small>{t.match!=null?`Сходство: ${Math.round(t.match)} / 100`:''}</small></button>
+              {listenButton(t,`choice:${r.index}:${t.id}`)}
+            </div>)}
+          </div>}
         </div>
-        {edit===r.index && <div className="yt-choices"><form className="yt-line" onSubmit={e=>{e.preventDefault();void run(async signal=>{const choices=await candidates(query.trim());signal.throwIfAborted();change(r.index,{choices});if(!choices.length)setMessage('Нет совпадений')})}}>
-          <input aria-label="Поиск песни" value={query} onChange={e=>setQuery(e.target.value)}/><button className="btn" disabled={busy || !query.trim()}>Искать</button></form>
-          {r.choices?.map(t=><div className="yt-line" key={t.id}>
-            <button className="yt-choice" disabled={busy} onClick={()=>{stop();change(r.index,{track:t,selected:true,issue:'Выбрано вручную'});setEdit(undefined)}}>{t.artist} — {t.title} {t.duration?clock(t.duration):''}{t.match!=null && <small>Сходство: {Math.round(t.match)} / 100</small>}</button>
-            {listenButton(t,`choice:${r.index}:${t.id}`)}
-          </div>)}
-        </div>}
-      </div>)}</div>
+      })}</div>
       <b>Добавить в плейлист</b>
-      <div className="yt-line"><select aria-label="Добавить в" value={target} disabled={busy || !!retry} onChange={e=>setTarget(e.target.value)}><option value="">+ Новый плейлист</option>{playlists.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select>
+      <div className="yt-line yt-playlist"><select aria-label="Добавить в" value={target} disabled={busy || !!retry} onChange={e=>setTarget(e.target.value)}><option value="">+ Новый плейлист</option>{playlists.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select>
         {!target && <input aria-label="Название плейлиста" value={name} disabled={busy} onChange={e=>setName(e.target.value)}/>}
         <button className="btn btn-primary" disabled={busy || !count || (!target && !name.trim())} onClick={save}>{retry?'Повторить':'Импортировать'} · {count}</button>
       </div>

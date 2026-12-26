@@ -306,8 +306,12 @@ export async function itunesSearch(q, limit = 12) {
   }))
 }
 
+export function ymTokenRecord() {
+  try { const j = JSON.parse(fs.readFileSync(YM_TOKEN_FILE, 'utf8')); return j && typeof j === 'object' ? j : {} } catch { return {} }
+}
+
 export function ymToken() {
-  try { return JSON.parse(fs.readFileSync(YM_TOKEN_FILE, 'utf8')).token || '' } catch { return '' }
+  return ymTokenRecord().token || ''
 }
 
 /**
@@ -767,15 +771,71 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
 }
 
 /** Прямая ссылка на mp3 из Яндекса — играем сразу, без скачивания в библиотеку. */
+/** Чистая классификация отказа download-info: снятый трек (no-rights) — не смерть токена. */
+export function classifyYmDownloadFailure(status, bodyText = '') {
+  let msg = ''
+  try { msg = String(JSON.parse(bodyText)?.result?.message || '') } catch { /* не JSON */ }
+  const noRights = status === 403 && (msg === 'no-rights' || /no-rights|track-download-info-error/i.test(bodyText))
+  if (status === 403 && noRights) {
+    return { kind: 'unavailable', code: 'YM_TRACK_UNAVAILABLE', message: 'яндекс: эта запись недоступна (снята правообладателем или нет прав)' }
+  }
+  if (status === 401 || status === 403) {
+    return { kind: 'expired', code: 'YM_TOKEN_EXPIRED', message: 'яндекс: сессия истекла — войди заново в «Импорте»' }
+  }
+  return { kind: 'http', code: 'YM_HTTP_' + status, message: 'яндекс: ошибка потока HTTP ' + status }
+}
+
+/** Чистый обмен refresh_token на новую пару токенов (для тестов fetch подменяется). */
+export async function ymRefreshExchange(refreshToken, fetchImpl = fetch) {
+  if (!refreshToken) return null
+  try {
+    const r = await fetchImpl('https://oauth.yandex.ru/token', {
+      method: 'POST',
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: YM_CLIENT_ID, client_secret: YM_CLIENT_SECRET }),
+      signal: AbortSignal.timeout(10000),
+    })
+    const j = await r.json().catch(() => ({}))
+    if (!r.ok || !j?.access_token) return null
+    return { token: j.access_token, refreshToken: j.refresh_token || refreshToken, expiresIn: Number(j.expires_in) || 0 }
+  } catch { return null }
+}
+
+let ymRefreshing = null
+async function ymTryRefresh() {
+  if (ymRefreshing) return ymRefreshing
+  ymRefreshing = (async () => {
+    const rec = ymTokenRecord()
+    const next = await ymRefreshExchange(rec.refreshToken)
+    if (!next) return ''
+    ymSaveToken(next.token, rec.uid || '', { refreshToken: next.refreshToken, expiresIn: next.expiresIn })
+    ymAuthOk()
+    return next.token
+  })().finally(() => { ymRefreshing = null })
+  return ymRefreshing
+}
+
 export async function ymStreamUrl(trackId) {
   const tid = String(trackId || '').replace(/^ym:/, '')
-  const token = ymToken()
+  let token = ymToken()
   if (!token || !tid) throw new Error('нет токена Яндекса')
-  const dlRes = await fetch(YM_API + '/tracks/' + encodeURIComponent(tid) + '/download-info', {
-    headers: YM_HEADERS(), signal: AbortSignal.timeout(7000),
+  const fetchDl = (t) => fetch(YM_API + '/tracks/' + encodeURIComponent(tid) + '/download-info', {
+    headers: { Authorization: 'OAuth ' + t, 'User-Agent': 'MangoMusic/0.1' }, signal: AbortSignal.timeout(7000),
   })
-  ymAuthCheck(dlRes)
-  if (dlRes.status === 401 || dlRes.status === 403) throw new Error('яндекс: токен истёк — войди заново в «Импорте»')
+  let dlRes = await fetchDl(token)
+  // Автопродление: при настоящем 401 пробуем refresh_token один раз и повторяем запрос.
+  if (dlRes.status === 401) {
+    try { dlRes.body?.cancel() } catch { /* ignore */ }
+    const fresh = await ymTryRefresh()
+    if (fresh) { token = fresh; dlRes = await fetchDl(token) }
+  }
+  if (dlRes.ok) ymAuthCheck(dlRes)
+  if (!dlRes.ok) {
+    const body = await dlRes.text().catch(() => '')
+    const failure = classifyYmDownloadFailure(dlRes.status, body)
+    if (failure.kind === 'expired') ymAuthCheck({ status: 401, ok: false })
+    else if (failure.kind === 'unavailable') ymAuthOk()
+    throw Object.assign(new Error(failure.message), { code: failure.code, kind: failure.kind })
+  }
   const info = await dlRes.json()
   const raw = info && info.result
   const items = Array.isArray(raw) ? raw : Array.isArray(raw && raw.entries) ? raw.entries : []
@@ -874,8 +934,12 @@ async function ymDownloadInner(meta, onLog = () => {}, onProgress = () => {}) {
 }
 
 
-export function ymSaveToken(token, uid) {
-  fs.writeFileSync(YM_TOKEN_FILE, JSON.stringify({ token, uid, savedAt: new Date().toISOString() }, null, 2))
+export function ymSaveToken(token, uid, extra = {}) {
+  const prev = ymTokenRecord()
+  const refreshToken = extra.refreshToken || prev.refreshToken || undefined
+  const expiresAt = extra.expiresIn ? new Date(Date.now() + Number(extra.expiresIn) * 1000).toISOString() : prev.expiresAt
+  const data = { token, uid, savedAt: new Date().toISOString(), ...(refreshToken ? { refreshToken } : {}), ...(expiresAt ? { expiresAt } : {}) }
+  fs.writeFileSync(YM_TOKEN_FILE, JSON.stringify(data, null, 2))
 }
 
 const YM_CLIENT_ID = '23cabbbdc6cd418abb4b39c32c41195d'
@@ -907,7 +971,7 @@ export async function ymLoginPoll(deviceCode) {
       const acc = await fetch(YM_API + '/account/status', { headers: { Authorization: 'OAuth ' + j.access_token } }).then((x) => x.json())
       uid = String(acc?.result?.account?.uid || '')
     } catch { /* ignore */ }
-    ymSaveToken(j.access_token, uid)
+    ymSaveToken(j.access_token, uid, { refreshToken: j.refresh_token, expiresIn: j.expires_in })
     ymAuthOk()
     return { ok: true, uid }
   }

@@ -42,7 +42,7 @@ export async function prepareUpdate(offerId: string, version: string,
 // A download belongs to the WebView, not to the settings dialog that started it.
 function createSession() {
   let state = { update: null as Update | null, installing: false, installError: '',
-    saveRollback: true, rollbackFailed: false, progress: null as Progress | null, origin: 'settings' as 'startup' | 'settings' }
+    saveRollback: true, rollbackFailed: false, progress: null as Progress | null, origin: 'settings' as 'startup' | 'settings', lastCheck: 0 }
   const listeners = new Set<() => void>()
   return {
     read: () => state,
@@ -61,9 +61,14 @@ function updateSession() {
   return session
 }
 
-export default function Updates({ startup = false }: { startup?: boolean }) {
+function readDismissedVersion() {
+  try { return localStorage.getItem('mango.updateDismissed') } catch { return null }
+}
+
+export default function Updates({ startup = false, hidden = false }: { startup?: boolean; hidden?: boolean }) {
   const [build, setBuild] = useState<Build | null>(null)
   const [failed, setFailed] = useState(false)
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null)
   const session = updateSession()
   const { update, installing, installError, saveRollback, rollbackFailed, progress, origin } = useSyncExternalStore(session.subscribe, session.read)
   const [expanded, setExpanded] = useState(!startup)
@@ -130,18 +135,14 @@ export default function Updates({ startup = false }: { startup?: boolean }) {
     let pending = false
     async function onOnline() {
       if (!active || pending || session.read().installing || session.read().update || navigator.onLine === false) return
-      const key = 'mango.lastUpdateCheck'
       const now = Date.now()
-      try {
-        const last = Number(localStorage.getItem(key))
-        if (last > 0 && last <= now && now - last < 86_400_000) return
-      } catch { /* Storage may be unavailable. */ }
+      if (session.read().lastCheck > 0 && now - session.read().lastCheck < 86_400_000) return
       pending = true
       try {
         const result = await invoke<Update>('check_mango_update')
+        session.patch({ lastCheck: now })
         if (!active || result.status === 'disabled') return
-        if (result.status === 'available' && !session.read().update && !session.read().installing) session.patch({ update: result, origin: 'startup' })
-        try { localStorage.setItem(key, String(now)) } catch { /* Keep this session's result. */ }
+        if (result.status === 'available' && result.version !== readDismissedVersion() && !session.read().update && !session.read().installing) session.patch({ update: result, origin: 'startup' })
         window.removeEventListener('online', onOnline)
       } catch {
         // Network failures stay silent and can retry on reconnect.
@@ -200,7 +201,37 @@ export default function Updates({ startup = false }: { startup?: boolean }) {
     </>}
     <button type="button" disabled={installing} onClick={() => session.patch({ update: null, installError: '', progress: null, rollbackFailed: false, saveRollback: true })}>Позже</button>
   </div>
-  if (startup) return origin === 'startup' && notice ? <aside className="set-update-toast" aria-label="Обновление Mango Music">{notice}</aside> : null
+  function dismiss() {
+    if (!update || update.status !== 'available' || session.read().installing) return
+    setDismissedVersion(update.version)
+    try { localStorage.setItem('mango.updateDismissed', update.version) } catch { /* ignore */ }
+  }
+  if (startup) {
+    if (hidden || origin !== 'startup' || update?.status !== 'available' || !update.offerId) return null
+    if (!installing && (dismissedVersion === update.version || readDismissedVersion() === update.version)) return null
+    const stageLabel = progress?.stage === 'snapshot' ? 'Сохраняем профиль'
+      : progress?.stage === 'update' && percent === 100 ? 'Проверяем подпись'
+        : progress?.stage === 'update' || !saveRollback ? 'Загружаем обновление' : 'Готовим откат'
+    return <aside className={'update-pill' + (installError ? ' update-pill-err' : '')} role="status" aria-label="Обновление Mango Music">
+      <div className="update-pill-row">
+        <span className="update-pill-text">
+          {installError
+            ? <span className="update-pill-errmsg" role="alert" title={installError}>{installError}</span>
+            : installing
+              ? <span className="update-pill-msg">{stageLabel}{percent !== undefined && percent < 100 ? ` · ${percent}%` : ''}</span>
+              : <span className="update-pill-msg">Новая версия <b>{update.version}</b>{update.size && update.size > 0 ? <small> · {Math.ceil(update.size / 1048576)} МБ</small> : null}</span>}
+        </span>
+        {installError ? <>
+          {rollbackFailed && <button type="button" className="update-pill-alt" disabled={installing} onClick={() => install(true)}>С откатом</button>}
+          <button type="button" className="update-pill-btn" disabled={installing} onClick={() => install(rollbackFailed ? false : saveRollback)}>{rollbackFailed ? 'Без отката' : 'Повторить'}</button>
+        </> : <button type="button" className="update-pill-btn" disabled={installing} onClick={() => install(saveRollback)}>{installing ? 'Обновляем…' : 'Обновить'}</button>}
+        <button type="button" className="update-pill-close" aria-label="Закрыть уведомление об обновлении" title="Скрыть до следующей версии" disabled={installing} onClick={dismiss}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      {installing && <progress className="update-pill-bar" aria-label="Подготовка обновления" max={100} value={percent} />}
+    </aside>
+  }
   return <details className="set-fold set-updates" onToggle={event => {
     if (event.currentTarget.open && !build) void load()
   }}>

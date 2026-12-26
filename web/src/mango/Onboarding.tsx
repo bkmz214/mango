@@ -314,9 +314,9 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
 
   const counter = useMemo(() => {
     const n = selected.length;
-    if (n < MIN_CLUSTERS) return `Выбрано ${n}. Нужно минимум ${MIN_CLUSTERS}, максимум ${MAX_CLUSTERS}.`;
+    if (MIN_CLUSTERS > 0 && n < MIN_CLUSTERS) return `Выбрано ${n}. Нужно минимум ${MIN_CLUSTERS}, максимум ${MAX_CLUSTERS}.`;
     return `Выбрано ${n} из ${MAX_CLUSTERS}. Можно переходить дальше.`;
-  }, [selected.length]);
+  }, [selected.length, MIN_CLUSTERS]);
 
   function go(next: typeof step) { preview.current?.pause(); setError(null); setStep(next) }
   function submitChoice() {

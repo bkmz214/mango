@@ -9,16 +9,17 @@
   border: 1px solid var(--line);
   border-radius: 16px;
   color: var(--txt);
+  font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 .yt-import .yt-line, .yt-tabs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.yt-import strong { flex: 1; font-size: 20px; }
+.yt-import strong { flex: 1; font-size: 20px; font-weight: 650; }
 .yt-tabs { width: fit-content; padding: 4px; background: #0003; border-radius: 12px; gap: 4px; }
 .yt-tabs button, .yt-choice { font: inherit; color: var(--txt-2); border: 0; border-radius: 8px; background: transparent; cursor: pointer; padding: 8px 12px; }
-.yt-tabs button:hover, .yt-choice:hover, .yt-row:hover { background: var(--line); }
-.yt-import [aria-pressed=true] { background: color-mix(in srgb, var(--mango) 14%, transparent); color: var(--txt); }
-.yt-import :focus-visible { outline: 2px solid var(--mango); outline-offset: 2px; }
+.yt-tabs button:hover, .yt-choice:hover, .yt-row:hover { background: rgba(255,255,255,.045); }
+.yt-import [aria-pressed=true] { background: color-mix(in srgb, var(--mango, var(--accent)) 14%, transparent); color: var(--txt); }
+.yt-import :focus-visible { outline: 2px solid var(--mango, var(--accent)); outline-offset: 2px; }
 .yt-import input:not([type=checkbox]), .yt-import textarea, .yt-import select {
   box-sizing: border-box; min-width: min(200px, 100%); max-width: 100%; flex: 1;
   border: 1px solid var(--line-2); border-radius: 12px; background: #0003;
@@ -26,28 +27,67 @@
 }
 .yt-import option { background: var(--card); }
 .yt-import textarea { min-height: 104px; resize: vertical; }
-.yt-import small { color: var(--txt-2); font-size: 13px; line-height: 1.5; display: block; }
-.yt-import img { width: 80px; height: 48px; border-radius: 8px; object-fit: cover; }
+.yt-import small { color: var(--txt-2); font-size: 12.5px; line-height: 1.45; }
+.yt-import b { font-family: inherit; font-style: normal; font-weight: 600; letter-spacing: -.005em; color: var(--txt); }
+.yt-import .yt-head-cover { width: 52px; height: 52px; }
+.yt-head { padding: 4px 0 2px; flex-wrap: nowrap; }
 .yt-summary { justify-content: space-between; margin-top: 8px; }
-.yt-results { max-height: 38vh; overflow: auto; scrollbar-gutter: stable; border-block: 1px solid var(--line); }
-.yt-row { padding: 12px 8px; }
-.yt-row + .yt-row { border-top: 1px solid var(--line); }
-.yt-track { display: grid; align-items: center; gap: 12px; grid-template-columns: 16px 56px minmax(0, 1fr) 140px 248px; }
-.yt-song { min-width: 0; }
-.yt-song b { font-size: 14px; font-weight: 600; }
-.yt-import .yt-match[data-review=true] { color: var(--txt); }
-.yt-actions { justify-content: flex-end; }
-.yt-actions .btn { padding: 8px 12px; font-size: 13px; }
-.yt-choices { display: grid; gap: 8px; padding: 12px 4px 4px; }
-.yt-choice { text-align: left; flex: 1; min-width: min(140px, 100%); overflow-wrap: anywhere; }
-.yt-import input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--mango); }
-.yt-import :disabled { opacity: .55; cursor: default; }
-@container (max-width: 800px) {
-  .yt-track { grid-template-columns: 16px 56px minmax(0, 1fr); gap: 4px 8px; }
-  .yt-match { grid-column: 3; }
-  .yt-actions { grid-column: 2 / -1; justify-content: flex-start; margin-top: 4px; }
+.yt-hint { margin-bottom: 4px; }
+.yt-results { max-height: 46vh; overflow: auto; scrollbar-gutter: stable; border-block: 1px solid var(--line); border-radius: 4px; }
+.yt-row { padding: 6px 8px; border-radius: 10px; transition: background var(--dur-1, .16s) ease; }
+.yt-row + .yt-row { border-top: 1px solid var(--line); border-top-left-radius: 0; border-top-right-radius: 0; }
+.yt-row:hover + .yt-row { border-top-color: transparent; }
+.yt-track {
+  display: grid; align-items: center; gap: 12px;
+  grid-template-columns: 16px 48px 44px minmax(0, 1fr) minmax(120px, max-content) auto;
+  padding: 4px 0;
+}
+.yt-idx { white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; color: var(--txt-3, var(--txt-2)) !important; }
+.yt-cover { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; background: var(--card-hi, #1c1a22); flex: none; display: block; }
+.yt-cover-ph { background: linear-gradient(145deg, rgba(255,255,255,.07), rgba(255,255,255,.02)); }
+.yt-song { min-width: 0; line-height: 1.35; display: flex; flex-direction: column; gap: 2px; }
+.yt-song > b { font-size: 14.5px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.yt-song .yt-sub { font-size: 12.5px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: normal; }
+.yt-tag {
+  align-self: flex-start; font-size: 10.5px; line-height: 1.5; padding: 0 7px; border-radius: 999px;
+  color: #f2c99c; background: rgba(255,190,110,.09); border: 1px solid rgba(255,190,110,.22);
+}
+.yt-import .yt-match {
+  overflow-wrap: normal; font-size: 11.5px; line-height: 1.3; text-align: right; color: var(--txt-3, var(--txt-2));
+}
+.yt-import .yt-match[data-review=false] { color: #a8d5a2; }
+.yt-import .yt-match[data-review=true] { color: var(--txt-2); }
+.yt-actions { justify-content: flex-end; flex-wrap: nowrap; white-space: nowrap; gap: 6px; }
+.yt-actions .btn { min-height: 32px; padding: 5px 11px; font-size: 12.5px; border-radius: 9px; font-family: inherit; font-style: normal; }
+.yt-actions .yt-listen.yt-local { border-color: rgba(168,213,162,.28); }
+.yt-choices { display: grid; gap: 6px; margin: 8px 0 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #0002; }
+.yt-choices form.yt-line { flex-wrap: nowrap; margin-bottom: 4px; }
+.yt-choices .yt-search-btn { flex: 0 0 auto; white-space: nowrap; }
+.yt-cand { justify-content: space-between; flex-wrap: nowrap !important; gap: 10px; padding: 3px 4px; border-radius: 8px; }
+.yt-cand.current { background: color-mix(in srgb, var(--mango, var(--accent)) 8%, transparent); }
+.yt-cand-cover { width: 34px; height: 34px; border-radius: 8px; }
+.yt-choice { text-align: left; flex: 1; min-width: min(140px, 100%); overflow-wrap: anywhere; font-style: normal !important; color: var(--txt) !important; }
+.yt-choice small { display: block; font-size: 11.5px; color: var(--txt-3, var(--txt-2)); }
+.yt-import input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--mango, var(--accent)); }
+.yt-import :disabled { opacity: .5; cursor: default; }
+@container (max-width: 980px) {
+  .yt-track { grid-template-columns: 16px 44px minmax(0, 1fr) auto; gap: 4px 10px; }
+  .yt-idx { display: none; }
+  .yt-match { grid-column: 3; text-align: left; }
+  .yt-actions { grid-column: 4; grid-row: 1 / span 2; flex-direction: column; align-items: stretch; }
+}
+@container (max-width: 560px) {
+  .yt-track { grid-template-columns: 16px 40px minmax(0, 1fr); }
+  .yt-actions { grid-column: 1 / -1; grid-row: auto; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; margin-top: 6px; }
+  .yt-actions .btn { flex: 1 1 auto; }
+  .yt-choices form.yt-line { flex-wrap: wrap; }
+}
+.yt-playlist select { flex: 0 1 280px; }
+.yt-playlist input { flex: 1 1 240px; }
+.yt-playlist .btn { flex: 0 0 auto; white-space: nowrap; }
+@container (max-width: 520px) {
+  .yt-playlist select, .yt-playlist input, .yt-playlist .btn { flex: 1 1 100%; }
 }
 @container (max-width: 400px) {
-  .yt-actions { grid-column: 1 / -1; }
   .yt-tabs button { padding: 8px; }
 }

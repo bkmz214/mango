@@ -7,20 +7,23 @@ export function summary(meta) {
   const title = String(meta.title || 'YouTube').slice(0,300)
   const duration = Number(meta.duration) || undefined
   const cover = /^https:\/\/(?:i\d*\.ytimg\.com|yt3\.ggpht\.com)\//.test(meta.thumbnail) ? meta.thumbnail : undefined
+  const validId = (v) => typeof v === 'string' && /^[\w-]{11}$/.test(v) ? v : undefined
+  const metaVideo = validId(meta.id)
   let items
   if (Array.isArray(meta.entries)) {
     if (meta.entries.length>500) throw new Error('Предел — 500 записей. Вставьте часть списка текстом')
     items = meta.entries.map((e,index)=> !e?.title || /^(?:\[Private video\]|\[Deleted video\])$/i.test(e.title) || ['private','needs_auth','subscriber_only'].includes(e.availability)
-      ? {index,label:'Видео недоступно',issue:'Пропущено'} : {index,label:e.title.slice(0,300),manual:e.duration>900})
+      ? {index,label:'Видео недоступно',issue:'Пропущено'} : {index,label:e.title.slice(0,300),manual:e.duration>900,videoId:validId(e.id)})
   } else {
     const lines = meta.chapters?.length ? meta.chapters.map(c=>{
       const t = Math.floor(c.start_time)
       return `${Math.floor(t/60)}:${String(t%60).padStart(2,'0')} ${c.title}`
     }) : (meta.description || '').split('\n').filter(s=>/^\s*\[?\d{1,3}:\d\d/.test(s))
-    items = lines.length ? rows(lines.join('\n'),duration) : [{index:0,label:meta.artist && meta.track ? `${meta.artist} — ${meta.track}` : title,manual:!duration || duration>900}]
+    const chapterRows = lines.length ? rows(lines.join('\n'),duration) : [{index:0,label:meta.artist && meta.track ? `${meta.artist} — ${meta.track}` : title,manual:!duration || duration>900}]
+    items = chapterRows.map(r => ({...r, videoId: metaVideo}))
   }
   if (!items.length) throw new Error('Список пуст или недоступен')
-  return {title,cover,duration,rows:items}
+  return {title,cover,duration,videoId:metaVideo,rows:items}
 }
 
 export async function preview({videoId,listId},signal,python) {

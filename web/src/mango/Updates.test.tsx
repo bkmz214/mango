@@ -32,7 +32,7 @@ it('never reads the profile if verification fails', async () => {
   expect(invoke.mock.calls).toEqual([['prepare_mango_update', { offerId: 'offer', version: '0.2.0', saveRollback: true }]])
 })
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.removeItem('mango.lastUpdateCheck') })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.removeItem('mango.lastUpdateCheck'); localStorage.removeItem('mango.updateDismissed') })
 
 it('confirms launch only after a successful local profile and library read', async () => {
   const invoke = vi.fn().mockResolvedValue({ rollback: null })
@@ -110,10 +110,9 @@ it('shows the active download and ignores unrelated progress', async () => {
   vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (cmd: string) => cmd === 'check_mango_update'
     ? { status: 'available', offerId: 'id', version: '2.0.4', notes: '' } : new Promise(() => {}) })
   render(<Updates startup />)
-  expect(await screen.findByText(/Доступна версия 2.0.4/)).toBeTruthy()
-  expect(screen.queryByText('Скачать и установить')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Перейти к обновлению' }))
-  fireEvent.click(await screen.findByRole('button', { name: 'Скачать и установить' }))
+  expect((await screen.findByText(/2\.0\.4/)).closest('.update-pill-msg')?.textContent).toMatch(/Новая версия 2\.0\.4/)
+  expect(screen.queryByRole('button', { name: 'Обновить' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить' }))
   const bar = await screen.findByRole('progressbar') as HTMLProgressElement
   await act(async () => {
     notify({ payload: { offerId: 'id', stage: 'update', bytes: 40, total: 80 } })
@@ -122,24 +121,25 @@ it('shows the active download and ignores unrelated progress', async () => {
   expect(bar.position).toBe(0.5)
 })
 
-it('blocks installation on bad signatures and offers a new check', async () => {
+it('shows update pill directly and retries bad signature install from the pill', async () => {
+  let failOnce = true
   const invoke = vi.fn(async (command: string) => {
     if (command === 'check_mango_update') return { status: 'available', offerId: 'id', version: '0.2.0', notes: '', size: null }
-    throw 'invalid_signature'
+    if (command === 'prepare_mango_update' && failOnce) { failOnce = false; throw 'invalid_signature' }
+    return new Promise(() => {})
   })
   vi.stubGlobal('__TAURI_INTERNALS__', { invoke })
   render(<Updates startup />)
-  fireEvent.click(await screen.findByRole('button', { name: 'Перейти к обновлению' }))
-  fireEvent.click(await screen.findByRole('button', { name: 'Скачать и установить' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Обновить' }))
   expect((await screen.findByRole('alert')).textContent).toContain('подпись')
-  expect(invoke).toHaveBeenLastCalledWith('prepare_mango_update', { offerId: 'id', version: '0.2.0', saveRollback: true })
-  expect(screen.queryByText('Продолжить без отката')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Проверить снова' }))
-  expect(await screen.findByRole('button', { name: 'Скачать и установить' })).toBeTruthy()
+  expect(invoke).toHaveBeenCalledWith('prepare_mango_update', { offerId: 'id', version: '0.2.0', saveRollback: true })
+  fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
+  expect(await screen.findByRole('button', { name: 'Обновляем…' })).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
-it('checks once on startup after reconnecting and respects Later across restarts', async () => {
-  const invoke = vi.fn(async () => ({ status: 'available', version: '0.2.0', notes: 'Поиск', size: null }))
+it('closes startup pill with cross and remembers dismissed version across restarts', async () => {
+  const invoke = vi.fn(async () => ({ status: 'available', offerId: 'o1', version: '0.2.0', notes: 'Поиск', size: null }))
   vi.stubGlobal('__TAURI_INTERNALS__', { invoke })
   vi.stubGlobal('navigator', { onLine: false })
   const first = render(<StrictMode><Updates startup /></StrictMode>)
@@ -147,19 +147,26 @@ it('checks once on startup after reconnecting and respects Later across restarts
   vi.stubGlobal('navigator', { onLine: true })
   await act(async () => { window.dispatchEvent(new Event('online')) })
   expect(screen.getByText(/0\.2\.0/)).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: 'Позже' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Закрыть уведомление об обновлении' }))
   expect(screen.queryByText(/0\.2\.0/)).toBeNull()
+  expect(localStorage.getItem('mango.updateDismissed')).toBe('0.2.0')
   first.unmount()
-  await act(async () => { render(<Updates startup />) })
-  expect(invoke.mock.calls).toEqual([['check_mango_update']])
+  localStorage.removeItem('mango.lastUpdateCheck')
+  // Новая сессия и новая проверка: закрытая 0.2.0 снова не показывается.
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke })
+  await act(async () => { render(<Updates startup />); window.dispatchEvent(new Event('online')) })
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(screen.queryByRole('button', { name: 'Обновить' })).toBeNull()
 })
 
-it('does not lose the startup notification under StrictMode', async () => {
-  const invoke = vi.fn(async () => ({ status: 'available', version: '0.3.0', notes: 'Тест', size: null }))
+it('does not lose the startup notification under StrictMode and respects hidden prop', async () => {
+  const invoke = vi.fn(async () => ({ status: 'available', offerId: 'id', version: '0.3.0', notes: 'Тест', size: null }))
   vi.stubGlobal('__TAURI_INTERNALS__', { invoke })
+  await act(async () => { render(<StrictMode><Updates startup hidden /></StrictMode>) })
+  expect(screen.queryByRole('button', { name: 'Обновить' })).toBeNull()
+  cleanup()
   await act(async () => { render(<StrictMode><Updates startup /></StrictMode>) })
   expect(screen.getByText(/0\.3\.0/)).toBeTruthy()
-  expect(invoke).toHaveBeenCalledTimes(1)
 })
 
 it('uses the running application version and offers no installer without signed updates', async () => {

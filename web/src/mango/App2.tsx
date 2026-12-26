@@ -629,8 +629,8 @@ function sourceOf(it: Item): { id: string; label: string } {
   const s = String(it.source || '').toLowerCase()
   const key = String(it.key || '')
   if (it.songId || key.startsWith('s:')) return { id: 'local', label: 'в библиотеке' }
-  if (s === 'catalog' || key.startsWith('cat:')) return { id: 'catalog', label: 'не в библиотеке' }
   if (it.ymId || s.includes('yandex') || s === 'ym' || key.startsWith('ym:')) return { id: 'yandex', label: 'яндекс' }
+  if (s === 'catalog' || key.startsWith('cat:')) return { id: 'catalog', label: 'каталог' }
   if (s.includes('youtube') || s === 'yt' || key.startsWith('yt:')) return { id: 'youtube', label: 'youtube' }
   if (s.includes('deezer') || s === 'dz' || key.startsWith('dz:')) return { id: 'deezer', label: 'deezer' }
   if (s.includes('itunes') || s.includes('apple') || key.startsWith('it:')) return { id: 'itunes', label: 'itunes' }
@@ -1607,6 +1607,9 @@ export default function App2() {
   const previewRef = useRef(false)
   /** Ключ трека, который играет файлом из кэша: стрим для него — запасной путь. */
   const streamFallbackRef = useRef<string>('')
+  /** Ключ трека, у которого Яндекс вернул no-rights (снята запись, а не мёртвый токен). */
+  const ymUnavailableKey = useRef('')
+  const ymNotifiedExpiredRef = useRef(false)
   const [reloadTick, setReloadTick] = useState(0)
   const stallRef = useRef<number | undefined>(undefined)
   const buffering = useRef(false)
@@ -1669,7 +1672,7 @@ export default function App2() {
   useEffect(() => {
     if (!note) return
     // Окончательные ошибки держим до нажатия «Играть» или начала звука, а не 6 с.
-    if (note.startsWith('Не удалось') || note.startsWith('Потоки недоступны') || note.startsWith('Пять треков подряд')) return
+    if (note.startsWith('Не удалось') || note.startsWith('Трек временно недоступен') || note.startsWith('Потоки недоступны') || note.startsWith('Пять треков подряд')) return
     const t = setTimeout(() => setNote(''), 6000)
     return () => clearTimeout(t)
   }, [note])
@@ -1805,6 +1808,10 @@ export default function App2() {
       const connected = st.authed && st.state !== 'expired'
       // При недоступном Hub нет ни состояния, ни кода. Не сбрасываем вход.
       if (st.state || st.authed || st.code) {
+        if (st.state === 'expired' && !ymNotifiedExpiredRef.current) {
+          ymNotifiedExpiredRef.current = true
+          setNote('Сессия Яндекса истекла — войди заново на вкладке «Импорт»')
+        } else if (st.state !== 'expired') ymNotifiedExpiredRef.current = false
         setYmAuthed(!!st.authed)
         setYmState(st.state || (st.authed ? 'ok' : 'none'))
         setYmCode(connected ? '' : st.code || '')
@@ -1813,6 +1820,7 @@ export default function App2() {
         if (ymCode && !connected && !st.code) setNote('Вход не завершён. Получи новый код.')
       }
       if (ymCode && !connected && (st.code || !st.state)) timer = setTimeout(check, 2000)
+      else timer = setTimeout(check, 180000)
     }
     if (ymCode) timer = setTimeout(check, 2000)
     else void check()
@@ -2112,6 +2120,7 @@ export default function App2() {
     setDur(0)
     srcKeyRef.current = ''
     previewRef.current = false
+    ymUnavailableKey.current = ''
     buffering.current = false
     if (retryRef.current.key !== current.key) retryRef.current = { key: current.key, n: 0 }
     ;(async () => {
@@ -2141,7 +2150,13 @@ export default function App2() {
           url = hubScStreamUrl(current.scUrl)
         } else if (current.ymId) {
           // у Яндекса сначала прямой поток, yt-audio — только фолбэк
-          try { url = await hubStreamUrl(current.ymId) } catch { url = '' }
+          try { url = await hubStreamUrl(current.ymId) } catch (e: any) {
+            url = ''
+            ymUnavailableKey.current = e?.unavailable || e?.code === 'YM_TRACK_UNAVAILABLE' ? current.key : ''
+            if (e?.code === 'YM_TOKEN_EXPIRED') {
+              void ymStatus().then(st => { if (st.state) { setYmState(st.state); setYmAuthed(!!st.authed) } }).catch(() => {})
+            }
+          }
           if (cancel) return
         }
         // Файл из дискового кэша — раньше прямого стрима.
@@ -2157,6 +2172,7 @@ export default function App2() {
             ytLaunch.current = { key: current.key, trace, sent: new Set(), failed: false }
           }
           url = tracedFile(current) + (retry ? '&retry=1' : '')
+          if (ymUnavailableKey.current === current.key) setNote('Запись снята на Яндексе — ищу точную копию на YouTube…')
           // Дальше — прямой стрим только как запасной путь: он быстрее отдаёт
           // первые байты, но на медленном канале обрывается.
           streamFallbackRef.current = current.key
@@ -4197,6 +4213,12 @@ export default function App2() {
 
       <main className="main">
         <UpgradeBanner />
+        {ymState === 'expired' && tab !== 'import' && (
+          <div className="ym-expired-bar" role="status">
+            <span>Сессия Яндекса истекла: прямые ссылки и импорт недоступны, плеер ищет копии на YouTube.</span>
+            <button className="btn" onClick={() => setTab('import')}>Войти заново</button>
+          </div>
+        )}
         <div className="top">
           <div className="searchbox" ref={searchBox} onKeyDown={e => { if (e.key === 'Escape') closeSuggestions() }}>
             <Search size={18} strokeWidth={STROKE} />
@@ -4298,7 +4320,7 @@ export default function App2() {
               {verBusy && !versions.length && <div className="empty">Ищу версии…</div>}
               {!verBusy && !songVersions.length && <div className="empty">Версий не нашлось — ни в библиотеке, ни в источниках</div>}
               {songVersions.map((it, i) => (
-                <div key={it.key} className="track" {...rowKeys(() => playTrackWithWave(it))} onClick={() => playTrackWithWave(it)} onContextMenu={(e) => openCtx(e, it)}>
+                <div key={it.key} className={'track' + (current?.key === it.key ? ' current' : '')} {...rowKeys(() => playTrackWithWave(it))} onClick={() => playTrackWithWave(it)} onContextMenu={(e) => openCtx(e, it)}>
                   <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
                    <div className="cover"><Cover src={it.cover} /></div>
                   <div className="track-main">
@@ -4598,7 +4620,7 @@ export default function App2() {
               {results.map(h => {
                 const it = searchItem(h)
                 const loading = dl.some(x => x.id === it.key && x.status === 'running')
-                return <div key={h.id} className="track search-result" onContextMenu={e => openCtx(e, it)}>
+                return <div key={h.id} className={'track search-result' + (current?.key === it.key ? ' current' : '')} onContextMenu={e => openCtx(e, it)}>
                   <button className="search-listen" onClick={() => { rememberSearch(submitted); playTrackWithWave(it) }}>
                     <span className="cover"><Cover src={it.cover} /></span>
                     <span className="track-main">
@@ -4708,7 +4730,7 @@ export default function App2() {
                 </>
               )}
               {libItems.map((it, i) => (
-                <div key={it.key} className="track" {...rowKeys(() => playItem(libItems, i))} onClick={() => playItem(libItems, i)} onContextMenu={(e) => openCtx(e, it)}>
+                <div key={it.key} className={'track' + (current?.key === it.key ? ' current' : '')} {...rowKeys(() => playItem(libItems, i))} onClick={() => playItem(libItems, i)} onContextMenu={(e) => openCtx(e, it)}>
                   <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
                   <button className="cover cover-btn" data-ai={isAiItem(it) ? '1' : undefined} aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }}><Cover src={it.cover} /></button>
                   <div className="track-main">
@@ -4747,7 +4769,7 @@ export default function App2() {
                     <button className="btn" onClick={() => setLikedOpen(false)}>← Все плейлисты</button>
                   </div>
                   {likedList.map((s, i) => (
-                    <div key={s.id} className="track" {...rowKeys(() => playItem(likedList.map(likedItem), i, {label:"Любимые треки"}))} onClick={() => playItem(likedList.map(likedItem), i, {label:"Любимые треки"})} onContextMenu={e=>openCtx(e,likedItem(s))}>
+                    <div key={s.id} className={'track' + (current?.key === likedItem(s).key ? ' current' : '')} {...rowKeys(() => playItem(likedList.map(likedItem), i, {label:"Любимые треки"}))} onClick={() => playItem(likedList.map(likedItem), i, {label:"Любимые треки"})} onContextMenu={e=>openCtx(e,likedItem(s))}>
                       <div className="track-num">{i + 1}</div>
                        <button className="cover cover-btn" aria-label={'Все версии: ' + s.title} data-tip="Все версии трека" onClick={(e) => { e.stopPropagation(); void openSong(s.artist || '', s.title || '', s.coverArt ? coverUrl(s.coverArt) : undefined, likedItem(s).songId) }}><Cover src={s.coverArt ? coverUrl(s.coverArt) : undefined} /></button>
                       <div className="track-main">
@@ -4798,7 +4820,7 @@ export default function App2() {
                   {plShown.map((it, i) => (
                     <div
                       key={it.key}
-                      className={'track pl-track' + (dragKey === it.key ? ' dragging' : '') + (dropKey === it.key ? ' drop-at' : '')}
+                      className={'track pl-track' + (current?.key === it.key ? ' current' : '') + (dragKey === it.key ? ' dragging' : '') + (dropKey === it.key ? ' drop-at' : '')}
                       tabIndex={0}
                       aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')}
                       onClick={() => playItem(plShown, i)}
@@ -4895,7 +4917,7 @@ export default function App2() {
               {ymState === 'expired' && (
                 <div className="offline-note">
                   <b>Токен Яндекса больше не действует.</b>
-                  <span>Подписка закончилась или токен отозвали. Поиск и волна работают без Яндекса, скачанное играет. Импорт и прямые ссылки на Яндекс — нет.</span>
+                  <span>Сессия отозвана или срок действия истёк. Снятые правообладателем записи (no-rights) сюда не относятся: для них плеер сразу ищет точную копию на YouTube и честно сообщает, если её нет. Поиск и волна работают без Яндекса, скачанное играет.</span>
                 </div>
               )}
               {/* Поле импорта показываем только когда им реально можно пользоваться:
@@ -5121,6 +5143,10 @@ export default function App2() {
                 await new Promise(resolve => window.setTimeout(resolve, 400))
               }
               if (active()) {
+                if (ymUnavailableKey.current && current?.key === ymUnavailableKey.current) {
+                  stopFailedStart('Не удалось открыть: запись снята на Яндексе, точной копии на YouTube не нашлось')
+                  return
+                }
                 attempt.current++
                 failLatest.current('Не удалось открыть поток')
               }
@@ -5183,7 +5209,9 @@ export default function App2() {
                 const direct = await hubYtUrl(current.artist, current.title, videoOf(current)).catch(() => '')
                 if (offlineRef.current || request !== attempt.current || !audio.current) return
                 if (!direct) {
-                  if (waitingForSelection() && waveDeadline.current && !startConfirmed.current) {
+                  if (ymUnavailableKey.current && current.key === ymUnavailableKey.current) {
+                    stopFailedStart('Не удалось открыть: запись снята на Яндексе, точной копии на YouTube не нашлось')
+                  } else if (waitingForSelection() && waveDeadline.current && !startConfirmed.current) {
                     await recoverSelected()
                   } else { attempt.current++; failAudio('Не удалось открыть поток') }
                   return
@@ -5255,7 +5283,7 @@ export default function App2() {
             <div className="set-status" aria-label="Состояние сервисов">
               <div className="dot-row"><span className={'dot ' + (online ? 'ok' : online === false ? 'bad' : '')} /><span>Navidrome</span></div>
               <div className="dot-row"><span className={'dot ' + (hubOk ? 'ok' : hubOk === false ? 'bad' : '')} /><span>Hub</span></div>
-              <div className="dot-row" data-tip={ymState === 'expired' ? 'Токен Яндекса истёк — поиск идёт без Яндекса, импорт недоступен. Войди заново во вкладке «Импорт»' : ymAuthed ? 'Яндекс подключён' : 'Яндекс не подключён — импорт недоступен'}>
+              <div className="dot-row" data-tip={ymState === 'expired' ? 'Сессия Яндекса истекла — автопродление не удалось (нужен вход с сохранением refresh_token). Войди заново во вкладке «Импорт»' : ymAuthed ? 'Яндекс подключён' : 'Яндекс не подключён — импорт недоступен'}>
                 <span className={'dot ' + (ymState === 'expired' ? 'bad' : ymAuthed ? 'ok' : 'idle')} />
                 <span>Яндекс{ymState === 'expired' ? ' — истёк' : ''}</span>
               </div>

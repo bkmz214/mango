@@ -278,3 +278,23 @@ test('pickBest: покрытие не пропускает кандидата с
   const c = [C('x', 'Push the feeling on x Hotel room (Mk Dub Revisited Edit)', 244, 'Nightcrawlers')];
   assert.equal(pickBest(c, 'Dylan Blake', 'The sexy you is out uh... Push the feeling on x Hotel room'), null);
 });
+
+test('pickBest: Extended Mix другого исполнителя не подменяет tiktok edition (Hoodspire G)', () => {
+  const wrong = C('wMhZeBqNJHM', 'Robbie Doherty - Call It What You Like (Extended Mix) [TikTok Viral]', 377, 'Myth of NYX');
+  assert.equal(pickBest([wrong], 'Hoodspire G', 'call it what you like (tiktok edition)'), null);
+  // Даже при заказанном Extended Mix исполнитель из префикса чужой — тоже отказ.
+  assert.equal(pickBest([wrong], 'Hoodspire G', 'Call It What You Like (Extended Mix)'), null);
+});
+
+test('pickBest: Extended Mix не заменяет обычную версию своего артиста и наоборот', () => {
+  const ext = C('ext1', 'Nashi - NUMA (Extended Mix)', 310, 'nashi');
+  const orig = C('orig1', 'Nashi - NUMA', 175, 'nashi');
+  assert.equal(pickBest([ext], 'Nashi', 'NUMA'), null);
+  assert.equal(pickBest([orig], 'Nashi', 'NUMA (Extended Mix)'), null);
+  assert.equal(pickBest([ext], 'Nashi', 'NUMA (Extended Mix)')?.id, 'ext1');
+});
+
+test('pickBest: правильный перезалив с исполнителем в префиксе и в канале продолжает работать', () => {
+  const dup = C('ok1', 'Hoodspire G - call it what you like (TikTok edition)', 140, 'Hoodspire G');
+  assert.equal(pickBest([dup], 'Hoodspire G', 'call it what you like (tiktok edition)')?.id, 'ok1');
+});

@@ -118,6 +118,19 @@ export function scoreCandidate(c, artist, title, rank = 0) {
   for (const markers of [['remix', 'ремикс'], ['cover', 'кавер']]) {
     if (markers.some(w => topics.has(w)) !== markers.some(w => hit.includes(w))) return -Infinity;
   }
+  // Extended Mix — отдельная длинная аранжировка: не подменяет обычную или
+  // tiktok-версию (жалоба: Hoodspire G «tiktok edition» играл Robbie Doherty Extended Mix).
+  const extended = (s) => /\bextended(?:\s+(?:mix|version))?\b/i.test(String(s || ''));
+  if (extended(title) !== extended(c.title)) return -Infinity;
+  // Заголовок вида «Чужой Артист - Название» с левым префиксом другого исполнителя:
+  // даже при совпадении 80% слов это чужой релиз, а не перезалив нашего трека.
+  if (!artistHit && artWords.length) {
+    const dash = /^([^-–—]+?)\s+[-–—]\s+(.+)$/.exec(String(c.title || '').trim());
+    if (dash) {
+      const prefixWords = new Set(tokens(dash[1]));
+      if (hasComparableWord([...prefixWords]) && !artWords.some(w => prefixWords.has(w))) return -Infinity;
+    }
+  }
   // У Topic имя канала указывает исполнителя. Совпадение названия само по себе
   // не оправдывает чужой релиз; у дуэта канал может принадлежать одному участнику.
   const topic = /^(.+?)\s+-\s+Topic\s*$/i.exec(c.channel || c.uploader || '');
@@ -231,7 +244,10 @@ const TTL_MS = 30 * 24 * 3600 * 1000;
 // Подъём версии переразрешит 122 записи и перекачает часть аудиокэша под
 // новые id. Дешевле, чем месяцами играть чужую песню.
 // 7 — исключаем одноимённые записи чужих исполнителей на Topic-каналах.
-export const RESOLVE_VERSION = 7;
+// 8 (2026-12-26) — Extended Mix не подменяет tiktok/обычную версию, а ролик с
+// префиксом другого исполнителя («Robbie Doherty - ...») не проходит без совпадения
+// артиста. Подъём сбрасывает и yt-resolve.json, и метки скачанных .webm/.m4a.
+export const RESOLVE_VERSION = 8;
 
 export function loadResolveCache(file) {
   try {

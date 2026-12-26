@@ -1,10 +1,10 @@
 import {createPlaylist, hubCall, hubSearch, hubSearchSC, hubSearchYT, playlistSongs, searchSongs, type HubMedia} from '../api'
 
-type Row = {index:number; label:string; seconds?:number; duration?:number; issue?:string; manual?:boolean}
-export type Preview = {title:string; cover?:string; duration?:number; rows:Row[]}
+type Row = {index:number; label:string; seconds?:number; duration?:number; issue?:string; manual?:boolean; videoId?:string}
+export type Preview = {title:string; cover?:string; duration?:number; videoId?:string; rows:Row[]}
 export type PickRow = Row & {track?:HubMedia; choices?:HubMedia[]; selected:boolean}
 type Target = {id?:string; name:string; previous?:string[]; order?:string[]}
-const normal = (s:string) => s.toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+const normal = (s:string) => s.normalize('NFKC').toLowerCase().replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
 
 export async function localPreviewId(track:HubMedia) {
   const title=cleanLabel(track.title)
@@ -67,10 +67,18 @@ function catalogIds(hits:HubMedia[]) {
 }
 
 export async function candidates(label:string,limit=10) {
-  return catalogIds(await hubSearch(label)).slice(0,limit)
+  return catalogIds(await hubSearch(cleanLabel(label) || label)).slice(0,limit)
 }
 
-const cleanLabel=(s:string)=>s.replace(/\s*[(\[]\s*(?:sc only|soundcloud only|official (?:music )?(?:video|audio)|lyrics?)\s*[)\]]\s*$/i,'').trim()
+export const cleanLabel=(s:string)=>{
+  let out=s.normalize('NFKC').replace(/\s+/g,' ').trim()
+  // Хвост оформления эдита: «• [ Mio Akiyama Edit ] •» — подпись автора видео, не песня.
+  out=out.replace(/\s*[•·]\s*\[[^\]]*\][\s•·]*$/u,'').trim()
+  out=out.replace(/\s*\[[^\]]*\b(?:edit|remake)\b[^\]]*\]\s*$/i,'').trim()
+  // Пакетная обёртка версии без музыкального маркера: «(TikTok Version + Full Remake)».
+  out=out.replace(/\s*[[(]\s*(?:sc only|soundcloud only|official (?:music )?(?:video|audio)|lyrics?|tiktok (?:version|edition)(?:\s*\+\s*full remake)?|full remake)\s*[)\]]\s*$/gi,'').trim()
+  return out
+}
 
 function edition(label:string) {
   const tags=new Set<string>()
@@ -83,6 +91,11 @@ function edition(label:string) {
   return {base,tags:[...tags].sort().join(' ')}
 }
 
+const TAG_NAMES:Record<string,string>={nightcore:'nightcore',spedup:'sped up',slowed:'slowed',bassboosted:'bass boosted',hardtekk:'hard tekk',introonly:'intro only',distorted:'distorted',heavilydistorted:'heavily distorted',reverb:'reverb'}
+export function versionTags(label:string) {
+  return edition(label).tags.split(' ').filter(Boolean).map(t=>TAG_NAMES[t] || t)
+}
+
 function relevance(t:HubMedia,label:string,span:number) {
   const wanted=edition(label), title=edition(cleanLabel(t.title))
   const parts=label.split(/\s+[-–—]\s+/)
@@ -92,7 +105,23 @@ function relevance(t:HubMedia,label:string,span:number) {
   const same=!!wanted.base && (credited || [full,title.base].some(s=>s===wanted.base || (!!reversed && s===reversed)))
   const partial=parts.length===2 && title.base===edition(parts[1]).base
   const diff=span && t.duration ? Math.abs(t.duration-span) : Infinity
-  return {same,version:title.tags===wanted.tags,score:(same?60:partial?30:0)+(title.tags===wanted.tags?20:0)+(diff<=2?20:Math.max(0,15-diff))}
+  const version=title.tags===wanted.tags
+  // Чужой темп/обработка (slowed, sped up, nightcore, bass boosted) не должны
+  // вытеснять чистую версию нужной длины, если такая есть среди кандидатов.
+  const tTags=new Set(title.tags.split(' ').filter(Boolean))
+  const wTags=new Set(wanted.tags.split(' ').filter(Boolean))
+  const tempoMismatch=[...new Set([...tTags,...wTags])].some(tag=>['slowed','spedup','nightcore','bassboosted'].includes(tag) && tTags.has(tag)!==wTags.has(tag))
+  const penalty=version?0:tempoMismatch?25:10
+  const durScore=diff<=2?20:Number.isFinite(diff)?Math.max(0,15-diff):0
+  return {same,version,score:(same?60:partial?30:0)+(version?20:0)+durScore-penalty}
+}
+
+export function rankChoices(list:HubMedia[],label:string,span=0) {
+  const query=cleanLabel(label)||label
+  return [...new Map(list.map(t=>[t.id,t])).values()]
+    .map(track=>({track,score:relevance(track,query,span).score}))
+    .sort((a,b)=>b.score-a.score)
+    .map(({track,score})=>({...track,match:score}))
 }
 
 function choose(hits:HubMedia[],label:string,span:number,video=false) {
