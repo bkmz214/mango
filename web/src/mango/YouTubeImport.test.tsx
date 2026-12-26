@@ -1,13 +1,22 @@
 import {fireEvent,render,screen,waitFor} from '@testing-library/react'
-import {it,expect,vi} from 'vitest'
+import {beforeEach,it,expect,vi} from 'vitest'
 import {YouTubeImport} from './YouTubeImport'
-import {hubCall,createPlaylist,hubSearch,hubYtStreamUrl,searchSongs,streamUrl} from '../api'
+import {hubCall,createPlaylist,hubSearch,hubYtStreamUrl,searchSongs,streamUrl,hubDownload,hubJobs,getAllSongs,addToPlaylist,addCatalogToPlaylist} from '../api'
 vi.mock('../api',()=>({
   HUB_BASE:'http://127.0.0.1:4540',
   hubImg:(u?:string)=>u||'',
   hubYtStreamUrl:vi.fn((artist:string,title:string,ytId?:string)=>'http://127.0.0.1:4540/yt-stream?artist='+encodeURIComponent(artist)+'&title='+encodeURIComponent(title)+(ytId?'&ytId='+ytId:'')),
   hubCall:vi.fn(),hubSearch:vi.fn(async()=>[{id:'cat:1',artist:'A',title:'B'}]),hubSearchSC:vi.fn(async()=>[]),hubSearchYT:vi.fn(async()=>[]),createPlaylist:vi.fn(),searchSongs:vi.fn(),streamUrl:vi.fn((id:string)=>'/local/'+id),
+  hubDownload:vi.fn(async()=>'job-1'),hubJobs:vi.fn(async()=>[{id:'job-1',status:'done',log:'',title:''}]),
+  getAllSongs:vi.fn(async()=>[]),addToPlaylist:vi.fn(async()=>({})),addCatalogToPlaylist:vi.fn(async()=>undefined),
 }))
+beforeEach(()=>{
+  vi.mocked(hubDownload).mockClear().mockResolvedValue('job-1')
+  vi.mocked(hubJobs).mockReset().mockResolvedValue([{id:'job-1',status:'done',log:'',title:''}])
+  vi.mocked(getAllSongs).mockReset().mockResolvedValue([])
+  vi.mocked(addToPlaylist).mockReset().mockResolvedValue({})
+  vi.mocked(addCatalogToPlaylist).mockReset().mockResolvedValue(undefined)
+})
 it('waits for analysis and confirmation, preserves preview across tabs',async()=>{
   vi.mocked(hubCall).mockResolvedValueOnce('{"id":"a"}').mockResolvedValueOnce(JSON.stringify({state:'done',result:{title:'Songs',rows:[{index:0,label:'A — B'}]}}))
   const props={playlists:[],onRefresh:vi.fn()}
@@ -34,7 +43,7 @@ it('previews only matching local songs, without choosing a replacement until cli
     vi.mocked(searchSongs).mockReset().mockImplementation(async q=>q==='b'?[{id:'local-b',artist:'A',title:'B',duration:100}]:[])
     const props={playlists:[],onRefresh:vi.fn()}
     const view=render(<YouTubeImport {...props} visible />)
-    fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://youtu.be/abcdefghijk'}})
+    fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://youtu.be/abcdefghijk?list=PL123'}})
     fireEvent.click(screen.getByText('Анализировать'))
     const listenB=await screen.findByRole('button',{name:'Слушать A — B'})
     await waitFor(()=>expect(listenB.title).toContain('медиатеке —'))
@@ -65,7 +74,7 @@ it('shows library availability before playback even for uploader credits and rou
   vi.mocked(hubSearch).mockReset().mockResolvedValue([{id:'1',artist:'A',title:'B (Official Audio)',duration:100}])
   vi.mocked(searchSongs).mockReset().mockResolvedValue([{id:'local',artist:'A',title:'B',duration:103}])
   render(<YouTubeImport playlists={[]} onRefresh={vi.fn()} visible />)
-  fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://youtu.be/abcdefghijk'}})
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://youtu.be/abcdefghijk?list=PL123'}})
   fireEvent.click(screen.getByText('Анализировать'))
   expect((await screen.findByTitle('В медиатеке — играть локальный файл') as HTMLButtonElement).disabled).toBe(false)
 })
@@ -90,7 +99,7 @@ it('чистит юникодный заголовок и слушает ори�
   vi.stubGlobal('Audio',FakeAudio)
   try {
     render(<YouTubeImport playlists={[]} onRefresh={vi.fn()} visible />)
-    fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://youtu.be/abcdefghijk'}})
+    fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://youtu.be/abcdefghijk?list=PL123'}})
     fireEvent.click(screen.getByText('Анализировать'))
     expect(await screen.findByText('Mio — Song')).toBeTruthy()
     expect(screen.queryByText(/𝑴𝒊𝒐/)).toBeNull()
@@ -118,7 +127,7 @@ it('слушает онлайн кандидата по превью через 
   vi.stubGlobal('Audio',FakeAudio)
   try {
     render(<YouTubeImport playlists={[]} onRefresh={vi.fn()} visible />)
-    fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://youtu.be/abcdefghijk'}})
+    fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://youtu.be/abcdefghijk?list=PL123'}})
     fireEvent.click(screen.getByText('Анализировать'))
     const btn=await screen.findByRole('button',{name:'Слушать A — B'})
     expect((btn as HTMLButtonElement).disabled).toBe(false)
@@ -198,7 +207,7 @@ it('очищает поисковую строку ручного поиска �
   vi.mocked(hubSearch).mockImplementation(async q=>q==='ural mountains x она говорит отстань'?[hit]:[])
   vi.mocked(searchSongs).mockResolvedValue([])
   render(<YouTubeImport playlists={[]} onRefresh={vi.fn()} visible />)
-  fireEvent.change(screen.getByLabelText('Ссылка YouTube'),{target:{value:'https://www.youtube.com/watch?v=rRU42bX6hZA'}})
+  fireEvent.change(screen.getByLabelText('Ссылка YouTube'),{target:{value:'https://www.youtube.com/watch?v=rRU42bX6hZA&list=PL123'}})
   fireEvent.click(screen.getByText('Анализировать'))
   fireEvent.click(await screen.findByRole('button',{name:'Заменить'}))
   const input=screen.getByLabelText('Поиск песни') as HTMLInputElement
@@ -209,4 +218,51 @@ it('очищает поисковую строку ручного поиска �
   await screen.findByText(/оставил прежние варианты/)
   expect(screen.getAllByText(/RevengeREMIX — Ural Mountains/).length).toBeGreaterThan(0)
   expect(screen.queryByText('Нет совпадений')).toBeNull()
+})
+
+it('одиночная ссылка скачивает ролик напрямую в выбранный плейлист без разбора и каталога',async()=>{
+  const hex=Array.from('abcdefghijk',c=>c.charCodeAt(0).toString(16)).join('')
+  vi.mocked(getAllSongs).mockResolvedValue([{id:'nd-song-1',title:'NA LUNA',path:'C:/Music/nightfxrce - NA LUNA [yt-'+hex+'].mp3'} as any])
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>({title:'nightfxrce, dvspair - NA LUNA (Official Video)',author_name:'Channel',thumbnail_url:'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg'})})))
+  try {
+    const onRefresh=vi.fn()
+    render(<YouTubeImport playlists={[{id:'nd1',name:'Мой плейлист'},{id:'cat:c9',name:'Каталожный',source:'catalog'}]} onRefresh={onRefresh} visible />)
+    fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://youtu.be/abcdefghijk'}})
+    fireEvent.change(screen.getByLabelText('Добавить в'),{target:{value:'nd1'}})
+    fireEvent.click(screen.getByRole('button',{name:'Скачать и добавить'}))
+    await waitFor(()=>expect(vi.mocked(addToPlaylist)).toHaveBeenCalledWith('nd1','nd-song-1'),{timeout:8000})
+    expect(hubDownload).toHaveBeenCalledWith(expect.objectContaining({id:'yt:abcdefghijk',artist:'nightfxrce, dvspair',title:'NA LUNA'}))
+    expect(hubCall).not.toHaveBeenCalledWith('/youtube-import/preview',expect.anything())
+    expect(hubSearch).not.toHaveBeenCalled()
+    expect(createPlaylist).not.toHaveBeenCalled()
+    expect(onRefresh).toHaveBeenCalled()
+  } finally { vi.unstubAllGlobals() }
+},12000)
+
+it('одиночная ссылка создаёт новый плейлист Navidrome и добавляет скачанный файл',async()=>{
+  const hex=Array.from('RDYrsBm8McM',c=>c.charCodeAt(0).toString(16)).join('')
+  vi.mocked(getAllSongs).mockResolvedValue([{id:'nd-new',title:'Track',path:'D:/Music/a - b [yt-'+hex+'].mp3'} as any])
+  vi.mocked(createPlaylist).mockReset().mockResolvedValue({playlist:{id:'new-nd'}} as any)
+  vi.stubGlobal('fetch',vi.fn(async()=>{throw new Error('oembed down')}))
+  try {
+    render(<YouTubeImport playlists={[]} onRefresh={vi.fn()} visible />)
+    fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://www.youtube.com/watch?v=RDYrsBm8McM'}})
+    fireEvent.change(screen.getByLabelText('Название плейлиста'),{target:{value:'Из ссылки'}})
+    fireEvent.click(screen.getByRole('button',{name:'Скачать и добавить'}))
+    await waitFor(()=>expect(createPlaylist).toHaveBeenCalledWith('Из ссылки',['nd-new']),{timeout:8000})
+    expect(hubDownload).toHaveBeenCalledWith(expect.objectContaining({id:'yt:RDYrsBm8McM'}))
+  } finally { vi.unstubAllGlobals() }
+},12000)
+
+it('ссылка на плейлист в режиме «Весь плейлист» идёт через разбор и не скачивает одиночный ролик',async()=>{
+  vi.mocked(hubCall).mockReset().mockResolvedValueOnce('{"id":"pl"}').mockResolvedValueOnce(JSON.stringify({state:'done',result:{title:'Playlist',rows:[{index:0,label:'A — B'}]}}))
+  vi.mocked(hubSearch).mockReset().mockResolvedValue([{id:'cat:1',artist:'A',title:'B'}])
+  vi.mocked(searchSongs).mockReset().mockResolvedValue([])
+  render(<YouTubeImport playlists={[]} onRefresh={vi.fn()} visible />)
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'https://www.youtube.com/watch?v=abcdefghijk&list=PL123'}})
+  fireEvent.click(screen.getByText('Весь плейлист'))
+  fireEvent.click(screen.getByText('Анализировать'))
+  expect(await screen.findByText('Импортировать · 1')).toBeTruthy()
+  expect(hubCall).toHaveBeenCalledWith('/youtube-import/preview',JSON.stringify({input:'https://www.youtube.com/watch?v=abcdefghijk&list=PL123',scope:'playlist'}))
+  expect(hubDownload).not.toHaveBeenCalled()
 })

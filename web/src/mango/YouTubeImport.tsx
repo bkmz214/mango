@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {HUB_BASE, hubImg, hubYtStreamUrl, streamUrl, type HubMedia, type Playlist} from '../api'
-import {analyze,candidates,cleanLabel,commitRows,localPreviewId,matchRows,rankChoices,versionTags,yandexPreviewToRows,type PickRow,type Preview} from './youtubeTransfer'
+import {analyze,candidates,cleanLabel,commitRows,downloadSingleVideo,localPreviewId,matchRows,rankChoices,versionTags,yandexPreviewToRows,type PickRow,type Preview} from './youtubeTransfer'
 import {previewYandex} from './yandexTransfer'
 import './YouTubeImport.css'
 
@@ -102,6 +102,8 @@ export function YouTubeImport({visible,playlists,onRefresh}:Props) {
   }
   if(!visible) return null
   const ambiguous=mode==='youtube' && /[?&]list=/.test(input) && /youtu\.be\/|[?&]v=|\/shorts\//.test(input)
+  const direct=mode==='youtube' && !ambiguous && !!urlVideoId(input)
+  const directTrack=direct?urlVideoId(input):undefined
   const count=rows.filter(r=>r.selected).length
   function reset() {
     stop()
@@ -121,6 +123,16 @@ export function YouTubeImport({visible,playlists,onRefresh}:Props) {
   }
   function start() {
     reset()
+    if(direct && urlVideoId(input)) {
+      const vid=urlVideoId(input)!
+      void run(async signal=>{
+        setMessage('Узнаю ролик и скачиваю в MP3…')
+        const res=await downloadSingleVideo(vid,{id:target || undefined,name:name.trim()},playlists,signal)
+        setMessage(`Готово: «${res.artist} — ${res.title}» скачан и добавлен в плейлист.`)
+        setInput(''); onRefresh()
+      })
+      return
+    }
     void run(async signal=>{
       setMessage('Читаю список…')
       const p=mode==='yandex'?yandexPreviewToRows(await previewYandex(input.trim())):await analyze(input.trim(),text?'text':whole && ambiguous?'playlist':'video',signal)
@@ -154,10 +166,10 @@ export function YouTubeImport({visible,playlists,onRefresh}:Props) {
       </>:mode==='yandex'?
         <input aria-label="Ссылка Яндекса" type="url" disabled={busy} value={input} placeholder="Ссылка на плейлист Яндекс.Музыки" onChange={e=>{reset();setWhole(false);setInput(e.target.value)}}/>:
         <input aria-label="Ссылка YouTube" type="url" disabled={busy} value={input} placeholder="Ссылка на видео или плейлист YouTube" onChange={e=>{reset();setWhole(false);setInput(e.target.value)}}/>}
-      {busy?<button className="btn" onClick={()=>active.current?.abort()}>Отменить</button>:<button className="btn btn-primary" disabled={!input.trim()} onClick={start}>Анализировать</button>}
+      {busy?<button className="btn" onClick={()=>active.current?.abort()}>Отменить</button>:<button className="btn btn-primary" disabled={!input.trim()} onClick={start}>{direct?'Скачать и добавить':'Анализировать'}</button>}
     </div>
     {ambiguous && <div className="yt-tabs">{['Это видео','Весь плейлист'].map((label,i)=><button key={label} disabled={busy} aria-pressed={whole===!!i} onClick={()=>{reset();setWhole(!!i)}}>{label}</button>)}</div>}
-    <small role="status">{message || 'Найдём песни в каталоге. Без автоматического скачивания.'}</small>
+    <small role="status">{message || (direct?'Скачаем именно этот ролик в MP3 и добавим в плейлист — даже если его нет в каталоге.':'Найдём песни в каталоге. Без автоматического скачивания.')}</small>
     {preview && <div className="yt-line yt-head">
       {preview.cover && <img className="yt-cover yt-head-cover" src={hubImg(preview.cover)} alt="" referrerPolicy="no-referrer"/>}
       <div className="yt-song"><b>{preview.title}</b>{!!preview.duration && <small>{clock(preview.duration)}</small>}</div>
@@ -207,6 +219,12 @@ export function YouTubeImport({visible,playlists,onRefresh}:Props) {
       <div className="yt-line yt-playlist"><select aria-label="Добавить в" value={target} disabled={busy || !!retry} onChange={e=>setTarget(e.target.value)}><option value="">+ Новый плейлист</option>{playlists.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select>
         {!target && <input aria-label="Название плейлиста" value={name} disabled={busy} onChange={e=>setName(e.target.value)}/>}
         <button className="btn btn-primary" disabled={busy || !count || (!target && !name.trim())} onClick={save}>{retry?'Повторить':'Импортировать'} · {count}</button>
+      </div>
+    </>}
+    {directTrack && <>
+      <b>Добавить в плейлист</b>
+      <div className="yt-line yt-playlist"><select aria-label="Добавить в" value={target} disabled={busy} onChange={e=>setTarget(e.target.value)}><option value="">+ Новый плейлист</option>{playlists.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}</select>
+        {!target && <input aria-label="Название плейлиста" value={name} disabled={busy} onChange={e=>setName(e.target.value)}/>}
       </div>
     </>}
   </section>

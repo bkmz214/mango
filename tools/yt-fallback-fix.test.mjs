@@ -100,6 +100,27 @@ test('directTried race failure still rescues via mirror instead of jumping strai
   assert.ok(!calls.some(c => c.startsWith('cli:')), 'после зеркала CLI не нужен: ' + JSON.stringify(calls))
 })
 
+test('directTried после 403 на всех зеркалах переизвлекает visionos, а не падает сразу в CLI', async () => {
+  const clients = []
+  const { ctx, calls, download } = makeContext({
+    ytExtractUrl: async (_id, _fmt, _prio, _vid, _q, _exp, client) => {
+      clients.push(client || 'default')
+      return { url: 'https://cdn.example/' + (client || 'default'), ext: 'm4a', headers: { 'User-Agent': 'UA-' + (client || 'default') } }
+    },
+    parallelFetch: async (url) => {
+      if (url !== 'https://cdn.example/visionos') throw Object.assign(new Error('CDN ответил 403'), { code: 'EBADLINK', httpStatus: 403 })
+      return { bytes: 65536, parallel: 1, restarts: 0 }
+    },
+  })
+  ctx.download = undefined
+  const fsReal = fs
+  ctx.fs = { ...fsReal, renameSync() {}, existsSync: () => true }
+  const result = await download('Artist', 'Song', 'track.m4a', 'high', 0, null)
+  assert.equal(result, 'track.m4a')
+  assert.deepEqual(clients, ['default', 'visionos'])
+  assert.ok(!calls.some(c => c.startsWith('cli:')), 'CLI не вызывался: ' + JSON.stringify(calls))
+})
+
 test('mirrors are never used after response already started', async () => {
   const { download } = makeContext()
   let mirrorHit = false

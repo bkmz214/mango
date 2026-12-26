@@ -1,6 +1,6 @@
 [package]
 name = "mango-music"
-version = "2.0.16"
+version = "2.0.17"
 description = "Mango Music — personal music player"
 authors = ["bkmz214"]
 edition = "2021"

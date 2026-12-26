@@ -12,7 +12,7 @@ const meta = { id:'yt:Ab12_Cd-345', title:'Hardtekk (Slowed)', artist:'Band', du
 function harness({ duration = 182, fail = false } = {}) {
   const calls = { downloads:[], searches:0, tags:[], covers:[] }
   const download = vm.runInNewContext(`(${fn})`, {
-    path, Buffer, STAGING:'stage', LIBRARY:'library', FF:'ffmpeg', FFMPEG_DIR:'bin', JS_RUNTIME:[], YT_ATTEMPTS:1,
+    path, Buffer, process, STAGING:'stage', LIBRARY:'library', FF:'ffmpeg', FFMPEG_DIR:'bin', JS_RUNTIME:[], YT_ATTEMPTS:1,
     fs:{ mkdirSync(){}, existsSync:()=>true, rmSync(){}, copyFileSync(){} },
     cleanArtist:x=>x, artistParts:x=>[x], safe:x=>x.slice(0,100), badStamp:()=>1,
     pickVideo:async()=>{ calls.searches++; return {id:'OtherVideo1'} },

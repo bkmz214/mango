@@ -58,12 +58,18 @@ export function verifiedReserve(row, release) {
 
 export function exactRelease(rows, artist, title) {
   const norm = s => String(s || '').normalize('NFC').toLowerCase().trim().replace(/\s+/g, ' ')
-  const credits = s => norm(s).replace(/\s*,\s*|\s+&\s+/g, ',')
+  // Диакритику снимаем (NFD + combining marks): Яндекс пишет «MC Stér», а в
+  // каталоге артист «Mc Ster» — это одна запись. Дубликаты в списке Яндекса
+  // («nightfxrce, DVSPAIR, NIGHTFXRCE») схлопывает Set, иначе трек с Яндекса
+  // уходил в 15–20-секундный холодный путь YouTube (замер 2026-12-26).
+  const creditList = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().split(/\s*(?:,|&)\s*/).map(x => x.trim().replace(/\s+/g, ' ')).filter(Boolean)
+  const credits = s => [...new Set(creditList(s))].join(',')
   const candidates = rows.filter(row => /^ym:\d+:\d*$/.test(row.id) && row.duration > 30 && norm(row.title) === norm(title))
   const requested = credits(artist)
   const exact = candidates.find(row => credits(row.artist) === requested)
   if (exact || !requested || requested.includes(',')) return exact
-  const lead = candidates.filter(row => credits(row.artist).startsWith(requested + ','))
+  const lead = candidates.filter(row => creditList(row.artist)[0] === requested)
   return lead.length === 1 ? lead[0] : undefined
 }
 

@@ -688,6 +688,9 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
       await runWithProgress([
         '-m', 'yt_dlp',
         ...JS_RUNTIME,
+        // Для точного videoId дефолтный клиент часто получает 403 на CDN
+        // (замер 2026-12-26), тогда как visionos отдаёт файл без PO-токена.
+        ...(videoId ? ['--ignore-config', '--extractor-args', 'youtube:player_client=' + String(process.env.YT_YTDLP_CLIENT || 'visionos')] : []),
         query,
         '-x', '--audio-format', 'mp3', '--audio-quality', '0',
         '--no-playlist', '--no-warnings', '--newline',
@@ -730,7 +733,10 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
       workDir: path.join(STAGING, '.ref'),
       wantDur: meta.duration,
       probeDuration,
-      verifyBySound,
+      // Ролик выбран пользователем по ссылке (yt:<videoId>): подмена исключена
+      // самим URL. Сверка с поиском Яндекса браковала бы каверы и версии,
+      // которых нет в каталоге — для точного ID оставляем только проверку длины.
+      verifyBySound: videoId ? async () => ({ verdict: 'unchecked' }) : verifyBySound,
     })
     if (!gate.ok) {
       // Не удаляем молча: подмена переименовывается и остаётся для разбора.

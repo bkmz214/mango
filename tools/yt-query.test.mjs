@@ -2,7 +2,7 @@
 // 2026-12-06 не находились 9 треков из 40.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { alternateIds, firstArtist, ytQueryVariants, searchCliVariants } from './yt-query.mjs'
+import { alternateIds, exactRelease, firstArtist, ytQueryVariants, searchCliVariants } from './yt-query.mjs'
 import * as queries from './yt-query.mjs'
 
 test('SC import retries a reset only once within the original timeout', async () => {
@@ -149,4 +149,16 @@ test('CLI продолжает поиск после sped up и не подме�
   const slow = { ...sarra, id: 'slow', title: 'SARRA - Slowed', duration: 119 }
   const hit = await searchCliVariants('Nashi', 'SARRA', async q => q === 'SARRA' ? [sarra, slow] : [fast])
   assert.deepEqual(hit, { ...sarra, alt: [] })
+})
+
+test('exactRelease: находит точный релиз при диакритике и дублях артистов в Яндексе', () => {
+  const dance = { id: 'ym:123755118:30235077', title: 'DANCE OF PARADISE', artist: 'NUEKI, TOLCHONOV, MC Stér', duration: 121 }
+  const luna = { id: 'ym:139967258:36969758', title: 'NA LUNA', artist: 'nightfxrce, DVSPAIR, NIGHTFXRCE', duration: 104 }
+  assert.equal(exactRelease([dance], 'NUEKI, TOLCHONOV & Mc Ster', 'DANCE OF PARADISE'), dance)
+  assert.equal(exactRelease([luna], 'nightfxrce, dvspair', 'NA LUNA'), luna)
+  // Обратный порядок артистов не выдаём за точное совпадение состава.
+  const wrong = { id: 'ym:1:2', title: 'NA LUNA', artist: 'dvspair, nightfxrce', duration: 104 }
+  assert.equal(exactRelease([wrong], 'nightfxrce, dvspair', 'NA LUNA'), undefined)
+  // Как и раньше, «fortexe & gottish» не матчится на одного «fortexe» или чужой дуэт.
+  assert.equal(exactRelease([{ ...luna, artist: 'nightfxrce' }], 'nightfxrce, dvspair', 'NA LUNA'), undefined)
 })

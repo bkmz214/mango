@@ -2879,7 +2879,14 @@ function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY, trace, 
     if (trace) trace.ytdlpQueueMs = startedAt - queuedAt
     const timeout = deadline - startedAt
     if (timeout <= 0) return reject(Object.assign(new Error('Истёк срок загрузки'), { code: 'YT_QUEUE_EXPIRED' }))
-    const args = ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '--no-continue', '-f', ytFormat(quality), '-o', out]
+    // Резерв вызывается после отказа прямой m4a от дефолтного клиента. Без смены
+    // клиента yt-dlp запрашивает тот же формат у того же API и ловит тот же 403
+    // (замер 2026-12-26: RDYrsBm8McM — default дал 403 за 5.6 с, visionos скачал
+    // файл за 1 с на 2.2 МБ/с). Клиент переопределяется через YT_YTDLP_CLIENT.
+    const client = String(process.env.YT_YTDLP_CLIENT || 'visionos').trim()
+    const args = ['-m', 'yt_dlp', '--ignore-config', '--no-warnings', '--no-playlist', '--no-continue',
+      ...(client ? ['--extractor-args', 'youtube:player_client=' + client] : []),
+      '-f', ytFormat(quality), '-o', out]
     args.push('--retries', hasAlternative ? '0' : '1', '--socket-timeout', '8')
     execFile(pyBin(), [...args, ytWatch(id)],
       { timeout, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
@@ -3172,6 +3179,19 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
         if (e?.directTried) {
           const mRes = await tryMirrors(lastDirectUrl).catch((err) => { if (sink?.started || warm?.started || sink?.response?.headersSent) throw err; return null })
           if (mRes) return mRes
+          // Гонка уже проверила оба формата на одной ссылке. Если зеркала той же
+          // ссылки тоже ответили 403/обрывом, прежде чем уходить в CLI, берём
+          // свежую ссылку другого клиента (visionos) — как делает ветка ниже,
+          // до которой directTried раньше не доходил (throw e).
+          if (isTransportFail(e) && !multi && Date.now() + 2500 < expires &&
+              !(sink?.started || warm?.started || sink?.response?.headersSent)) {
+            try {
+              trace.retryExtract = 1
+              return await extractUrl('visionos').then(url => fetchUrl(url, false))
+            } catch (err) {
+              if (sink?.started || warm?.started || sink?.response?.headersSent || err?.code === 'YT_QUEUE_EXPIRED') throw err
+            }
+          }
           throw e
         }
         if (e?.unavailableReason || (reserveTried && sink?.started)) throw e

@@ -1,4 +1,4 @@
-import {createPlaylist, hubCall, hubSearch, hubSearchSC, hubSearchYT, playlistSongs, searchSongs, type HubMedia} from '../api'
+import {addCatalogToPlaylist, addToPlaylist, createPlaylist, getAllSongs, hubCall, hubDownload, hubJobs, hubSearch, hubSearchSC, hubSearchYT, playlistSongs, searchSongs, type HubMedia, type Playlist} from '../api'
 
 type Row = {index:number; label:string; seconds?:number; duration?:number; issue?:string; manual?:boolean; videoId?:string}
 export type Preview = {title:string; cover?:string; duration?:number; videoId?:string; rows:Row[]}
@@ -278,4 +278,61 @@ export async function commitRows(rows:PickRow[],target:Target,signal:AbortSignal
     catch { orderError=true }
   }
   return {added,skipped,failed,playlistId,previous,order,orderError}
+}
+
+// Одиночная ссылка на ролик: качаем строго этот videoId (yt:<id>) в MP3 без
+// разбора глав и без подбора совпадений в каталоге, затем кладём локальный файл
+// в выбранный плейлист (Navidrome или каталожный).
+export async function downloadSingleVideo(videoId:string,target:{id?:string;name:string},playlists:Playlist[],signal:AbortSignal) {
+  signal.throwIfAborted()
+  const watchUrl='https://www.youtube.com/watch?v='+videoId
+  let rawTitle='YouTube '+videoId, author='', cover=`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+  try {
+    const res=await fetch('https://www.youtube.com/oembed?url='+encodeURIComponent(watchUrl)+'&format=json',{signal})
+    if(res.ok) {
+      const data=await res.json()
+      if(typeof data.title==='string'&&data.title.trim()) rawTitle=data.title.trim()
+      if(typeof data.author_name==='string') author=data.author_name
+      if(typeof data.thumbnail_url==='string') cover=data.thumbnail_url
+    }
+  } catch { /* oEmbed недоступен — качаем с запасным названием */ }
+  signal.throwIfAborted()
+  const clean=cleanLabel(rawTitle)||rawTitle
+  const parts=clean.split(/\s+[-–—]\s+/)
+  const artist=parts.length>=2?parts.shift()||author||'YouTube':author||'YouTube'
+  const title=parts.length?parts.join(' — '):clean
+  const jobId=await hubDownload({id:'yt:'+videoId,title,artist,cover})
+  for(;;) {
+    signal.throwIfAborted()
+    await new Promise(resolve=>setTimeout(resolve,1000))
+    const jobs=await hubJobs()
+    const job=jobs.find(j=>j.id===jobId)
+    if(job?.status==='done') break
+    if(job?.status==='error') throw new Error(job.log || 'Не удалось скачать ролик')
+  }
+  // Navidrome подхватывает файл после scanLibrary с небольшой задержкой.
+  // Ищем строго по hex-суффиксу videoId — так исключаем чужие файлы с тем же именем.
+  const hex=Array.from(videoId,c=>c.charCodeAt(0).toString(16)).join('')
+  let songId: string|undefined
+  for(let attempt=0;attempt<12;attempt++) {
+    signal.throwIfAborted()
+    try {
+      const all=await getAllSongs()
+      songId=all.find(s=>s.path?.endsWith(` [yt-${hex}].mp3`))?.id
+    } catch { /* медиатека обновляется */ }
+    if(songId) break
+    await new Promise(resolve=>setTimeout(resolve,1000))
+  }
+  if(!songId) {
+    throw new Error('Файл скачан в библиотеку, но Navidrome ещё не проиндексировал его. Добавьте его в плейлист через минуту.')
+  }
+  const chosen=playlists.find(p=>p.id===target.id)
+  if(chosen) {
+    if(chosen.source==='catalog') await addCatalogToPlaylist(chosen.id,{id:'yt:'+videoId,artist,title,cover},chosen.name)
+    else await addToPlaylist(chosen.id,songId)
+  } else {
+    const created=await createPlaylist(target.name || title,[songId])
+    if(!created?.playlist?.id) throw new Error('Не удалось создать плейлист')
+  }
+  return {songId,title,artist}
 }
