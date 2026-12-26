@@ -13,7 +13,8 @@ import fs from 'node:fs'
 import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, hasYmRecording, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { createTransfer, selectTracks } from './ym-transfer.mjs'
-import { resolveDownloadRequest } from './download-request.mjs'
+import { fetchAudsetLyrics } from './audset-lyrics.mjs'
+import { resolveDownloadRequest, downloadYmWithFallback } from './download-request.mjs'
 import { ytChainBudget, ytDirectBudget, ytExtractDeadline } from './yt-budget.mjs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { alternateIds, artistCandidates, ytQueryVariants, searchCliVariants } from './yt-query.mjs'
@@ -155,7 +156,10 @@ function getTransfer() {
     download: (track, log, pct) => {
       const id = String(track?.id || '')
       const ymDigits = id.match(/^(?:ym:)(\d+)$/)?.[1] || (!track.fromCatalog ? id.match(/^(\d+)$/)?.[1] : undefined)
-      if (ymDigits) return ymDownload({ ...track, id: 'ym:' + ymDigits, ymImportId: 'ym:' + ymDigits, fromCatalog: false }, log, pct)
+      if (ymDigits) {
+        return downloadYmWithFallback({ ...track, id: 'ym:' + ymDigits, ymImportId: 'ym:' + ymDigits, fromCatalog: false },
+          { ymDownload: (m, l, p) => ymDownload(m, l, p), ytDownload: (m, l, p) => downloadTrack(m, l, p), onLog: log }, pct)
+      }
       return downloadTrack({ ...track, ymImportId: track.ymImportId || track.id }, log, pct)
     } })
 }
@@ -3542,6 +3546,7 @@ if (url.pathname === '/history' && req.method === 'POST') {
       // scUrl обязателен: без него SoundCloud-трек из истории нечем воспроизвести,
       // и он уезжает в поиск по YouTube — часто мимо.
       list.unshift({ artist: b.artist || '', title: b.title || '', cover: b.cover || '', songId: b.songId || '', ymId: b.ymId || '', source: b.source || '', scUrl: b.scUrl || '',
+        preview: typeof b.preview === 'string' && /^https?:\/\//i.test(b.preview) ? b.preview : '',
         ytId: b.ytId || undefined, duration: Number.isFinite(b.duration) && b.duration > 0 ? b.duration : undefined, at: Date.now() })
       writeHistory(list)
       return json(res, 200, { ok: true })
@@ -4717,13 +4722,17 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
 if (url.pathname === '/history') {
   const limit = Number(url.searchParams.get('limit') || 12)
   const list = readHistory().slice(0, limit)
-  // История хранит обложку на момент прослушивания: пустую добираем из каталога.
+  // Историю с пустой обложкой или превью добираем из каталога (в т.ч. старые записи без preview).
   const db = getCatalog()
   const results = db
     ? list.map((h) => {
-      if (h.cover) return h
+      if (h.cover && h.preview) return h
       const cat = findByKey(db, h.artist, h.title)
-      return cat && cat.cover_url ? { ...h, cover: cat.cover_url } : h
+      if (!cat) return h
+      const next = { ...h }
+      if (!next.cover && cat.cover_url) next.cover = cat.cover_url
+      if (!next.preview && cat.preview_url) next.preview = cat.preview_url
+      return next
     })
     : list
   return json(res, 200, { results: applyTrackCovers(results) })
@@ -5891,11 +5900,15 @@ if (url.pathname === '/weekly') {
 if (url.pathname === '/delete-file') {
   if (req.method !== 'POST') return json(res, 405, { error: 'только POST' })
   const p = url.searchParams.get('path') || ''
-  const abs = path.resolve(p)
+  // Navidrome getSong.path отдаёт относительный путь от корня библиотеки.
+  // path.resolve(p) без базы искал бы его рядом с cwd хаба и отвергал «вне библиотеки».
+  if (!p || !C.paths.library) return json(res, 400, { error: 'не указан путь' })
+  const abs = path.isAbsolute(p) ? path.resolve(p) : path.resolve(C.paths.library, p)
   // Путь библиотеки у каждого свой: сравниваем с настройкой, а не с литералом.
-  if (!insideLibrary(abs, C.paths.library)) return json(res, 400, { error: 'вне библиотеки' })
+  if (!insideLibrary(abs, C.paths.library) || abs === path.resolve(C.paths.library)) return json(res, 400, { error: 'вне библиотеки' })
   try {
     fs.rmSync(abs, { force: true })
+    void scanLibrary().catch(() => {})
     return json(res, 200, { ok: true, path: abs })
   } catch (e) {
     return json(res, 500, { error: String(e.message || e).slice(0, 160) })
@@ -7351,9 +7364,68 @@ if (url.pathname === '/yt-url') {
     }
   }
 
+const audsetLyricsCache = new Map()
+  if (url.pathname === '/lyrics-audset') {
+    const opts = {
+      artist: (url.searchParams.get('artist') || '').slice(0, 200),
+      title: (url.searchParams.get('title') || '').slice(0, 250),
+      base: (url.searchParams.get('base') || '').slice(0, 250),
+      duration: Number(url.searchParams.get('duration')) || 0,
+      strictTitle: url.searchParams.get('strict') === '1',
+    }
+    const key = JSON.stringify(opts)
+    const hit = audsetLyricsCache.get(key)
+    if (hit && Date.now() - hit.t < 30 * 60 * 1000) return json(res, 200, hit.v)
+    const out = await fetchAudsetLyrics(opts)
+    if (audsetLyricsCache.size >= 200) audsetLyricsCache.delete(audsetLyricsCache.keys().next().value)
+    audsetLyricsCache.set(key, { t: Date.now(), v: out })
+    return json(res, 200, out)
+  }
+
   if (url.pathname === '/stream-url') {
     const id = url.searchParams.get('id') || ''
     try {
+      // cat:ym:NNN — это трек Яндекса, у него реальный поток напрямую.
+      const catYm = id.match(/^cat:ym:(\d+)/)
+      if (catYm) return json(res, 200, await ymStreamUrl(catYm[1]))
+      if (id.startsWith('cat:')) {
+        const db = getCatalog()
+        const rowMatch = id.match(/^cat:(\d+)$/)
+        let row = null
+        if (db && rowMatch) {
+          try { row = db.prepare('SELECT * FROM tracks WHERE id = ?').get(Number(rowMatch[1])) || null } catch { row = null }
+        }
+        if (!row && db && url.searchParams.get('artist') && url.searchParams.get('title')) {
+          row = findByKey(db, url.searchParams.get('artist'), url.searchParams.get('title')) || null
+        }
+        // Не ищем cat:NNN как YM-ID (даёт YM_HTTP_400): подбираем точный трек Яндекса,
+        // а если его нет (например, запись есть только в iTunes/Deezer) — отдаём рабочее превью через /audio.
+        const artist = String(row?.artist || url.searchParams.get('artist') || '').trim()
+        const title = String(row?.title || url.searchParams.get('title') || '').trim()
+        if (artist && title) {
+          let timer
+          const exact = await Promise.race([
+            (async () => {
+              try {
+                const rows = await ymSearch((artist + ' ' + title).trim(), 10)
+                const m = ymAudioMatch(rows, artist, title)
+                const tid = m && String(m.id || '').match(/ym:(\d+)/)?.[1]
+                if (!tid) return null
+                const s = await ymStreamUrl(tid)
+                return s?.url ? { ...s, source: 'yandex', preview: false, ymId: tid } : null
+              } catch { return null }
+            })(),
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), 6500); timer.unref?.() }),
+          ]).finally(() => clearTimeout(timer))
+          if (exact) return json(res, 200, exact)
+        }
+        if (row?.preview_url) {
+          const reqHost = String(req.headers.host || '')
+          const host = /^127\.0\.0\.1:\d+$/.test(reqHost) ? reqHost : '127.0.0.1:' + PORT
+          return json(res, 200, { url: 'http://' + host + '/audio?u=' + encodeURIComponent(String(row.preview_url)), preview: true, source: 'preview' })
+        }
+        return json(res, 200, { error: 'для трека каталога нет доступного источника', code: 'CAT_NO_SOURCE', unavailable: true })
+      }
       return json(res, 200, await ymStreamUrl(id))
     } catch (e) {
       // Структурный отказ — тоже ответ: иначе hubCall повторяет 500 трижды, а плеер ждёт.
@@ -7459,7 +7531,20 @@ if (url.pathname === '/yt-url') {
       if (over) return
       try {
         const body = JSON.parse(raw || '{}')
-        const reqInfo = await resolveDownloadRequest(body, { deezerTrack })
+        let dlBody = body
+        // cat:NNN — внутренний id строки каталога, а НЕ Deezer ID. Раньше он уходил в
+        // deezerTrack(NNN) и качался чужой трек (либо падал), даже если строка из iTunes.
+        const catRowMatch = String(body?.id || '').match(/^cat:(\d+)$/)
+        if (catRowMatch && !body?.ymId) {
+          try {
+            const row = getCatalog()?.prepare('SELECT * FROM tracks WHERE id = ?').get(Number(catRowMatch[1]))
+            if (row) {
+              if (/^\d+$/.test(String(row.deezer_id || ''))) dlBody = { ...body, id: 'dz:' + row.deezer_id }
+              else dlBody = { ...body, id: 'cat-src:' + row.id, url: undefined }
+            }
+          } catch { /* строка не найдена — оставляем обычный разбор */ }
+        }
+        const reqInfo = await resolveDownloadRequest(dlBody, { deezerTrack })
         const meta = reqInfo.meta
         if (!meta?.title) return json(res, 400, { error: 'нет title' })
         pruneJobs()
@@ -7467,14 +7552,10 @@ if (url.pathname === '/yt-url') {
         jobs.set(id, { status: 'running', progress: 0, log: 'в очереди', title: meta.artist + ' — ' + meta.title })
         json(res, 200, { jobId: id })
         try {
-          const runner = reqInfo.kind === 'ym' ? ymDownload : downloadTrack
-          await runner(meta, (m) => {
-            const j = jobs.get(id)
-            if (j) j.log = m
-          }, (pct) => {
-            const j = jobs.get(id)
-            if (j) j.progress = pct
-          })
+          const onLog = (m) => { const j = jobs.get(id); if (j) j.log = m }
+          const onPct = (pct) => { const j = jobs.get(id); if (j) j.progress = pct }
+          if (reqInfo.kind === 'ym') await downloadYmWithFallback(meta, { ymDownload, ytDownload: downloadTrack, onLog }, onPct)
+          else await downloadTrack(meta, onLog, onPct)
           await scanLibrary()
           const j = jobs.get(id)
           if (j) { j.status = 'done'; j.log = 'готово' }

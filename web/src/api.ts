@@ -518,7 +518,7 @@ export async function deleteLocalFile(songId: string): Promise<boolean> {
   } catch { return false }
 }
 
-export type HistoryItem = { artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string; scUrl?: string; at?: number; ytId?: string; duration?: number }
+export type HistoryItem = { artist: string; title: string; cover?: string; songId?: string; ymId?: string; source?: string; scUrl?: string; at?: number; ytId?: string; duration?: number; preview?: string }
 
 /**
  * Ручные пометки «этот трек сгенерирован ИИ».
@@ -866,6 +866,31 @@ export async function getLyrics(artist: string, title: string, duration?: number
   }
 }
 
+/** Дополнительный источник текста через наш хаб (audset.net): plain + синхронный LRC, если есть. */
+export async function getAudsetLyrics(artist: string, title: string, base?: string, duration?: number, strictTitle?: boolean): Promise<Lyrics | null> {
+  const params = new URLSearchParams({ artist, title })
+  if (base) params.set('base', base)
+  if (duration) params.set('duration', String(Math.round(duration)))
+  if (strictTitle) params.set('strict', '1')
+  const url = HUB_BASE + '/lyrics-audset?' + params.toString()
+  try {
+    const tauri = (window as any).__TAURI__
+    const raw = tauri?.core?.invoke
+      ? await tauri.core.invoke('hub_get', { url })
+      : await (async () => {
+          const r = await fetch(url, { signal: AbortSignal.timeout(9000) })
+          if (!r.ok) throw new Error('http ' + r.status)
+          return await r.text()
+        })()
+    const j = JSON.parse(raw)
+    const plain = typeof j?.plain === 'string' ? j.plain.trim() : ''
+    const synced = typeof j?.synced === 'string' ? j.synced : ''
+    return plain || synced ? { plain, synced } : null
+  } catch {
+    return null
+  }
+}
+
 export type FeatureMap = Record<string, { v: number[]; artist: string; title: string }>
 
 export async function getFeatures(): Promise<FeatureMap> {
@@ -1146,15 +1171,24 @@ export function hubScStreamUrl(trackUrl: string): string {
   return HUB_BASE + '/sc-audio?u=' + encodeURIComponent(trackUrl)
 }
 
-export async function hubStreamUrl(id: string): Promise<string> {
-  const j = JSON.parse(await hubCall('/stream-url?id=' + encodeURIComponent(id)))
+export type StreamResolveResult = { url: string; preview?: boolean; source?: string; ymId?: string }
+
+export async function hubStreamResolve(id: string, meta?: { artist?: string; title?: string }): Promise<StreamResolveResult> {
+  const q = new URLSearchParams({ id })
+  if (meta?.artist) q.set('artist', meta.artist)
+  if (meta?.title) q.set('title', meta.title)
+  const j = JSON.parse(await hubCall('/stream-url?' + q.toString()))
   if (!j.url) {
     const err: any = new Error(j.error || 'нет ссылки на поток')
     err.code = j.code || ''
     err.unavailable = !!j.unavailable
     throw err
   }
-  return j.url
+  return { url: String(j.url), preview: j.preview === true, source: j.source, ymId: j.ymId }
+}
+
+export async function hubStreamUrl(id: string): Promise<string> {
+  return (await hubStreamResolve(id)).url
 }
 
 /** Стрим конкретного ролика YouTube через хаб (для прослушивания оригинала в импорте). */

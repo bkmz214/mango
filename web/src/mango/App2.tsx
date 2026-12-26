@@ -247,7 +247,9 @@ async function findText(artist:string,title:string,duration:number|undefined,loo
   if (speed) return null
   if (remix && remix.index>0) {
     const found=await remixText(artist,title,title.slice(0,remix.index).trim(),targetDuration,signal)
-    return found || (exact?.plain ? exact : other?.plain ? other : null)
+    const remBase = found || (exact?.plain ? exact : other?.plain ? other : null)
+    if (remBase || signal.aborted) return remBase
+    return (await getAudsetLyrics(artist, title, base, targetDuration, true).catch(() => null)) || null
   }
   if (exact?.plain || other?.plain) return exact?.plain ? exact : other
   if (!signal.aborted && lead !== artist) {
@@ -261,6 +263,10 @@ async function findText(artist:string,title:string,duration:number|undefined,loo
       const body=await reply.json().catch(()=>null)
       if(typeof body?.lyrics==='string' && body.lyrics.trim())return {plain:body.lyrics.trim()}
     }
+  }
+  if(!signal.aborted && artist){
+    const alt=await getAudsetLyrics(artist,title,base,targetDuration).catch(()=>null)
+    if(alt?.plain || alt?.synced)return alt
   }
   return null
 }
@@ -512,9 +518,9 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from './../api'
 import {
-  addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers, searchSongsDeep,
+  addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, getAudsetLyrics, setPlaylistCover, setTrackCover, trackCovers, searchSongsDeep,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubSchema, hubServices, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubTaste, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
-  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, removeSongFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubGain, hubWarm, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymLogin, ymStatus,
+  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, removeSongFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubGain, hubWarm, hubYtUrl, hubStreamUrl, hubStreamResolve, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymLogin, ymStatus,
   refreshLibraryConnection,
   hubPlaybackTrace,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
@@ -588,21 +594,60 @@ export function downloadIdOf(item: PickItem): string {
   return item.mediaId || key
 }
 
-export function downloadedSong(all: Song[], title: string, mediaId: string) {
-  const ymDigits = String(mediaId || '').match(/(?:cat:)?ym:(\d+)/)?.[1]
+function normArtistName(s?: string): string {
+  return normWords(String(s || '').replace(/\s*-\s*topic\b.*$/i, ''))
+}
+
+/** Ищет уже скачанный в библиотеку файл: по суффиксу [ym-ID]/[yt-hex], а для каталога — по нормализованной паре artist+title. */
+export function downloadedSong(all: Song[], title: string, mediaId: string, artist?: string) {
+  const rawMid = String(mediaId || '')
+  const ymDigits = rawMid.match(/(?:cat:)?ym:(\d+)/)?.[1]
+  const wantT = normWords(title)
+  const wantA = normArtistName(artist)
+  const splitCredits = (v?: string) => String(v || '').split(/\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b)\s*/i).map(normArtistName).filter(Boolean)
+  const wantCredits = splitCredits(artist)
+  const byPair = () => {
+    if (!wantT) return undefined
+    return all.find(s => {
+      if (normWords(s.title || '') !== wantT) return false
+      if (!wantA) return true
+      const credits = splitCredits(s.artist)
+      return normArtistName(s.artist) === wantA || credits.includes(wantA) || (wantCredits.length > 0 && wantCredits.some(w => credits.includes(w)))
+    })
+  }
   if (ymDigits) {
     const byYm = all.find(s => s.path?.endsWith(` [ym-${ymDigits}].mp3`) || s.path?.includes(` [ym-${ymDigits}].`))
     if (byYm) return byYm
   }
-  if (mediaId.startsWith('yt:')) {
+  if (rawMid.startsWith('yt:')) {
     // Суффикс downloadTrackInner сохраняет регистр ID на Windows.
-    const hex = Array.from(mediaId.slice(3), c => c.charCodeAt(0).toString(16)).join('')
-    return all.find(s => s.path?.endsWith(` [yt-${hex}].mp3`))
+    const hex = Array.from(rawMid.slice(3), c => c.charCodeAt(0).toString(16)).join('')
+    const byYt = all.find(s => s.path?.endsWith(` [yt-${hex}].mp3`) || s.path?.includes(` [yt-${hex}].`))
+    if (byYt) return byYt
+    return wantA ? byPair() : undefined
   }
+  const byP = byPair()
+  if (byP) return byP
+  // Если артист известен, чужой трек с тем же названием не засчитываем как скачанный.
+  if (wantA) return undefined
   const want = title.toLowerCase().trim()
+  if (!want) return undefined
   return all.find(s => (s.title || '').toLowerCase().trim() === want)
-    || all.find(s => (s.title || '').toLowerCase().includes(want))
-    || all.find(s => want.includes((s.title || '').toLowerCase().trim()) && (s.title || '').length > 3)
+}
+
+/** Проверка «Скачано» для любого трека UI: локальный songId → mediaId (ym:/cat:/yt: и т.п.) → пара артист+название. */
+export function downloadedForItem(all: Song[], item: PickItem): Song | undefined {
+  if (!item || !item.title) return undefined
+  if (item.songId) {
+    const byId = all.find(s => s.id === item.songId)
+    if (byId) return byId
+  }
+  if (item.mediaId) {
+    const byMid = all.find(s => s.id === item.mediaId)
+    if (byMid) return byMid
+  }
+  const mid = item.mediaId || item.ymId && 'ym:' + item.ymId || downloadIdOf(item) || String(item.key || '')
+  return downloadedSong(all, item.title, String(mid || ''), item.artist || undefined)
 }
 type CtxState = {
   trigger?: HTMLElement
@@ -659,10 +704,13 @@ function sourceOf(it: Item): { id: string; label: string } {
 }
 
 /** Маленький бейдж источника: в строке трека или поверх карточки. */
-function SourceBadge({ item, card }: { item: Item; card?: boolean }) {
+function SourceBadge({ item, card, downloaded }: { item: Item; card?: boolean; downloaded?: boolean }) {
   const s = sourceOf(item)
-  if (!s.label) return null
-  return <span className={'src-badge src-' + s.id + (card ? ' card-badge' : '')} title={'Источник: ' + s.label}>{s.label}</span>
+  if (!s.label && !downloaded) return null
+  return <>
+    {!!s.label && <span className={'src-badge src-' + s.id + (card ? ' card-badge' : '')} title={'Источник: ' + s.label}>{s.label}</span>}
+    {downloaded && <span className={'src-badge src-downloaded' + (card ? ' card-dl-badge' : '')} title="Файл уже в библиотеке — повторное скачивание не нужно">Скачано</span>}
+  </>
 }
 
 export const fmt = (s?: number) => { const v = Number(s); return Number.isFinite(v) && v > 0 ? Math.floor(v / 60) + ':' + String(Math.floor(v % 60)).padStart(2, '0') : '0:00' }
@@ -715,7 +763,8 @@ function localHist(): HistRow[] {
 }
 
 function hubToItem(h: MediaWithArt): Item {
-  const ymId = String(h.id || '').startsWith('ym:') ? String(h.id).slice(3) : undefined
+  const ymMatch = String(h.id || '').match(/^(?:cat:)?ym:(\d+)/)
+  const ymId = ymMatch ? ymMatch[1] : undefined
   // SoundCloud-результат узнаём по id sc:… и храним его url: без него трек
   // из поиска нельзя ни играть, ни скачать.
   const scUrl = String(h.id || '').startsWith('sc:') ? String(h.url || '') : undefined
@@ -1585,7 +1634,16 @@ export default function App2() {
   const localYm = useMemo(() => localYandexIndex(lib), [lib])
   function playlistItem(s: Song) {
     const item = songToItem(s)
-    if (item.ymId) item.songId = localYm.get(item.ymId)
+    if (item.ymId) {
+      const lid = localYm.get(item.ymId)
+      if (lid) item.songId = lid
+    }
+    // Локальный файл может лежать в Navidrome с чистым путём (без [ym-ID] в path):
+    // подставляем songId по совпадению названия и артиста — тогда виден «Скачано» и играет диск.
+    if (!item.songId) {
+      const m = downloadedSong(lib, item.title, item.ymId ? 'ym:' + item.ymId : item.key, item.artist)
+      if (m) item.songId = m.id
+    }
     return item
   }
 
@@ -1660,7 +1718,7 @@ export default function App2() {
   // пишем трек в историю прослушиваний
   useEffect(() => {
     if (!current?.title) return
-    const entry = { artist: current.artist || '', title: current.title, cover: current.cover, songId: current.songId, ymId: current.ymId, source: current.source, scUrl: current.scUrl, ytId: videoOf(current), duration: current.duration }
+    const entry = { artist: current.artist || '', title: current.title, cover: current.cover, songId: current.songId, ymId: current.ymId, source: current.source, scUrl: current.scUrl, ytId: videoOf(current), duration: current.duration, preview: current.preview }
     // Пишем на старте трека, поэтому скипнутый трек тоже остаётся в «Недавних».
     // Локальная копия — на случай, когда хаб недоступен.
     try {
@@ -2195,6 +2253,36 @@ export default function App2() {
           }
           if (cancel) return
         }
+        else if ((!!current.preview && (current.source === 'catalog' || /^cat:\d+$/.test(current.key))) || (!stationModeRef.current && /^cat:\d+$/.test(current.key))) {
+          // Каталожный cat:NNN — внутренний id строки каталога, не ID Яндекса. Раньше он шёл
+          // сразу в /yt-audio (26+ с ожидания, затем 502/504 и ретраи на 0:00). Спрашиваем
+          // у хаба точный поток Яндекса или рабочее превью; в станции без них — сразу дальше.
+          try {
+            let catTimer: number | undefined
+            const resolved = await Promise.race([
+              hubStreamResolve(current.key.startsWith('cat:') ? current.key : 'cat:lookup', { artist: current.artist, title: current.title }),
+              new Promise<never>((_, rej) => { catTimer = window.setTimeout(() => rej(new Error('cat-stream-timeout')), 9000) }),
+            ]).finally(() => { window.clearTimeout(catTimer) })
+            if (cancel) return
+            url = resolved.url
+            if (resolved.preview) {
+              previewRef.current = true
+              setNote('Полная версия не нашлась на Яндексе — играю превью')
+            }
+          } catch {
+            if (cancel) return
+            if (current.preview) {
+              url = current.preview
+              previewRef.current = true
+              setNote('Полная версия недоступна — играю превью')
+            } else {
+              if (queue.length > 1) { setNote('Источник трека недоступен — переключаю'); next(false) }
+              else stopFailedStart('Трек недоступен в источниках')
+              return
+            }
+          }
+        }
+
         // Файл из дискового кэша — раньше прямого стрима.
         // Замер 2026-12-05: googlevideo отдаёт 29 КБ/с (режет провайдер), а yt-dlp
         // качает тот же трек на 180 КБ/с. Стрим на 29 КБ/с не набирает буфер,
@@ -2228,7 +2316,8 @@ export default function App2() {
         const hubOrigin = 'http://127.0.0.1:4540'
         // Bundled Navidrome serves Range with CORS; don't queue local files behind Hub traffic.
         const local = current.songId && url.startsWith('http://127.0.0.1:4533/rest/stream?')
-        audio.current.src = local || url.startsWith(hubOrigin + '/') ? url : hubOrigin + '/audio?u=' + encodeURIComponent(url)
+        const localHubAudio = /^http:\/\/127\.0\.0\.1:\d+\/audio\?u=/.test(url)
+        audio.current.src = local || url.startsWith(hubOrigin + '/') || localHubAudio ? url : hubOrigin + '/audio?u=' + encodeURIComponent(url)
         normRef.current = nextNorm
         if (gainRef.current) gainRef.current.gain.value = pre * nextNorm
         const { playing: shouldPlay, volume: target } = playbackIntent.current
@@ -3274,7 +3363,7 @@ export default function App2() {
     // поток каталога/волны может ещё готовиться на хабе (503 busy): до 3 переподключений
     // В станции — одно: там 3 попытки дали бы 12 с тишины перед пропуском,
     // а следующий трек уже готов. Превью мы убрали, значит ждать нечего.
-    const maxRetries = stationModeRef.current ? (failCountRef.current === 0 ? 1 : 0) : 3
+    const maxRetries = previewRef.current ? 0 : stationModeRef.current ? (failCountRef.current === 0 ? 1 : 0) : 3
     if (key && !current?.songId) {
       if (retryRef.current.key !== key) retryRef.current = { key, n: 0 }
         const retryDelay = stationModeRef.current ? 750 : 4000
@@ -3458,8 +3547,35 @@ export default function App2() {
     } finally { if (rid === searchReqRef.current) setSearchBusy(false) }
   }
 
+  function askDeleteDownloaded(sid: string, title: string) {
+    setCtxMenu(null)
+    setAsk({
+      text: 'Удалить «' + (title || 'этот трек') + '» с диска?',
+      hint: 'Файл пропадёт из библиотеки. Отменить это будет нельзя.',
+      ok: 'Удалить',
+      run: async () => {
+        const gone = await deleteLocalFile(sid)
+        if (!gone) { setNote('Не удалось удалить'); return }
+        setLib(prev => prev.filter(s => s.id !== sid))
+        setNote('Файл удалён')
+        // Navidrome сканирует папку асинхронно: ждём, пока запись реально исчезнет,
+        // иначе следующий getAllSongs вернёт удалённый трек и метку «Скачано».
+        let all = await getAllSongs().catch(() => null)
+        if (all) setLib(all)
+        for (let i = 0; i < 6 && (!all || all.some(s => s.id === sid)); i++) {
+          await new Promise(r => window.setTimeout(r, 700))
+          all = await getAllSongs().catch(() => null)
+          if (all) setLib(all)
+        }
+      },
+    })
+  }
+
+
   async function download(h: HubMedia) {
     if (!requireNetwork()) return
+    const already = downloadedForItem(lib, { title: h.title || '', artist: h.artist || '', key: String(h.id || ''), mediaId: String(h.id || ''), songId: h.songId })
+    if (already) { setNote('«' + (h.title || '') + '» уже в библиотеке — скачано'); return }
     const id = String(h.id)
     setDl((d) => [...d.filter((x) => x.id !== id), { id, title: h.title || '', artist: h.artist || '', pct: 0, status: 'running' }])
     setDlOpen(true)
@@ -3853,11 +3969,24 @@ export default function App2() {
   }
 
   // --- import ---
-  const refreshYm = useCallback(() => {
+  const plOpenIdRef = useRef<string | undefined>(undefined)
+  plOpenIdRef.current = plOpen?.id
+  const refreshYmNow = useCallback((pid?: string) => {
     setCoverVer(v => v + 1)
     playlists().then(setPls).catch(() => setNote('Не удалось обновить плейлисты'))
-    getAllSongs().then(setLib).catch(() => setNote('Не удалось обновить библиотеку'))
+    getAllSongs().then(s => { if (s.length) setLib(s) }).catch(() => setNote('Не удалось обновить библиотеку'))
+    if (pid) playlistSongs(pid).then(rows => { if (plOpenIdRef.current === pid) setPlSongs(rows) }).catch(() => {})
   }, [])
+  const refreshYm = useCallback(() => {
+    const pid = plOpenIdRef.current
+    refreshYmNow(pid)
+    // Navidrome сканирует скачанные файлы асинхронно: перечитываем библиотеку и открытый плейлист ещё дважды.
+    if (pid) {
+      for (const ms of [2500, 7000]) {
+        setTimeout(() => { if (plOpenIdRef.current === pid) refreshYmNow(pid) }, ms)
+      }
+    }
+  }, [refreshYmNow])
   async function importFiles(files: FileList) {
     const AUDIO = /\.(mp3|flac|m4a|aac|ogg|opus|wav)$/i
     const ok = Array.from(files).filter((f) => /^audio\//.test(f.type) || AUDIO.test(f.name))
@@ -4147,7 +4276,13 @@ export default function App2() {
     [mix, hideAi, isAiItem],
   )
   const visibleSearchResults = hideAi ? results.filter(h => !isAiItem(searchItem(h))) : results
-  const plItems = useMemo(() => plSongs.map(playlistItem).filter((it) => !(hideAi && isAiItem(it))), [plSongs, hideAi, isAiItem, localYm])
+  const plItems = useMemo(() => plSongs.map(playlistItem).filter((it) => !(hideAi && isAiItem(it))), [plSongs, lib, hideAi, isAiItem, localYm])
+  useEffect(() => {
+    if (!plOpen?.id) return
+    let on = true
+    getAllSongs().then(s => { if (on && s.length) setLib(s) }).catch(() => {})
+    return () => { on = false }
+  }, [plOpen?.id])
   // Поиск внутри плейлиста: слова ищутся по «название + исполнитель», все сразу.
   const plShown = useMemo(() => {
     const q = normWords(plQuery)
@@ -4167,7 +4302,7 @@ export default function App2() {
   }, [versions, verFilter])
   const playlistDownloadIds = useMemo(() => [...new Set(plSongs
     .filter(s => s.id.startsWith('cat:') && !playlistItem(s).songId)
-    .map(s => s.id.slice(4)))], [plSongs, localYm])
+    .map(s => s.id.slice(4)))], [plSongs, localYm, lib])
   const plTotal = useMemo(() => plSongs.reduce((sum, s) => sum + (Number(s.duration) || 0), 0), [plSongs])
   // Чарт в элементы плеера. songId нет: треки не из библиотеки, играем через yt-dlp
   // (механизм тот же, что у волны). Обложка есть сразу — фид её отдаёт.
@@ -4397,7 +4532,7 @@ export default function App2() {
                   {versionTags(it.title).slice(0, 2).map((k) => (
                     <span key={k} className={'ver-badge k-' + k}>{VERSION_LABELS[k]}</span>
                   ))}
-                  <SourceBadge item={it} />
+                  <SourceBadge item={it} downloaded={!!downloadedForItem(lib, it)} />
                   <button className="ghost-btn icon-btn" data-tip="Играть следующим" aria-label="Играть следующим" onClick={(e) => { e.stopPropagation(); playNext(it) }}><ListPlus size={16} strokeWidth={STROKE} /></button>
                 </div>
               ))}
@@ -4550,7 +4685,7 @@ export default function App2() {
                     >
                       <div className="card-art mix-art" style={monoGrad(h.title)}>
                         <Cover src={artUrl(h.cover)} alternatives={[searchLibrary.get(searchKey(h.artist || '', h.title || ''))?.cover]} fallback={<span className="mix-mono">{monoOf(h.title)}</span>} />
-                        <SourceBadge card item={{ key: 'h:' + h.artist + '|' + h.title, title: h.title, artist: h.artist, songId: h.songId, ymId: h.ymId, source: h.source }} />
+                        <SourceBadge card item={{ key: 'h:' + h.artist + '|' + h.title, title: h.title, artist: h.artist, songId: h.songId, ymId: h.ymId, source: h.source }} downloaded={!!downloadedForItem(lib, h)} />
                         <span className="card-play" aria-hidden="true" />
                       </div>
                       <div className="card-title">{h.title}</div>
@@ -4621,7 +4756,7 @@ export default function App2() {
                       }}
                     />
                   )}
-                  <SourceBadge item={it} />
+                  <SourceBadge item={it} downloaded={!!downloadedForItem(lib, it)} />
                   <div className="track-dur">{fmt(it.duration)}</div>
                 </div>
               ))}
@@ -4688,10 +4823,14 @@ export default function App2() {
                       <span className="track-sub">{h.lyricMatch && <><span style={{color:'var(--accent)'}}>По тексту</span> · </>}{h.artist}{h.album ? ' · ' + h.album : ''} · {it.songId ? 'В библиотеке' : 'Каталог'}</span>
                     </span>
                   </button>
-                  {!it.songId && sourceOf(it).id !== 'catalog' && <SourceBadge item={it} />}
+                  {downloadedForItem(lib, it)
+                    ? <span className="src-badge src-downloaded" title="Файл уже в библиотеке">Скачано</span>
+                    : (!it.songId && sourceOf(it).id !== 'catalog' && <SourceBadge item={it} />)}
                   <div className="track-dur">{h.duration ? fmt(h.duration) : '—:—'}</div>
                   <button className="ghost-btn icon-btn" data-tip={it.songId ? 'В плейлист' : 'В плейлист (скачает и добавит)'} aria-label="Добавить в плейлист" onClick={e => openPick(it, e.clientX, e.clientY)}><Plus size={16} strokeWidth={STROKE} /></button>
-                  {!offline && !it.songId && <button className="btn" data-tip="Скачать в библиотеку" disabled={loading} onClick={() => download(h)}>{loading ? 'качаю…' : 'Скачать'}</button>}
+                  {!offline && (downloadedForItem(lib, it)
+                    ? <button className="ghost-btn icon-btn" data-tip="Удалить скачанное" aria-label={'Удалить скачанное: ' + it.title} onClick={e => { e.stopPropagation(); const d = downloadedForItem(lib, it); if (d) askDeleteDownloaded(d.id, it.title) }}><Trash2 size={15} strokeWidth={STROKE} /></button>
+                    : !it.songId && <button className="btn" data-tip="Скачать в библиотеку" disabled={loading} onClick={() => download(h)}>{loading ? 'качаю…' : 'Скачать'}</button>)}
                   <button className="ghost-btn icon-btn" aria-label={'Действия: ' + it.title} aria-haspopup="menu" onClick={e => openCtxAt(e.currentTarget, it)}><MoreHorizontal size={16} /></button>
                 </div>
               })}
@@ -4797,7 +4936,7 @@ export default function App2() {
                     <div className="track-title">{it.title}{isAiItem(it) && <span className="ai-mark" data-tip="Сгенерировано ИИ — по тегам файла">ИИ</span>}</div>
                     <div className="track-sub">{it.artist}</div>
                   </div>
-                  <SourceBadge item={it} />
+                  <SourceBadge item={it} downloaded={!!downloadedForItem(lib, it)} />
                   <button
                     className={'ghost-btn icon-btn heart' + (stars[it.songId || ''] ? ' on' : '')}
                     data-tip={stars[it.songId || ''] ? 'Убрать из избранного' : 'В избранное'}
@@ -4836,7 +4975,7 @@ export default function App2() {
                         <div className="track-title">{s.title}</div>
                         <div className="track-sub">{s.artist}</div>
                       </div>
-                      <SourceBadge item={likedItem(s)} />
+                      <SourceBadge item={likedItem(s)} downloaded={!!downloadedForItem(lib, likedItem(s))} />
                       <button className="ghost-btn icon-btn heart on" aria-label="Убрать лайк" onClick={e=>{e.stopPropagation();void toggleStar(s)}}><Heart size={16}/></button>
                       <div className="track-dur">{fmt(s.duration)}</div>
                     </div>
@@ -4924,7 +5063,7 @@ export default function App2() {
                         <div className="track-title">{it.title}</div>
                         <div className="track-sub">{it.artist}</div>
                       </div>
-                      <SourceBadge item={it} />
+                      <SourceBadge item={it} downloaded={!!downloadedForItem(lib, it)} />
                       <div className="track-dur">{fmt(it.duration)}</div>
                     </div>
                   ))}
@@ -5011,7 +5150,7 @@ export default function App2() {
           <button className="now-cover" aria-label={current ? 'Все версии: ' + current.title : 'Ничего не играет'} data-tip={current ? 'Все версии трека' : undefined} disabled={!current} onClick={() => { if (current) void openSong(current.artist, current.title, current.cover, current.songId) }}><Cover src={current?.cover} /></button>
           {/* Пустой плеер: одна заглушка, а не три. Без трека подпись молчит. */}
           <div className="now-info" role="group" aria-label={current ? `Очередь: ${idx + 1} из ${queue.length}` : 'Очередь пуста'}>
-            <div className="now-title">{current?.title || 'Ничего не играет'}</div>
+            <div className="now-title">{current?.title || 'Ничего не играет'}{current && downloadedForItem(lib, current) && <span className="src-badge src-downloaded" style={{ marginLeft: 8 }} title="Файл уже в библиотеке">Скачано</span>}</div>
             {current && (playing && slowStart
               ? <div className="now-sub" role="status">Загрузка трека… {waitSec} с</div>
               : <div className="now-sub mini-artists" onWheel={e=>{e.currentTarget.scrollLeft+=e.deltaY}}><ArtistLinks artist={current.artist} visit={name => { setBig(true); setArtistPage(name) }} /></div>)}
@@ -5172,6 +5311,7 @@ export default function App2() {
             buffering.current = true
             traceStage('error')
             clearTimeout(stallRef.current)
+            if (previewRef.current) { clearTimeout(startTimer.current); failAudio('Превью не открылось'); return }
             // Смена src сбрасывает позицию. Если резерв не открылся, сохраняем её и для повтора.
             if (waveQueue && startConfirmed.current && a.currentTime > 0) resumeAfterError.current = a.currentTime
             if (waveQueue && !waitingForSelection() && explicitPick.current !== current?.key && readyIndex() >= 0 && !failCountRef.current) {
@@ -5611,36 +5751,30 @@ export default function App2() {
                     } catch (e) { setNote(String(e)) }
                   }}><X size={15} strokeWidth={STROKE} /><span>Удалить из плейлиста</span></button>
                 )}
-                {!ctxMenu.item.songId && ctxMenu.item.title && (
-                  <button disabled={offline} className="ctx-row" role="menuitem" onClick={() => {
-                    const c = ctxMenu
-                    if (!c?.item.title) return
-                    setCtxMenu(null)
-                    void download({ id: downloadIdOf(c.item) || c.item.key || '', title: c.item.title, artist: c.item.artist || '', cover: c.item.cover, duration: c.item.duration, url: c.item.scUrl || c.item.url, source: c.item.source } as any)
-                  }}><Download size={15} strokeWidth={STROKE} /><span>Скачать в библиотеку</span></button>
-                )}
-                {ctxMenu.item.songId && (
-                  <>
-                    <div className="ctx-sep" />
-                    <button className="ctx-row danger" role="menuitem" onClick={() => {
-                      const c = ctxMenu
-                      const sid = c?.item.songId
-                      if (!sid) return
-                      const title = c?.item.title || 'этот трек'
-                      setCtxMenu(null)
-                      setAsk({
-                        text: 'Удалить «' + title + '» с диска?',
-                        hint: 'Файл пропадёт из библиотеки. Отменить это будет нельзя.',
-                        ok: 'Удалить',
-                        run: async () => {
-                          const gone = await deleteLocalFile(sid)
-                          setNote(gone ? 'Файл удалён' : 'Не удалось удалить')
-                          if (gone) getAllSongs().then(setLib).catch(() => {})
-                        },
-                      })
-                    }}><Trash2 size={15} strokeWidth={STROKE} /><span>Удалить с диска</span></button>
+                {(() => {
+                  const dlById = ctxMenu.item.songId ? lib.find(s => s.id === ctxMenu.item.songId) : undefined
+                  const dl = dlById || downloadedForItem(lib, ctxMenu.item)
+                  const delId = ctxMenu.item.songId || dl?.id
+                  return <>
+                    {delId
+                      ? <button className="ctx-row" disabled title="Файл уже скачан в библиотеку"><Download size={15} strokeWidth={STROKE} /><span>Скачано</span></button>
+                      : ctxMenu.item.title && <button disabled={offline} className="ctx-row" role="menuitem" onClick={() => {
+                        const c = ctxMenu
+                        if (!c?.item.title) return
+                        setCtxMenu(null)
+                        void download({ id: downloadIdOf(c.item) || c.item.key || '', title: c.item.title, artist: c.item.artist || '', cover: c.item.cover, duration: c.item.duration, url: c.item.scUrl || c.item.url, source: c.item.source } as any)
+                      }}><Download size={15} strokeWidth={STROKE} /><span>Скачать в библиотеку</span></button>}
+                    {delId && (
+                      <>
+                        <div className="ctx-sep" />
+                        <button className="ctx-row danger" role="menuitem" onClick={() => {
+                          const title = ctxMenu.item.title || dl?.title || 'этот трек'
+                          askDeleteDownloaded(delId, title)
+                        }}><Trash2 size={15} strokeWidth={STROKE} /><span>Удалить с диска</span></button>
+                      </>
+                    )}
                   </>
-                )}
+                })()}
               </>
             )}
           </div>
@@ -5713,6 +5847,7 @@ export default function App2() {
               )}
               <div className="big-title">{current?.title || 'ничего не играет'}</div>
               <div className="big-artist"><ArtistLinks artist={current?.artist || ''} visit={setArtistPage} /></div>
+              {current && downloadedForItem(lib, current) && <div style={{ marginTop: 8 }}><span className="src-badge src-downloaded" title="Файл уже в библиотеке">Скачано</span></div>}
               <Timeline audio={audio} duration={dur || current?.duration || 0} format={fmt} />
               {playing && slowStart && <div className="slow-start-note" role="status">Загружаю поток… {waitSec} с — если трек не ответит, включу следующий</div>}
               <div className="controls">

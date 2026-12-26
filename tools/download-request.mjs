@@ -34,3 +34,25 @@ export async function resolveDownloadRequest(body = {}, deps = {}) {
 
   return { kind: 'yt', meta: { ...body } }
 }
+
+/**
+ * Скачивание трека Яндекса с автоматическим переходом на YouTube, если запись на
+ * Яндексе недоступна (снята правообладателем / нет прав). Файл сохраняется с
+ * исходным суффиксом [ym-ID] (ymImportId сохранён), поэтому повторный импорт
+ * плейлиста видит его как уже скачанный и не качает заново. Истёкший токен или
+ * сбой сети сюда НЕ переводятся в YouTube — они поднимаются наверх как есть.
+ */
+export async function downloadYmWithFallback(meta = {}, deps = {}, onProgress = () => {}) {
+  const ymFn = deps.ymDownload
+  const ytFn = deps.ytDownload
+  const onLog = deps.onLog || (() => {})
+  if (!ymFn || !ytFn) throw new Error('downloadYmWithFallback: нужны ymDownload и ytDownload')
+  try {
+    return await ymFn(meta, onLog, onProgress)
+  } catch (e) {
+    const unavailable = e?.kind === 'unavailable' || e?.code === 'YM_TRACK_UNAVAILABLE'
+    if (!unavailable) throw e
+    onLog('яндекс: запись недоступна — качаю точную копию с YouTube')
+    return ytFn({ ...meta, url: undefined, id: meta.id, ymImportId: meta.ymImportId || meta.id }, onLog, onProgress)
+  }
+}

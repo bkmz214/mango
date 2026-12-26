@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveDownloadRequest } from './download-request.mjs'
+import { resolveDownloadRequest, downloadYmWithFallback } from './download-request.mjs'
 
 function harness() {
   const calls = []
@@ -63,3 +63,45 @@ test('пустой или битый id без источника и метад�
   await assert.rejects(resolveDownloadRequest({}, deps), /источник|скачивания|id/i)
   assert.deepEqual(calls, [])
 })
+
+test('снятый с Яндекса трек (YM_TRACK_UNAVAILABLE) автоматически качается с YouTube с сохранением ymImportId, ошибки токена — нет', async () => {
+  const ymMeta = { id: 'ym:158143476', ymImportId: 'ym:158143476', title: 'Не виновен', artist: 'ICEGERGERT', url: 'https://ym.example/stale' }
+
+  // 1) Обычный успех Яндекса — YouTube не вызывается.
+  let ytCalls = 0
+  const ok = await downloadYmWithFallback(ymMeta, {
+    ymDownload: async (m) => 'C:\\music\\' + m.artist + '.mp3',
+    ytDownload: async () => { ytCalls++; return 'yt.mp3' },
+  })
+  assert.equal(ok.includes('ICEGERGERT.mp3'), true)
+  assert.equal(ytCalls, 0)
+
+  // 2) Недоступно на Яндексе — скачиваем через YouTube (url Яндекса сброшен, суффикс ym сохранён).
+  const ytArgs = []
+  const logs = []
+  const viaYt = await downloadYmWithFallback(ymMeta, {
+    ymDownload: async () => { throw Object.assign(new Error('яндекс: эта запись недоступна'), { code: 'YM_TRACK_UNAVAILABLE', kind: 'unavailable' }) },
+    ytDownload: async (m) => { ytArgs.push(m); return 'C:\\music\\from-yt.mp3' },
+    onLog: (s) => logs.push(s),
+  }, () => {})
+  assert.equal(viaYt, 'C:\\music\\from-yt.mp3')
+  assert.equal(ytArgs.length, 1)
+  assert.equal(ytArgs[0].url, undefined)
+  assert.equal(ytArgs[0].ymImportId, 'ym:158143476')
+  assert.equal(ytArgs[0].title, 'Не виновен')
+  assert.ok(logs.some(l => l.includes('YouTube')))
+
+  // 3) Истёкший токен Яндекса — не маскируем под YouTube.
+  await assert.rejects(downloadYmWithFallback(ymMeta, {
+    ymDownload: async () => { throw Object.assign(new Error('сессия истекла'), { code: 'YM_TOKEN_EXPIRED', kind: 'expired' }) },
+    ytDownload: async () => { ytCalls++; return 'yt.mp3' },
+  }), /сессия истекла/)
+  assert.equal(ytCalls, 0)
+
+  // 4) Сбой самого фолбэка на YouTube не проглатывается.
+  await assert.rejects(downloadYmWithFallback(ymMeta, {
+    ymDownload: async () => { throw Object.assign(new Error('недоступно'), { kind: 'unavailable' }) },
+    ytDownload: async () => { throw new Error('не нашёл подходящий ролик') },
+  }), /не нашёл подходящий ролик/)
+})
+
