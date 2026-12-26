@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed, seedState, SEED_BELOW, SEED_TARGET, SEED_FIRST, SEED_USABLE, SEED_FIRST_SEC, firstPassFor } from './first-run-seed.mjs';
+import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed, seedState, SEED_BELOW, SEED_TARGET, SEED_FIRST, SEED_USABLE, SEED_FIRST_SEC, firstPassFor, parseSeedSections, pickBalancedQueries, readSeedSections } from './first-run-seed.mjs';
 
 const fresh = () => { globalThis.__firstSeed = undefined; };
 
@@ -33,6 +33,28 @@ test('readSeedQueries: нет файла — пустой список, а не 
 
 test('readSeedQueries: limit режет длину', () => {
   assert.equal(readSeedQueries({ file: 'seeds.txt', limit: 3 }).length, 3);
+  assert.equal(readSeedQueries({ file: 'seeds.txt', limit: 3 }).length, 3);
+});
+
+test('readSeedQueries: limit < total берёт жанры равномерно, а не весь верх электроники', () => {
+  const q = readSeedQueries({ file: 'seeds.txt', limit: 12 });
+  assert.equal(q.length, 12);
+  assert.ok(q.includes('hardtekk'), 'первая секция представлена');
+  assert.ok(q.includes('indie rock'), 'рок попал в первые 12');
+  assert.ok(q.includes('hip hop'), 'рэп попал в первые 12');
+  assert.ok(q.includes('pop') || q.includes('soul'), 'поп/соул попал в первые 12');
+  assert.ok(q.includes('classical'), 'классика попала в первые 12');
+});
+
+test('pickBalancedQueries: preferred ставит выбранные жанры в начало round-robin', () => {
+  const sections = readSeedSections({ file: 'seeds.txt' });
+  const q = pickBalancedQueries(sections, 9, ['рок', 'рэп']);
+  assert.equal(q[0], 'indie rock', 'секция рок идёт первой в ротации');
+  assert.equal(q[1], 'hip hop', 'секция рэпа идёт следом');
+  assert.equal(q[2], 'alt rock', 'preferred-секции повторяются в начале каждого круга');
+  assert.equal(q[3], 'underground hip hop', 'вторая preferred-секция тоже повторяется');
+  const sections2 = parseSeedSections('# a\na1\na2\n# b\nb1\nb2\n');
+  assert.deepEqual(pickBalancedQueries(sections2, 4), ['a1', 'b1', 'a2', 'b2']);
 });
 
 test('runFirstRunSeed: сначала треки, потом векторы, и оба шага видны в состоянии', async () => {

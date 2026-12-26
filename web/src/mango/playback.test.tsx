@@ -1092,6 +1092,32 @@ it('после возврата запоздалый playing не отменяе
   expect(audio.src).toContain('retry=1')
 })
 
+it('зависший старт без playing переключается на готовый локальный трек и шлёт один тех. скип', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  vi.spyOn(api, 'hubWaveDetail').mockResolvedValue({
+    results: [
+      { id: '1', artist: 'Band', title: 'Song0' },
+      { id: '2', artist: 'Band', title: 'Song1', songId: 77 },
+      { id: '3', artist: 'Band', title: 'Song2' },
+    ], degraded: null,
+  } as any)
+  vi.spyOn(api, 'hubGain').mockResolvedValue({ db: 0, factor: 1, lufs: null })
+  const log = vi.spyOn(api, 'hubListen').mockResolvedValue(true)
+  await act(async () => { render(<App2 />) })
+  await act(async () => { fireEvent.click(screen.getByText('Включить')) })
+  const audio = document.querySelector('audio')!
+  expect(audio.src).toContain('Song0')
+  const initial = audio.src
+  await act(async () => { await vi.advanceTimersByTimeAsync(5600) })
+  const skips = log.mock.calls.filter(([e]) => e.type === 'skip' && (e as any).technical)
+  expect(skips).toHaveLength(1)
+  expect(audio.src).not.toBe(initial)
+})
+
 it('ручной переход назад в волне не пропускает трек через полторы секунды', async()=>{
   const audio=await wave()
   fireEvent.playing(audio)

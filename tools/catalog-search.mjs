@@ -47,7 +47,8 @@ export function deezerMetadata(t) {
 
 export function rankCatalog(q, rows, max) {
   const query = normWords(q)
-  const words = query.split(' ').filter(Boolean)
+  const words = wordList(q)
+  const need = words.length ? words : query.split(' ').filter(Boolean)
   const seen = new Map()
   for (const item of rows) {
     if (!item || !item.title) continue
@@ -66,17 +67,20 @@ export function rankCatalog(q, rows, max) {
       continue
     }
     const tokens = new Set((artist + ' ' + title).split(' '))
-    const hits = words.filter(w => tokens.has(w)).length
+    const hits = need.filter(w => tokens.has(w)).length
     const titleScore = titleSim(q, item.title)
     const artistWords = new Set(artist.split(' '))
     const titleWords = new Set(title.split(' '))
-    const complete = words.length > 0 && hits === words.length
-    const mixed = complete && words.some(w => artistWords.has(w) && !titleWords.has(w)) && words.some(w => !artistWords.has(w))
+    const complete = need.length > 0 && hits === need.length
+    const mixed = complete && need.some(w => artistWords.has(w) && !titleWords.has(w)) && need.some(w => !artistWords.has(w))
     const exact = query === title || query === artist || query === artist + ' ' + title || query === title + ' ' + artist
-    const score = mixed ? 1.1 : exact ? 1 : complete && words.every(w => artistWords.has(w)) ? 0.9 : titleScore
+    const score = mixed ? 1.1 : exact ? 1 : complete && need.every(w => artistWords.has(w)) ? 0.9 : titleScore
     seen.set(key, { item, hits, score, titleScore })
   }
   return [...seen.values()]
+    // iTunes и Deezer подмешивают «популярное на выборку» без единого слова запроса —
+    // отсекаем такой шум, а не заполняем им хвост выдачи до лимита.
+    .filter((x) => x.hits > 0 || x.score >= 0.55)
     .sort((a, b) => b.hits - a.hits || b.score - a.score || (b.item.popularity ?? 0) - (a.item.popularity ?? 0))
     .slice(0, max)
     .map((x) => ({ ...x.item, match: Math.round(Math.min(1, x.titleScore / 1.15) * 100) }))

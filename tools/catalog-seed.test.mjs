@@ -28,6 +28,8 @@ test('tracks without preview are skipped', async () => {
   assert.equal(res.added, 1);
   assert.equal(res.skipped, 1);
   assert.equal(countTracks(db), 1);
+  assert.equal(db.prepare('SELECT popularity FROM tracks').get().popularity, 0, 'длительность не пишется как popularity');
+  db.close();
 });
 
 test('isUsable rejects short clips', () => {

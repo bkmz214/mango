@@ -31,6 +31,16 @@ test('артист до или после названия перевешива�
   }
 })
 
+test('нерелевантный шум источника без слов запроса отсекается, стоп-слова не мешают', () => {
+  const noise = { title: 'Совсем другая песня', artist: 'Чужой певец', source: 'itunes', popularity: 999999 }
+  const real = { title: 'Рюмка водки на столе', artist: 'Григорий Лепс', source: 'itunes', popularity: 10 }
+  const out = rankCatalog('Григорий Лепс Рюмка водки', [noise, real], 20)
+  assert.deepEqual(out.map(x => x.title), ['Рюмка водки на столе'])
+  const withStop = rankCatalog('the Рюмка водки', [{ ...real, title: 'The рюмка водки' }, noise], 20)
+  assert.equal(withStop.length, 1)
+})
+
+
 test('без rank сохраняется исходная последовательность равноценных треков артиста', () => {
   const rows = ['Песня два', 'Песня один', 'Песня три'].map(title => ({ title, artist: 'Григорий Лепс', source: 'itunes' }))
   assert.deepEqual(rankCatalog('Лепс', rows, 2).map(x => x.title), ['Песня два', 'Песня один'])

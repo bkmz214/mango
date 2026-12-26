@@ -78,7 +78,8 @@ export async function searchSeeds(db, { queries, perQuery = 25, limit = 3000, fe
         genre: track.primaryGenreName || null,
         tag: q,
         preview_url: track.previewUrl,
-        popularity: Math.round(Number(track.trackTimeMillis || 0)),
+        // Длительность в мс — не популярность; шкала популярности 0–100, нейтрально 0.
+        popularity: 0,
       });
       if (inserted) {
         added += 1;

@@ -17,6 +17,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { alternateIds, artistCandidates, ytQueryVariants, searchCliVariants } from './yt-query.mjs'
 import { RESOLVE_VERSION, isMusicCategory, loadResolveCache, parseCandidates, pickBest, saveResolveCache, tokens } from './yt-resolve.mjs'
 import { parallelFetch } from './yt-fetch.mjs'
+import { WarmBackoff } from './yt-warm-backoff.mjs'
 import { CLIENT_GONE, waitForDelivery } from './delivery-wait.mjs'
 import { createLimiter } from './yt-limiter.mjs'
 import { createExtractor } from './yt-daemon.mjs'
@@ -61,6 +62,11 @@ import { ymTasteLists } from './hub.mjs'
 import { matchTasteTracks } from './onboarding.mjs'
 import { matrixFor, centerVector, profileCosine, cosinePair } from './vector-cache.mjs'
 import { buildVersionTaste, addSpeedHints, arrangeVersions, capSpeedVersions } from './version-taste.mjs'
+import { spaceArtists } from './artist-spacing.mjs'
+import { withFallbackTimestamps } from './dislikes-time.mjs'
+import { pickMatchingPreview } from './preview-match.mjs'
+import { enrichGraphFromListenBrainz, loadJsonCache } from './listenbrainz.mjs'
+import { saveGraph } from './catalog-graph.mjs'
 import { growthBatch, growthTarget } from './wave-growth.mjs'
 import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { coldStartPrior, libraryProfile } from './library-seed.mjs'
@@ -70,7 +76,7 @@ import { hardwareReport, optionsFor, detectHardware, gpuDir, OPTIONS } from './h
 import { pipHost, ensurePip, ensureWeights, hasWeights } from './py-bootstrap.mjs'
 import { migrate, readSchemaVersion, SchemaTooNewError, SCHEMA_VERSION } from './schema.mjs'
 import { runtimeStatus, downloadPlan, ensureRuntime } from './fetch-runtime.mjs'
-import { needsSeed, readSeedQueries, runFirstRunSeed, publicSeed, SEED_FIRST, SEED_USABLE } from './first-run-seed.mjs'
+import { needsSeed, readSeedQueries, readSeedSections, runFirstRunSeed, publicSeed, SEED_FIRST, SEED_USABLE } from './first-run-seed.mjs'
 import { searchSeeds } from './catalog-seed.mjs'
 import { embedMissing } from './catalog-embed.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
@@ -1725,6 +1731,14 @@ async function ndRestJson(base, auth, q) {
   }
 
 // --- засев каталога на первом запуске ---
+// Предпочтения для засева: теги выбранных плиток/кластеров + артисты из онбординга.
+function seedPreferredGenres() {
+  try {
+    const choice = readChoice(path.join(DATA_DIR, 'onboarding.json'))
+    if (!choice) return []
+    return [...resolveChoiceTags(getCatalog(), choice), ...(choice.artists || [])]
+  } catch { return [] }
+}
 // Друг получал 150 треков за сутки (/grow: GROW_CAP=150 раз в 24 часа) и до 2000
 // доходил за 13 дней. Волне на 150 треках не из чего строить цепочки, поэтому
 // на первом запуске засеиваем жанровый каталог из seeds.txt и считаем векторы.
@@ -1743,6 +1757,8 @@ if (url.pathname === '/seed' && req.method === 'POST') {
     // Первый проход режется по времени на этом железе, а не по константе:
     // на четырёх потоках 200 треков — это 40 минут ожидания.
     firstPass: Math.max(SEED_USABLE, Number(hardwareReport().recommendation?.firstPassTracks) || SEED_FIRST),
+    sections: readSeedSections({}),
+    preferred: seedPreferredGenres(),
     seed: (d, o) => searchSeeds(d, o),
     // Снимаем паузу: засев — фоновая работа, и ждать, пока человек перестанет
     // слушать, нельзя (на паузе он висел бы бесконечно).
@@ -1894,6 +1910,13 @@ async function proxyAudio(target, fallback = false) {
   try {
     const upHeaders = {}
     if (req.headers.range) upHeaders.Range = req.headers.range
+    if (String(target).includes('googlevideo.com')) {
+      for (const v of ytUrlCache.values()) {
+        if (v.url !== target || !v.headers) continue
+        for (const [k, val] of Object.entries(v.headers)) if (/^(user-agent|referer|origin)$/i.test(k)) upHeaders[k] = String(val)
+        break
+      }
+    }
     // Это поток на всю длину трека, а не короткий запрос: 20 с обрывали всё,
     // что длиннее превью. Обрыв клиента гасим через res.on('close').
     const ctrl = new AbortController()
@@ -2151,7 +2174,7 @@ const ytLimiter = {
 // Сколько первых треков волны резолвить заранее. 8 — вся видимая первая
 // страница: ссылка стоит ~1.4 с и ноль трафика, а первый клик после этого
 // упирается только в рукопожатие с CDN.
-const YT_WARM_MAX = Number(process.env.YT_WARM_MAX ?? 8)
+const YT_WARM_MAX = Number(process.env.YT_WARM_MAX ?? 3)
 // Сколько ждать один прогрев. Замер: холодный трек при VPN — 4-6 с, то есть
 // 90 с с большим запасом. Дольше значит «зависло», и слот надо отпускать.
 const YT_WARM_TIMEOUT_MS = Number(process.env.YT_WARM_TIMEOUT_MS ?? 90000)
@@ -2159,7 +2182,8 @@ const YT_WARM_PARALLEL = Number(process.env.YT_WARM_PARALLEL ?? 4)
 // Состояние прогрева объявляем ЗДЕСЬ: const не поднимается, и обращение из
 // warmYtFiles падало с «Cannot access before initialization». Из-за этого
 // прогрев не работал вообще, а выглядело как «прогрев не помогает».
-const warmLimit = Math.min(2, Math.max(1, YT_WARM_PARALLEL || 1))
+const warmLimit = 1
+const ytWarmBackoff = new WarmBackoff({ baseMs: Number(process.env.YT_WARM_BACKOFF_MS || 10000) })
 // Один читатель на HTTP-ответ. Не держим загрузку при медленном клиенте.
 // После смены попытки нельзя склеивать байты двух источников.
 function followWarm(warm, res, ranged, probe = false) {
@@ -2219,10 +2243,18 @@ function warmFile(key, artist, title, file, quality, videoId = null) {
   const existing = ytDownloading.get(key) || ytWarming.get(key)
   if (existing) return existing
   if (ytWarming.size >= warmLimit) return null
+  if (typeof ytWarmBackoff !== 'undefined' && ytWarmBackoff.blocked()) {
+    console.log('[warm]', JSON.stringify({ ok: false, skipped: true, reason: 'backoff', backoffMs: ytWarmBackoff.remaining(), failures: ytWarmBackoff.failures }))
+    return null
+  }
   const warm = { attempt: null }
   const job = ytDownload(artist, title, file, quality, YT_PRIO_WARM, null, warm, videoId)
   job.warm = warm
   ytWarming.set(key, job)
+  if (typeof ytWarmBackoff !== 'undefined') job.then(() => { ytWarmBackoff.recordSuccess() }, (e) => {
+    const st = ytWarmBackoff.recordFailure(e)
+    console.log('[warm]', JSON.stringify({ ok: false, artist, title, ...st }))
+  })
   job.catch(() => {}).finally(() => { if (ytWarming.get(key) === job) ytWarming.delete(key) })
   return job
 }
@@ -2585,7 +2617,7 @@ class NotMusicError extends Error {
 }
 
 /** Ссылка на аудио + расширение. Сначала android, при отказе — клиент по умолчанию. */
-function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null, deadline = Infinity) {
+function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null, deadline = Infinity, clientOpt = '') {
   // Формат задаёт CLI; живой процесс всегда берёт bestaudio m4a — этого достаточно
   // для воспроизведения и для «экономного» качества тоже (это тот же поток).
   function extractFailureCode(err) {
@@ -2600,7 +2632,10 @@ function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null
   const viaDaemon = () => ytLimiter.run(async () => {
     if (queue?.expired) throw Object.assign(new Error('Истёк срок ожидания в очереди'), { code: 'YT_QUEUE_EXPIRED' })
     if (queue && !queue.started) queue.controller ??= new AbortController()
-    const r = await extractor(prio).extract({ id, webm: true }, queue?.controller?.signal)
+    const envClient = typeof YT_PLAYER_CLIENT !== 'undefined' ? YT_PLAYER_CLIENT : ''
+    const clientName = String(clientOpt || envClient || '').trim().toLowerCase()
+    const daemonReq = clientName ? { id, webm: true, client: clientName } : { id, webm: true }
+    const r = await extractor(prio).extract(daemonReq, queue?.controller?.signal)
     facts = {
       duration: Number.isFinite(r.duration) ? r.duration : null,
       category: r.categories?.includes('Gaming') ? 'Gaming' : r.categories?.length ? (isMusicCategory(r.categories) ? 'Music' : 'other') : null,
@@ -2611,7 +2646,10 @@ function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null
     if (queue?.expired) throw Object.assign(new Error('Истёк срок извлечения'), { code: 'YT_QUEUE_EXPIRED' })
     if (r.noOriginal) throw Object.assign(new Error('Не определена исходная дорожка'), { code: 'NO_ORIGINAL' })
     if (r.ok && r.id !== (videoId || id)) throw Object.assign(new Error('другой ролик YouTube'), { code: 'YT_ID_MISMATCH' })
-    if (!r.ok || !r.url) throw new Error(String(r.error || 'экстрактор: пусто'))
+    if (!r.ok || !r.url) {
+      const msg = String(r.error || 'экстрактор: пусто')
+      throw Object.assign(new Error(msg), /HTTP Error 403|\b403\b/.test(msg) ? { code: 'EBADLINK', httpStatus: 403 } : {})
+    }
     // Категория приходит в том же ответе, что и ссылка, — бесплатно.
     //
     // Так фильтр «только музыка» и должен был работать с самого начала.
@@ -2626,13 +2664,13 @@ function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null
       throw new NotMusicError(id)
     }
     if (queue) queue.started = true
-    return { url: r.url, webm: r.webm?.id === id ? r.webm : undefined, multi: r.multi, ext: r.ext || 'm4a', client: 'daemon', categories: r.categories || [] }
+    return { url: r.url, webm: r.webm?.id === id ? r.webm : undefined, multi: r.multi, ext: r.ext || 'm4a', client: 'daemon', categories: r.categories || [], ...(r.http_headers ? { headers: r.http_headers } : {}) }
   }, prio, deadline)
   const run = (client) => ytLimiter.run(() => new Promise((resolve, reject) => {
     if (queue?.expired) return reject(Object.assign(new Error('Истёк срок извлечения'), { code: 'YT_QUEUE_EXPIRED' }))
     const extra = client ? ['--extractor-args', 'youtube:player_client=' + client] : []
     execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', fmt, ...extra,
-      '--print', '%(ext)s\t%(url)s', ytWatch(id)],
+      '--print', '%(ext)s\t%(url)s', '--print', '%(http_headers)j', ytWatch(id)],
       { timeout: Math.max(1, Math.min(90000, deadline - Date.now())), signal: queue?.controller?.signal, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err, stdout, stderr) => {
         if (queue?.expired) return reject(Object.assign(new Error('Истёк срок извлечения'), { code: 'YT_QUEUE_EXPIRED' }))
@@ -2644,20 +2682,24 @@ function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null
           if (videoId === id && unavailableReason) return reject(Object.assign(new Error('Ролик недоступен'), { unavailableReason }))
           return reject(new Error('Не удалось получить ссылку YouTube'))
         }
-        const line = String(stdout).split('\n').map((x) => x.trim()).filter(Boolean)[0] || ''
+        const lines = String(stdout).split('\n').map((x) => x.trim()).filter(Boolean)
+        const line = lines[0] || ''
         const cut = line.indexOf('\t')
         const ext = cut > 0 ? line.slice(0, cut) : ''
         const url = cut > 0 ? line.slice(cut + 1).trim() : ''
         if (!url) return reject(new Error('yt-dlp: пусто'))
         if (queue) queue.started = true
-        resolve({ url, ext })
+        let headers = null
+        if (lines[1] && lines[1].startsWith('{')) { try { headers = JSON.parse(lines[1]) } catch { /* не JSON — без заголовков */ } }
+        resolve({ url, ext, ...(headers && headers['User-Agent'] ? { headers } : {}) })
       })
   }), prio, deadline)
   return viaDaemon().catch((err) => {
     console.log('[yt-extract]', JSON.stringify({ code: extractFailureCode(err), ms: Date.now() - startedAt, ...facts }))
     if (['YT_QUEUE_EXPIRED', 'NOT_MUSIC', 'NO_ORIGINAL', 'YT_ID_MISMATCH'].includes(err.code)) throw err
-    if (!YT_PLAYER_CLIENT) return run('').then((x) => ({ ...x, client: 'default' }))
-    return run(YT_PLAYER_CLIENT).then((x) => ({ ...x, client: YT_PLAYER_CLIENT })).catch(e => {
+    const forcedClient = clientOpt || (typeof YT_PLAYER_CLIENT !== 'undefined' ? YT_PLAYER_CLIENT : '')
+    if (!forcedClient) return run('').then((x) => ({ ...x, client: 'default' }))
+    return run(forcedClient).then((x) => ({ ...x, client: forcedClient })).catch(e => {
       if (e.unavailableReason || e.code === 'YT_QUEUE_EXPIRED') throw e
       return run('').then((x) => ({ ...x, client: 'default' }))
     })
@@ -2665,17 +2707,17 @@ function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null
 }
 
 /** Положить прямую ссылку в кэш: живёт 3 часа, как у /yt-url. */
-function rememberUrl(artist, title, url, videoId, id = videoId) {
+function rememberUrl(artist, title, url, videoId, id = videoId, headers = null) {
   if (!url) return
   const ckey = ytDirectKey(artist, title, videoId)
   if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
-  ytUrlCache.set(ckey, { url, id, at: Date.now() })
+  ytUrlCache.set(ckey, { url, id, ...(headers ? { headers } : {}), at: Date.now() })
 }
 
 function ytDirect(artist, title, prio = YT_PRIO_PLAY, videoId = null) {
   return withFallback(artist, title, (id, done) => {
     ytExtractUrl(id, 'bestaudio[ext=m4a]/bestaudio', prio, videoId)
-      .then((x) => { rememberUrl(artist, title, x.url, videoId, id); done(null, x.url) }, (e) => done(e))
+      .then((x) => { rememberUrl(artist, title, x.url, videoId, id, x.headers); done(null, x.url) }, (e) => done(e))
   }, prio, videoId)
 }
 
@@ -2697,15 +2739,15 @@ function ytFormat(quality) {
 // 1 — 3.47, 4 — 6.40, 8 — 7.73, 16 — 8.43. Замер 2026-12-06 на этой сети:
 // 1 — 2.22, 4 — 3.20, 8 — 3.38, 16 — 3.29 (канал ~3 МБ/с, разница между
 // 4 и 8 в шуме). Восемь оставлены: на быстрой сети это +20%.
-const YT_FETCH_PARALLEL = Number(process.env.YT_FETCH_PARALLEL || 8)
+const YT_FETCH_PARALLEL = Number(process.env.YT_FETCH_PARALLEL || 4)
 // Сколько даём SoundCloud-фолбэку внутри /yt-audio. У самого scSearch срок 45 с
 // (там полноценный yt-dlp), а бюджет трека — 14 с: без отдельного срока
 // «не нашлось» превращалось в 504 «грею». 4 с хватает на scsearch8: замер
 // 2026-12-12 — ответ 1.5-2.5 с, а если дольше, то трека там всё равно нет.
-const SC_FALLBACK_BUDGET_MS = Number(process.env.SC_FALLBACK_BUDGET_MS || 4000)
+const SC_FALLBACK_BUDGET_MS = Number(process.env.SC_FALLBACK_BUDGET_MS || 7000)
 // Пауза перед повторным извлечением после 403 от CDN: короткая блокировка за
 // частые запросы проходит за секунды, а полный путь через yt-dlp стоит 5-10 с.
-const YT_403_PAUSE_MS = Number(process.env.YT_403_PAUSE_MS || 1200)
+const YT_403_PAUSE_MS = Number(process.env.YT_403_PAUSE_MS || 200)
 
 // Только выбранный ролик: публикуем WebM после проверки полного файла.
 async function ytWebmReserve(id, out, prio, deadline, attempt = 1, meta, sink, preferred = false, race = null) {
@@ -2732,7 +2774,7 @@ async function ytWebmReserve(id, out, prio, deadline, attempt = 1, meta, sink, p
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000), ...(race ? [race.signal] : [])])
         const startup = setTimeout(() => controller.abort(), left)
         await streamToResponse(meta.url, tmp, sink?.response, {
-          webmSize: meta.size, signal, timeout: 3000, headerTimeout: 3000, claim: race?.claim,
+          webmSize: meta.size, signal, timeout: 3000, headerTimeout: 3000, claim: race?.claim, headers: meta.headers || null,
           onFirstByte() {
             if (sink?.response) {
               clearTimeout(startup)
@@ -2841,10 +2883,14 @@ function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY, trace, 
     args.push('--retries', hasAlternative ? '0' : '1', '--socket-timeout', '8')
     execFile(pyBin(), [...args, ytWatch(id)],
       { timeout, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
-      (err) => {
+      (err, _stdout, stderr) => {
         if (trace) trace.ytdlp = Date.now() - startedAt
         if (err?.killed) return reject(Object.assign(new Error('Истёк срок загрузки'), { code: 'YT_QUEUE_EXPIRED' }))
-        if (err) return reject(new Error(String(err.message || 'yt-dlp').slice(0, 140)))
+        if (err) {
+          const detail = String(stderr || err.message || 'yt-dlp').split(/\r?\n/).filter(Boolean).slice(-2).join(' ').slice(0, 200)
+          console.log('[yt-ytdlp] сбой: ' + id + ' ' + (Date.now() - startedAt) + 'ms ' + detail)
+          return reject(new Error(detail))
+        }
         if (!fs.existsSync(out)) return reject(new Error('yt-dlp: файл не создан'))
         resolve(out)
       })
@@ -2871,8 +2917,12 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
   // попадал в трейс: «10 секунд» раскладывались на extract+fetch, которых
   // было меньше. Теперь отсчёт от входа, а время поиска — отдельная стадия.
   const tSearch = Date.now()
-  const expires = Math.min(until, tSearch + Number(process.env.YT_AUDIO_BUDGET || 14000))
-  const expired = () => Object.assign(new Error('Истёк срок запуска'), { code: 'YT_QUEUE_EXPIRED' })
+  // Полная цепочка (поиск + прямая ссылка + yt-dlp резерв) — до 26 с.
+  // Прямым попыткам (m4a/WebM) отводим свой потолок, чтобы остаток гарантированно
+  // достался резерву yt-dlp, а одиночное скачивание ограничено 8 с на URL ниже.
+  const chainUntil = Math.min(until, tSearch + Number(process.env.YT_AUDIO_BUDGET || 26000))
+  const expires = Math.min(chainUntil, tSearch + Number(process.env.YT_DIRECT_BUDGET || 14000))
+  const expired = () => Object.assign(new Error('Истёк срок запуска'), { code: 'YT_QUEUE_EXPIRED', budgetExpired: true })
   const queue = videoId && !warm ? { waiters: 0, started: false, expired: false } : null
   let previousEnd = tSearch, attemptNo = 0
   const job = withFallback(artist, title, (id, complete, hasAlternative) => {
@@ -2931,32 +2981,37 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
       if (sink?.trace) console.log('[delivery]', JSON.stringify({ trace: sink.trace, stage: 'ytdlp', at: Date.now() }))
       try { fs.rmSync(out, { force: true }) } catch { /* чистить нечего */ }
       const t = Date.now()
+      // Свой бюджет резерва (≥12 с), а не остаток expires прямого пути.
       ytDownloadViaYtdlp(id, out, quality, (err) => {
         trace.ytdlpTotalMs = Date.now() - t
         if (err) return done(Object.assign(err, { transportExhausted: true }))
         finish().catch(() => {})
-      }, prio, trace, hasAlternative, expires)
+      }, prio, trace, hasAlternative, Math.min(chainUntil, Date.now() + Number(process.env.YT_YTDLP_BUDGET || 12000)))
     }
     // Извлечь ссылку на аудио и запомнить её (живёт 3 часа: повторный клик,
     // перемотка и возврат к треку больше не платят за извлечение).
     let webmMeta, multi = false
-    const extractUrl = () => {
+    let activeHeaders = (hit && hit.headers) || null
+    let clientCursor = 0
+    const extractUrl = (client = '') => {
       const t = Date.now()
-      return ytExtractUrl(id, ytFormat(quality), prio, videoId, queue, expires).then((x) => {
+      return ytExtractUrl(id, ytFormat(quality), prio, videoId, queue, expires, client).then((x) => {
         if (Date.now() >= expires) throw expired()
-        webmMeta = x.webm
+        activeHeaders = x.headers || null
+        webmMeta = x.webm ? { ...x.webm, headers: x.webm.headers || activeHeaders } : undefined
         multi ||= !!x.multi
         trace.extract = Date.now() - t
         trace.client = x.client || ''
         trace.host = /^https:\/\/([a-z0-9.-]+)\//i.exec(x.url)?.[1] || ''
         if (x.ext && x.ext !== 'm4a') throw new Error('не m4a: ' + x.ext)
-        rememberUrl(artist, title, x.url, videoId, id)
+        rememberUrl(artist, title, x.url, videoId, id, activeHeaders)
         return x.url
       })
     }
     // watchdog: рвать ли соединение, если нода отдаёт меньше 500 КБ за 2 с.
     const download = async (url, options) => {
-      options.deadline = expires
+      options.deadline = Math.min(expires, Date.now() + Number(process.env.YT_FETCH_BUDGET || 8000))
+      options.headers = options.headers || activeHeaders
       options.started = () => warm?.started || sink?.started
       if (!warm) return parallelFetch(url, out, options)
       const tmp = out + '.' + process.pid + '.warm'
@@ -2980,7 +3035,8 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
     const fetchUrl = (url, watchdog) => {
       const t2 = Date.now()
       return download(url, {
-        parallel: YT_FETCH_PARALLEL,
+        parallel: Number(process.env.YT_FETCH_PARALLEL || 0) || undefined,
+        headers: activeHeaders,
         failFastProbe: true,
         headerMs: 3000,
         timeout: 30000,
@@ -3002,18 +3058,61 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
     // Плохая нода. Повтор по той же ссылке ведёт на тот же rr-хост, поэтому
     // просим НОВУЮ ссылку: извлечение стоит ~1.4 с против 30 с ожидания
     // таймаута. Сработало ли — видно по trace.host и trace.retryExtract.
+    // Узел rrN---...googlevideo.com может молчать или сбрасывать соединение, а соседний
+    // сервер того же кластера принимает ту же подписанную ссылку и отдаёт 302 на живой
+    // кэш (проверено на падавших роликах: rr5 молчал 4–8 с, rr2 отдал трек за 2.2–2.7 с).
+    // Это тот же ролик и тот же файл — без смены клиента и переизвлечения ссылки.
+    const mirrorUrls = (base) => {
+      const m = /^(https?:\/\/)rr(\d+)(---[a-z0-9.-]+\.googlevideo\.com)(\/.*)$/i.exec(String(base || ''))
+      if (!m) return []
+      const list = []
+      for (const n of [2, 6, 1, 3]) {
+        if (n !== Number(m[2])) list.push(m[1] + 'rr' + n + m[3] + m[4])
+      }
+      return list
+    }
+    const isTransportFail = (e) => {
+      const code = e?.code || ''
+      return code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'ESLOWNODE' || code === 'EBADLINK' || code === 'EPIPE' || code === 'ERANGE' || /не ответил за|timed out|read ECONNRESET/i.test(String(e?.message || ''))
+    }
+    let mirrorsTried = false
+    let lastDirectUrl = ''
+    const tryMirrors = async (base) => {
+      if (mirrorsTried || !base) return null
+      const list = mirrorUrls(base)
+      if (!list.length) return null
+      mirrorsTried = true
+      const untilMirror = Math.min(expires, Date.now() + 7500)
+      for (const mUrl of list.slice(0, 3)) {
+        if (Date.now() >= untilMirror || sink?.started || warm?.started || sink?.response?.headersSent) return null
+        trace.mirror = mUrl.split('/')[2]
+        try {
+          if (sink) {
+            const took = await sink(mUrl, { headers: activeHeaders, headerTimeout: 2200 })
+            if (took) return { bytes: 1, parallel: 0, restarts: 0, viaSink: true }
+          } else {
+            const r = await download(mUrl, { parallel: Number(process.env.YT_FETCH_PARALLEL || 0) || undefined, headers: activeHeaders, failFastProbe: true, headerMs: 2200, timeout: 15000, retries: 0, stallMs: 0 })
+            if (r?.bytes) { trace.fetch = Date.now() - t0; return r }
+          }
+        } catch (mErr) {
+          if (sink?.started || warm?.started || sink?.response?.headersSent || mErr?.code === 'YT_QUEUE_EXPIRED') throw mErr
+        }
+      }
+      return null
+    }
     const viaDirect = () => extractUrl()
       .then(async (url) => {
+        lastDirectUrl = url
         if (sink?.race && !videoId && !multi && webmMeta?.id === id && out.endsWith('.m4a')) {
           const deadline = expires - 250
           const preferWebm = preferences.get('catalog') > Date.now()
           try {
             const result = await sink.race(
               async options => {
-                if (!await sink(url, options)) throw new Error('поток уже занят')
+                if (!await sink(url, { ...options, headers: options?.headers || activeHeaders })) throw new Error('поток уже занят')
                 return { bytes: 1, viaSink: true }
               },
-              async options => ({webm: await ytWebmReserve(id, out, prio, deadline, 1, webmMeta, sink, true, options)}),
+              async options => ({webm: await ytWebmReserve(id, out, prio, deadline, 1, webmMeta && !webmMeta.headers ? { ...webmMeta, headers: options?.headers || activeHeaders } : webmMeta, sink, true, options)}),
               preferWebm,
             )
             if (result.webm) {
@@ -3051,7 +3150,7 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
         // сейчас, а не после полной закачки. sink сам пишет файл и отвечает.
         if (sink) {
           try {
-            const took = await sink(url)
+            const took = await sink(url, { headers: activeHeaders })
             if (took) return { bytes: 1, parallel: 0, restarts: 0, viaSink: true }
           } catch (e) {
             // sink не справился (не отдал ни байта): идём обычным путём.
@@ -3059,7 +3158,7 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
             // решения о res нет, res живёт в /yt-audio.
             trace.sinkErr = 'stream-failed'
             if (sink.started) throw e
-            if (e?.code === 'EBADLINK' || e?.code === 'ESLOWNODE') throw e
+            if (isTransportFail(e)) throw e
           }
         }
         return fetchUrl(url, true)
@@ -3068,8 +3167,18 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
         const http = e?.httpStatus || /(?:CDN ответил |HTTP )(\d{3})\b/.exec(e?.message)?.[1]
         const status = http ? 'http-' + http : e?.unavailableReason || (e?.code === 'ECONNRESET' ? 'reset' :
           /таймаут|не ответил за|timed out/i.test(e?.message) || e?.code === 'ENOHEADERS' ? 'timeout' : 'failed')
-        console.log('[yt-attempt]', JSON.stringify({ trace: sink?.trace, stage: sink?.started && reserveTried ? 'webm' : webmMeta || trace.client ? 'm4a' : 'extract', status, elapsedMs: Date.now()-t0 }))
-        if (e?.directTried || e?.unavailableReason || (reserveTried && sink?.started)) throw e
+        console.log('[yt-attempt]', JSON.stringify({ trace: sink?.trace, stage: sink?.started && reserveTried ? 'webm' : webmMeta || trace.client ? 'm4a' : 'extract', status, elapsedMs: Date.now()-t0, code: e?.code || '', msg: String(e?.message || '').slice(0, 90), started: !!sink?.started }))
+        if (sink?.started || warm?.started || sink?.response?.headersSent) throw e
+        if (e?.directTried) {
+          const mRes = await tryMirrors(lastDirectUrl).catch((err) => { if (sink?.started || warm?.started || sink?.response?.headersSent) throw err; return null })
+          if (mRes) return mRes
+          throw e
+        }
+        if (e?.unavailableReason || (reserveTried && sink?.started)) throw e
+        if (isTransportFail(e)) {
+          const mRes = await tryMirrors(lastDirectUrl).catch((err) => { if (sink?.started || warm?.started || sink?.response?.headersSent) throw err; return null })
+          if (mRes) return mRes
+        }
         // EBADLINK — CDN не принял ссылку (403/410): она протухла или её выдал
         // не тот клиент. Повтор по той же ссылке даст тот же отказ, поэтому
         // просим новую — это ~1.5 с против 5-10 с у yt-dlp.
@@ -3101,25 +3210,34 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
         // 403 бывает и кратковременной блокировкой за частые запросы (замер
         // 2026-12-12: серия холодных треков подряд даёт 403 на все, через
         // минуту проходит). Одна пауза дешевле, чем сразу yt-dlp на 5 с.
-        if (e.code === 'EBADLINK') {
+        let nextClient = ''
+        if (e.code === 'EBADLINK' || Number(http) === 403) {
+          // 403 CDN: mweb без PO-токена не отдаёт форматы, tv просит перезагрузку страницы
+          // (проверено запросами 2026-12-26). Рабочий без токена клиент — visionos.
+          const clients = String(process.env.YT_ROTATE_CLIENTS || 'visionos').split(',').map((s) => s.trim()).filter(Boolean)
+          if (clients.length) nextClient = clients[clientCursor++ % clients.length]
           if (Date.now() + YT_403_PAUSE_MS >= expires) throw expired()
-          await new Promise((r) => setTimeout(r, YT_403_PAUSE_MS))
+          await new Promise((r) => setTimeout(r, Math.min(YT_403_PAUSE_MS, 200)))
         }
         trace.retryExtract = 1
-        return extractUrl().then((url) => fetchUrl(url, false))
+        return extractUrl(nextClient).then((url) => fetchUrl(url, false))
       })
     // Ссылки в кэше нет — это обычный холодный старт, а не сбой. Раньше здесь
     // создавался заранее отклонённый промис, и каждая холодная загрузка писала
     // в трейс «ссылки в кэше нет»: настоящий сбой в логе выглядел как рутина.
     if (ready && queue) queue.started = true
     const fromCache = ready
-      ? (() => { const t = Date.now(); return download(ready, { parallel: YT_FETCH_PARALLEL, timeout: 30000, retries: 0, failFastProbe: true, headerMs: 3000 }).then((r) => { trace.cache = Date.now() - t; if (r.restarts) trace.retry = r.restarts; return r }) })()
+      ? (() => { const t = Date.now(); return download(ready, { parallel: Number(process.env.YT_FETCH_PARALLEL || 0) || undefined, headers: activeHeaders, timeout: 30000, retries: 0, failFastProbe: true, headerMs: 3000 }).then((r) => { trace.cache = Date.now() - t; if (r.restarts) trace.retry = r.restarts; return r }) })()
       : null
     const chain = fromCache
-      ? fromCache.catch((e) => {
+      ? fromCache.catch(async (e) => {
         trace.err = e.httpStatus ? 'http-' + e.httpStatus : 'cached-fetch-failed'
         ytUrlCache.delete(ckey)
         if (e.code === 'YT_QUEUE_EXPIRED' || Date.now() >= expires) throw expired()
+        if (isTransportFail(e) && !(sink?.started || warm?.started || sink?.response?.headersSent)) {
+          const mRes = await tryMirrors(ready).catch(() => null)
+          if (mRes) return mRes
+        }
         return viaDirect()
       })
       : viaDirect()
@@ -3136,13 +3254,21 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
         if (!r?.bytes) throw new Error('пустой файл')
         return finish().catch(() => {})
       })
-      .catch((e) => {
-        if (e?.code === 'YT_QUEUE_EXPIRED' || e?.code === 'YT_ID_MISMATCH') return done(e)
+      .catch(async (e) => {
+        if ((e?.code === 'YT_QUEUE_EXPIRED' && !e.budgetExpired) || e?.code === 'YT_ID_MISMATCH') return done(e)
         ytUrlCache.delete(ckey)
         if (!videoId && (sink?.started || warm?.started || sink?.response?.headersSent)) return done(Object.assign(e, { responseStarted: true }))
         if (e?.unavailableReason || e?.code === 'NOT_MUSIC' || e?.code === 'NO_ORIGINAL') return done(e)
-        if (Date.now() >= expires) return done(expired())
+        if (Date.now() >= chainUntil) return done(expired())
         if (multi || reserveTried) return done(e)
+        if (!mirrorsTried && isTransportFail(e)) {
+          const mRes = await tryMirrors(lastDirectUrl || ready).catch((err) => { if (sink?.started || warm?.started || sink?.response?.headersSent) return null; throw err })
+          if (mRes) {
+            if (mRes.webm) { done(null, mRes.webm); return }
+            if (mRes.viaSink) { done(null, out); return }
+            return finish().catch(() => {})
+          }
+        }
         trace.err2 = 'download-failed'
         // Раньше сбой был невидим: finish() логировал только успех.
         // Трейс и на сбое: без него не видно, сработал ли детект плохой ноды и
@@ -3150,7 +3276,7 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
         console.log('[yt] сбой скачивания: ' + artist + ' - ' + title + ': ' + trace.err2 + ' за ' + (Date.now() - t0) + 'ms ' + JSON.stringify(trace))
         viaYtdlp()
       })
-  }, prio, videoId, true, expires)
+  }, prio, videoId, true, chainUntil)
   if (queue) job.playQueue = queue
   return job
 }
@@ -3172,7 +3298,15 @@ function eventsWithDislikes(events) {
   return withManualDislikes(events || [], readDislikes())
 }
 
-function readDislikes() { return readJsonList(DISLIKES_FILE) }
+function readDislikes() {
+  const list = readJsonList(DISLIKES_FILE)
+  if (!list.length) return list
+  let fallbackTs = Date.now()
+  try { fallbackTs = Math.floor(fs.statSync(DISLIKES_FILE).mtimeMs) || fallbackTs } catch { /* нет файла — возьмём now */ }
+  const res = withFallbackTimestamps(list, fallbackTs)
+  if (res.changed) writeDislikes(res.list)
+  return res.list
+}
 function writeDislikes(list) { writeJsonAtomic(DISLIKES_FILE, list.slice(0, 500)) }
 /**
  * Канонический ключ дизлайка для дедупликации и удаления.
@@ -4500,7 +4634,8 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
       const input = JSON.parse(raw || '{}')
       const db = getCatalog()
       // Снимок центроидов выбранных кластеров: id k-means плавают при росте каталога.
-      let choiceInput = { clusterIds: Array.isArray(input.clusterIds) ? input.clusterIds.slice(0,5) : [], artists: Array.isArray(input.artists) ? input.artists.filter(a => typeof a === 'string' && a.trim()).slice(0,32) : [], trackIds: input.trackIds, likedIds: input.likedIds, playlistIds: input.playlistIds }
+      const tags = resolveChoiceTags(db, input)
+      let choiceInput = { clusterIds: Array.isArray(input.clusterIds) ? input.clusterIds.slice(0,5) : [], artists: Array.isArray(input.artists) ? input.artists.filter(a => typeof a === 'string' && a.trim()).slice(0,32) : [], trackIds: input.trackIds, likedIds: input.likedIds, playlistIds: input.playlistIds, ...(tags.length ? { tags } : {}) }
       if (db) {
         try {
           const chosen = new Set((Array.isArray(input.clusterIds) ? input.clusterIds : []).map(Number))
@@ -4661,6 +4796,44 @@ function artistGraph() {
     GRAPH_CACHE.graph = g && g.nodes ? g : null
     return GRAPH_CACHE.graph
   } catch { return null }
+}
+
+// ListenBrainz: бережное фоновое обогащение графа соседями из совместных прослушиваний.
+// Не чаще раза в 10 минут, максимум 2 артиста за тик, пауза >=1.2 с между любыми запросами
+// (MusicBrainz требует <=1 req/s), и только когда никто не слушает музыку прямо сейчас.
+function scheduleListenBrainzEnrich() {
+  const st = (globalThis.__lbEnrich ||= { at: 0, running: false })
+  if (st.running || Date.now() - st.at < 10 * 60 * 1000) return
+  st.at = Date.now()
+  st.running = true
+  setTimeout(async () => {
+    try {
+      if (Date.now() - (globalThis.__playbackAt || 0) < 30000) return
+      const g = artistGraph()
+      const baseGraph = g && g.nodes ? { ...g, nodes: { ...g.nodes } } : null
+      if (!baseGraph) return
+      const { events } = readListen()
+      const profile = buildProfile(getCatalog(), eventsWithDislikes(events))
+      const seeds = [...new Set((profile?.topArtists || []).map((a) => a?.name || a).filter(Boolean))].slice(0, 12)
+      if (!seeds.length) return
+      const cacheFile = path.join(DATA_DIR, 'lb-cache.json')
+      const cache = loadJsonCache(cacheFile)
+      const res = await enrichGraphFromListenBrainz(baseGraph, seeds, { cache, limit: 2, pauseMs: 1250, shouldPause: () => Date.now() - (globalThis.__playbackAt || 0) < 30000 })
+      if (res.changed || Object.keys(cache).length) {
+        const diskGraph = artistGraph()
+        if (diskGraph) {
+          for (const [k, node] of Object.entries(baseGraph.nodes)) {
+            if (diskGraph.nodes[k]) diskGraph.nodes[k].related = node.related
+            else diskGraph.nodes[k] = node
+          }
+          diskGraph.sources = [...new Set([...(diskGraph.sources || ['deezer']), 'listenbrainz'])]
+          saveGraph(diskGraph, path.join(DATA_DIR, 'artist-graph.json'))
+          globalThis.__artistGraph = { at: 0, graph: null }
+        }
+        writeJsonAtomic(cacheFile, cache)
+      }
+    } catch { /* сеть недоступна — следующая попытка через 10 минут */ } finally { st.running = false }
+  }, 30000).unref()
 }
 
 const catalogStats = new WeakMap()
@@ -5119,16 +5292,17 @@ async function resolveSeedVector(artist, title, opts = {}) {
     } catch { /* SC не отдал — падаем на превью ниже */ }
   }
 
+  const wantDur = Number(opts.duration) || 0
   let preview = ''
   let src = ''
   try {
-    const dz = await deezerSearch((artist + ' ' + title).trim(), 3)
-    const hit = (dz || []).find((x) => x.preview)
+    const dz = await deezerSearch((artist + ' ' + title).trim(), 5)
+    const hit = pickMatchingPreview(dz, { artist, title, duration: wantDur })
     if (hit) { preview = hit.preview; src = 'deezer' }
   } catch { /* нет Deezer — пробуем iTunes */ }
   if (!preview) {
-    const it = await itunesSearch((artist + ' ' + title).trim(), 3)
-    const hit = (it || []).find((x) => x.preview)
+    const it = await itunesSearch((artist + ' ' + title).trim(), 5)
+    const hit = pickMatchingPreview(it, { artist, title, duration: wantDur })
     if (hit) { preview = hit.preview; src = 'itunes' }
   }
   if (!preview) return null
@@ -5165,7 +5339,7 @@ if (url.pathname === '/seed-vector') {
   const title = (url.searchParams.get('title') || '').trim()
   if (!title) return json(res, 400, { error: 'no title' })
   try {
-    const hit = await resolveSeedVector(artist, title, { scUrl: url.searchParams.get('u') || '' })
+    const hit = await resolveSeedVector(artist, title, { scUrl: url.searchParams.get('u') || '', duration: Number(url.searchParams.get('d')) || 0 })
     if (!hit) return json(res, 404, { error: 'нет превью — нечего эмбеддить' })
     return json(res, 200, hit)
   } catch (e) {
@@ -5377,7 +5551,7 @@ if (url.pathname === '/wave') {
     let seedVec = null
     if (!url.searchParams.get('seed') && seedArtist && seedTitle) {
       try {
-        const hit = await resolveSeedVector(seedArtist, seedTitle, { scUrl: seedScUrl })
+        const hit = await resolveSeedVector(seedArtist, seedTitle, { scUrl: seedScUrl, duration: Number(url.searchParams.get('seedDuration')) || Number(url.searchParams.get('duration')) || 0 })
         if (hit && hit.vec) seedVec = Float32Array.from(hit.vec)
       } catch { seedVec = null }
     }
@@ -5460,8 +5634,18 @@ if (url.pathname === '/wave') {
         },
       })
       // Последний шаг — потолок скоростных версий уже после вставок библиотеки, свежих и sequencePersonal.
-      waveList = capSpeedVersions(waveList, { head: 8, maxInHead: 1, maxShare: 0.15, versionTaste })
+      waveList = capSpeedVersions(waveList, { head: 8, maxInHead: 1, maxShare: 0.15, versionTaste, previous })
     }
+    // Разрядка первичного артиста — самым последним шагом, после всех склеек и sequencePersonal.
+    {
+      let previous
+      try {
+        const pair = JSON.parse(url.searchParams.get('previous'))
+        if (Array.isArray(pair) && pair.length === 2 && pair.every((x) => typeof x === 'string')) previous = { artist: pair[0], title: pair[1] }
+      } catch { /* нет подсказки */ }
+      waveList = spaceArtists(waveList, { previous, window: 4, head: 15 })
+    }
+    scheduleListenBrainzEnrich()
     perf.record('wave', Date.now() - tWave)
     perf.record('wave:' + scope, Date.now() - tWave)
     let results = applyTrackCovers(waveList.slice(0, limit))
@@ -5479,7 +5663,7 @@ if (url.pathname === '/wave') {
     // Ссылки на первые треки резолвим заранее: иначе каждый новый трек —
     // 7 секунд yt-dlp, и всё это время играет превью.
     if (YT_WARM_MAX > 0) {
-      try { warmYtFiles(results.slice(0, 8)) } catch { /* прогрев — не повод падать */ }
+      try { warmYtFiles(results.slice(0, YT_WARM_MAX)) } catch { /* прогрев — не повод падать */ }
     }
     return json(res, 200, {
       results,
@@ -5643,9 +5827,10 @@ if (url.pathname === '/yt-prepare') {
     const t0 = Date.now()
     const direct = await ytDirect(artist, title, YT_PRIO_PLAY, ytId)
     if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
-    ytUrlCache.set(ckey, { url: direct, at: Date.now() })
+    ytUrlCache.set(ckey, { ...ytUrlCache.get(ckey), url: direct, at: Date.now() })
     // Лёгкий Range-запрос: поднимаем TLS/TCP к CDN, чтобы play не ждал рукопожатие.
-    try { const warm = await fetch(direct, { headers: { Range: 'bytes=0-1' }, signal: AbortSignal.timeout(8000) }); await warm.arrayBuffer() } catch { /* коннект не критичен */ }
+    const warmHeaders = ytUrlCache.get(ckey)?.headers
+    try { const warm = await fetch(direct, { headers: { ...warmHeaders, Range: 'bytes=0-1' }, signal: AbortSignal.timeout(8000) }); await warm.arrayBuffer() } catch { /* коннект не критичен */ }
     return json(res, 200, { ready: true, ms: Date.now() - t0 })
   } catch (e) {
     return json(res, 502, { error: String((e && e.message) || e).slice(0, 140) })
@@ -5675,13 +5860,13 @@ const scPickCache = (globalThis.__scPickCache ||= new Map())
 const scLookups = (globalThis.__scLookups ||= new Map())
 const scHealth = (globalThis.__scHealth ||= reserveHealth())
 const unavailableAudio = (globalThis.__unavailableAudio ||= unavailableTracks())
-function sharedScLookup(artist, title, quality, speculative = false) {
+function sharedScLookup(artist, title, quality, speculative = false, budgetMs = 0) {
   const key = scReleaseKey(artist, title, quality)
   const pending = scLookups.get(key)
   if (pending) return pending
   // Не создаём очередь фоновых процессов за медленным поиском.
   if (speculative && scLookups.size) return
-  const lookup = scFindTrack(artist, title, quality, speculative).catch(() => null)
+  const lookup = scFindTrack(artist, title, quality, speculative, budgetMs).catch(() => null)
     .finally(() => scLookups.delete(key))
   scLookups.set(key, lookup)
   return lookup
@@ -5690,7 +5875,7 @@ function scReleaseKey(artist, title, quality) {
   const pair = artist.toLowerCase().replace(/^([^,&]+)(?:, | & )([^,&]+)$/, '$1 & $2')
   return JSON.stringify([pair, title.toLowerCase(), quality])
 }
-async function scFindTrack(artist, title, quality, speculative) {
+async function scFindTrack(artist, title, quality, speculative, budgetMs = 0) {
   const ckey = scReleaseKey(artist, title, quality)
   const hit = scPickCache.get(ckey)
   if (hit && Date.now() - hit.at < 6 * 3600 * 1000) return hit.url
@@ -5703,10 +5888,13 @@ async function scFindTrack(artist, title, quality, speculative) {
   const started = Date.now()
   const reference = releaseRef(artist, title)
   // Ограничиваем сам дочерний процесс, а не только ожидание HTTP-ответа.
-  const timeout = speculative ? Math.max(SC_FALLBACK_BUDGET_MS, 8000) : SC_FALLBACK_BUDGET_MS
+  // Живой ответ SoundCloud приходит за 4.5–5.0 с — при бюджете 4 с мы убивали его
+  // ровно перед ответом, два таймаута подряд ставили scHealth на паузу 30 с.
+  const timeout = budgetMs > 0 ? budgetMs : (speculative ? Math.max(SC_FALLBACK_BUDGET_MS, 8000) : SC_FALLBACK_BUDGET_MS)
   let status = 'ok'
   const items = await scSearch(q, 6, timeout).catch(error => {
     status = error.killed ? 'timeout' : 'failed'
+    console.log('[sc-search] сбой: ' + status + ' ' + String(error?.stderr || error?.message || '').replace(/\s+/g, ' ').slice(0, 180))
     return []
   })
   scHealth.report(status)
@@ -5847,7 +6035,7 @@ if (url.pathname === '/yt-stream') {
     }
     const direct = await ytDirect(artist, title, YT_PRIO_PLAY, ytId)
     if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
-    ytUrlCache.set(ckey, { url: direct, at: Date.now() })
+    ytUrlCache.set(ckey, { ...ytUrlCache.get(ckey), url: direct, at: Date.now() })
     res.writeHead(302, { Location: '/audio?u=' + encodeURIComponent(direct), 'Cache-Control': 'no-store' })
     return res.end()
   } catch (e) {
@@ -6131,7 +6319,7 @@ if (url.pathname === '/yt-audio') {
           let url = resolved
           let r
           try {
-            r = await streamToResponse(url, file, res, { timeout: 30000, onFirstByte: () => { firstByteAt = Date.now() - tProg } })
+            r = await streamToResponse(url, file, res, { timeout: 30000, headers: cached?.headers || null, onFirstByte: () => { firstByteAt = Date.now() - tProg } })
           } catch (e) {
             // 503 от CDN или молчание дольше headerTimeout — ссылка протухла
             // либо сервер тормозит. Одна повторная выдача дешевле полного пути
@@ -6151,7 +6339,7 @@ if (url.pathname === '/yt-audio') {
             const tRe = Date.now()
             url = await ytDirect(artist, title, YT_PRIO_PLAY, videoId)
             const reMs = Date.now() - tRe
-            r = await streamToResponse(url, file, res, { timeout: 30000, onFirstByte: () => { firstByteAt = Date.now() - tProg } })
+            r = await streamToResponse(url, file, res, { timeout: 30000, headers: ytUrlCache.get(ckey)?.headers || null, onFirstByte: () => { firstByteAt = Date.now() - tProg } })
             const total = Date.now() - tProg
             if (total > 2500 || firstByteAt > 1000) console.log('[yt] ' + artist + ' - ' + title + ': ' + total + 'ms ' + JSON.stringify({ mode: 'progressive-retry', why, firstByte: firstByteAt, reextract: reMs }))
             evictYtCache(path.dirname(file))
@@ -6218,7 +6406,7 @@ if (url.pathname === '/yt-audio') {
     // уже без всякого лимита. Человек за это время уходит. Поэтому: жёсткий
     // срок, и при его истечении честный 504 с флагом warming, а докачка
     // продолжается в фоне — повторный клик по тому же треку будет мгновенным.
-    const budget = Number(process.env.YT_AUDIO_BUDGET || 14000)
+    const budget = Number(process.env.YT_AUDIO_BUDGET || 26000)
     const until = Date.now() + budget
     let deadline = null
     const guard = new Promise((resolve) => {
@@ -6263,9 +6451,10 @@ if (url.pathname === '/yt-audio') {
         // ещё». Повтора не будет: трека нет ни там, ни там. Замер 2026-12-12:
         // такой трек отдавал 504 три раза подряд, каждый раз по 14 с.
         deliveryEvent('soundcloud')
+        const scBudget = Math.max(1000, Math.min(SC_FALLBACK_BUDGET_MS, until - Date.now() - 1500))
         const scUrl = await Promise.race([
-          req.scProbe || sharedScLookup(artist, title, quality),
-          new Promise((r) => setTimeout(() => r(null), SC_FALLBACK_BUDGET_MS).unref?.()),
+          req.scProbe || sharedScLookup(artist, title, quality, false, scBudget),
+          new Promise((r) => setTimeout(() => r(null), scBudget).unref?.()),
         ])
         if (!scUrl) {
           const cleanMiss = e?.message === NO_MATCH && (YT_SEARCH_SOURCE === 'video' || Date.now() >= ytmState.downUntil)
@@ -6407,6 +6596,10 @@ function sendPublishedAudio(req, res, url, key, file) {
  * дорогу реальному воспроизведению.
  */
 function warmYtFiles(list) {
+  if (typeof ytWarmBackoff !== 'undefined' && ytWarmBackoff.blocked()) {
+    console.log('[warm]', JSON.stringify({ skipped: true, reason: 'backoff', backoffMs: ytWarmBackoff.remaining(), failures: ytWarmBackoff.failures }))
+    return
+  }
   const targets = (Array.isArray(list) ? list : [])
     .filter((it) => it && !it.songId && it.artist && it.title)
     .slice(0, YT_WARM_MAX)
@@ -6469,7 +6662,7 @@ if (url.pathname === '/yt-url') {
   try {
     const u = await ytDirect(artist, title, YT_PRIO_PLAY, ytId)
     if (ytUrlCache.size > 300) ytUrlCache.delete(ytUrlCache.keys().next().value)
-    ytUrlCache.set(key, { url: u, at: Date.now() })
+    ytUrlCache.set(key, { ...ytUrlCache.get(key), url: u, at: Date.now() })
     return json(res, 200, { url: u })
   } catch (e) {
     return json(res, 502, { error: String(e.message || e).slice(0, 200) })
@@ -7156,6 +7349,8 @@ setTimeout(function autoSeedTick() {
           queries,
           // Тот же срез первого прохода, что и у ручного засева.
           firstPass: Math.max(SEED_USABLE, Number(hardwareReport().recommendation?.firstPassTracks) || SEED_FIRST),
+          sections: readSeedSections({}),
+          preferred: seedPreferredGenres(),
           seed: (d, o) => searchSeeds(d, o),
           // Снимаем паузу: засев — фоновая работа, и ждать, пока человек перестанет
           // слушать, нельзя (на паузе он висел бы бесконечно).

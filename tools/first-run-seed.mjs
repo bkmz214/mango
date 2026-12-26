@@ -73,16 +73,82 @@ export function needsSeed(count) {
   return Number(count) < SEED_BELOW
 }
 
-/** Список запросов из seeds.txt: без комментариев и пустых строк. */
-export function readSeedQueries({ file, limit = SEED_QUERIES } = {}) {
+/** Разбивка seeds.txt на жанровые секции по заголовкам `# --- ...`. */
+export function parseSeedSections(text) {
+  const sections = []
+  let cur = { section: '', queries: [] }
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) continue
+    if (line.startsWith('#')) {
+      const m = line.match(/^#\s*-{2,}\s*(.+)$/) || (cur.queries.length ? line.match(/^#+\s*(.+)$/) : null)
+      if (m) {
+        if (cur.queries.length) sections.push(cur)
+        cur = { section: m[1].replace(/\s*-+\s*$/, '').trim(), queries: [] }
+      }
+      continue
+    }
+    cur.queries.push(line)
+  }
+  if (cur.queries.length) sections.push(cur)
+  return sections
+}
+
+/**
+ * Round-robin по секциям: первые `count` запросов берут по одному из каждого
+ * жанра, а не выбирают верхний кусок одной электроники. При непустом preferred
+ * подходящие секции идут в ротации первыми, остальные добирают следом.
+ * Без секций (плоский массив строк) — обычный slice(0, count).
+ */
+export function pickBalancedQueries(sectionsOrQueries, count, preferred = []) {
+  const list = Array.isArray(sectionsOrQueries) ? sectionsOrQueries : []
+  const limit = Math.max(1, Number(count) || 1)
+  if (!list.length) return []
+  const sections = typeof list[0] === 'string'
+    ? [{ section: '', queries: list }]
+    : list.filter((s) => s && Array.isArray(s.queries) && s.queries.length)
+  if (!sections.length) return []
+  if (sections.length === 1) return sections[0].queries.slice(0, limit)
+  const pref = (Array.isArray(preferred) ? preferred : [preferred])
+    .map((x) => String(x || '').trim().toLowerCase()).filter((x) => x.length >= 3)
+  const hitIdx = (s) => {
+    const name = s.section.toLowerCase()
+    let best = Infinity
+    pref.forEach((p, i) => { if (i < best && (name.includes(p) || s.queries.some((q) => q.toLowerCase().includes(p)))) best = i })
+    return best
+  }
+  // С preferred-секциями повторяем их в каждом круге ротации дважды, но чередуем
+  // с остальными: выбранный жанр получает больший вес без монополии на очередь.
+  const prefSections = pref.length
+    ? sections.map((s, i) => ({ s, i, h: hitIdx(s) })).filter((x) => x.h < Infinity).sort((a, b) => a.h - b.h || a.i - b.i).map((x) => x.s)
+    : []
+  const rest = pref.length ? sections.filter((s) => !prefSections.includes(s)) : sections
+  const cycle = prefSections.length ? [...prefSections, ...prefSections, ...rest] : sections
+  const out = []
+  const cursor = new Map(sections.map((s) => [s, 0]))
+  while (out.length < limit) {
+    let added = false
+    for (const s of cycle) {
+      const pos = cursor.get(s) || 0
+      if (pos < s.queries.length && out.length < limit) { out.push(s.queries[pos]); cursor.set(s, pos + 1); added = true }
+    }
+    if (!added) break
+  }
+  return out
+}
+
+export function readSeedSections({ file } = {}) {
   const p = file || path.join(ROOT, 'seeds.txt')
   let raw = ''
   try { raw = fs.readFileSync(p, 'utf8') } catch { return [] }
-  const all = raw
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('#'))
-  return all.slice(0, Math.max(1, limit))
+  return parseSeedSections(raw)
+}
+
+/** Список запросов из seeds.txt: без комментариев и пустых строк. */
+export function readSeedQueries({ file, limit = SEED_QUERIES, preferred = [] } = {}) {
+  const sections = readSeedSections({ file })
+  const all = sections.flatMap((s) => s.queries)
+  return limit < all.length ? pickBalancedQueries(sections, limit, preferred) : all
 }
 
 /**
@@ -157,6 +223,8 @@ export async function runFirstRunSeed({
   firstPerQuery = SEED_FIRST_PER_QUERY,
   firstQueries = SEED_QUERIES,
   log = () => {},
+  sections = null,
+  preferred = [],
 } = {}) {
   const s = seedState()
   if (s.running) return { already: true, ...publicSeed() }
@@ -210,10 +278,13 @@ export async function runFirstRunSeed({
   try {
     // Проход 1: понемногу с каждого жанра, но по всем жанрам сразу. Мастер и
     // волна должны заработать через минуты, а не через час.
-    // Ширина важнее глубины: первые жанры seeds.txt — самые ходовые, и их
-    // хватает мастеру для плиток. Остальные жанры доберёт второй проход.
+    // Ширина важнее глубины: берём понемногу из разных жанровых секций
+    // (или выбранных в онбординге), а не верхний блок одной электроники.
     const allQueries = Array.isArray(queries) ? queries : []
-    const firstQueriesList = twoPasses ? allQueries.slice(0, Math.max(1, firstQueries)) : allQueries
+    const sourceSections = Array.isArray(sections) && sections.length ? sections : allQueries
+    const firstQueriesList = twoPasses
+      ? pickBalancedQueries(sourceSections, Math.max(1, firstQueries), preferred)
+      : pickBalancedQueries(sourceSections, Math.max(allQueries.length, sourceSections.reduce((n, s) => n + (s.queries?.length || 0), 0)), preferred)
     addCounts(await seed(db, {
       queries: firstQueriesList,
       perQuery: twoPasses ? firstPerQuery : perQuery,
@@ -244,4 +315,3 @@ export async function runFirstRunSeed({
   s.phase = 'done'
   return publicSeed()
 }
-

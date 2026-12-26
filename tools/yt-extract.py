@@ -12,6 +12,7 @@
 import sys
 import json
 import time
+import re
 
 import yt_dlp
 
@@ -36,6 +37,18 @@ OPTS = {
 }
 
 ydl = yt_dlp.YoutubeDL(OPTS)
+_ydls_by_client = {'': ydl}
+
+
+def ydl_for(client=None):
+    """Отдельный YoutubeDL на player_client (visionos, mweb, tv), кэш в демоне."""
+    c = str(client or '').strip().lower()
+    if not c or not re.fullmatch(r'[a-z0-9_]{1,40}', c):
+        return ydl
+    if c not in _ydls_by_client:
+        opts = dict(OPTS, extractor_args={'youtube': {'player_client': [c]}})
+        _ydls_by_client[c] = yt_dlp.YoutubeDL(opts)
+    return _ydls_by_client[c]
 
 # Для поиска нужен плоский режим: с extract_flat=False yt-dlp тянет полную
 # информацию о каждом кандидате и поиск занимает 6.5-9 с вместо ~2 с.
@@ -139,7 +152,7 @@ def handle(req):
             return {'ok': False, 'error': 'нет ни id, ни title'}
         target = 'ytsearch1:' + ((artist + ' ' + title).strip())
     try:
-        info = ydl.extract_info(target, download=False)
+        info = ydl_for(req.get('client')).extract_info(target, download=False)
         if info and 'entries' in info:
             info = info['entries'][0] if info['entries'] else None
         if not info or not info.get('url'):
@@ -156,6 +169,7 @@ def handle(req):
             # а геймплей или разбор (замер 2026-12-11: 2 из 10 запросов).
             # Отдаём бесплатно: полное извлечение уже произошло.
             'categories': info.get('categories') or [],
+            'http_headers': info.get('http_headers') or {},
             'ms': int((time.time() - t0) * 1000),
         }
     except Exception as e:  # noqa: BLE001 — любой сбой yt_dlp отдаём как есть

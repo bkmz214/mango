@@ -169,31 +169,72 @@ const isSpeedRow = (row, versionTaste) =>
  * ждут ближайшего слота, где их доля допустима. Если обычных треков не хватает,
  * оставшиеся версии уходят в конец без потерь.
  */
-export function capSpeedVersions(items, { head = 8, maxInHead = 1, maxShare = 0.15, versionTaste = null } = {}) {
+
+const MIN_WORK_GAP = 8
+const familyCache = new WeakMap()
+// Семья версий одной песни (оригинал, slowed/sped up, ремиксы сингла): название до
+// первой скобки или « - ». Отдельно от describe().work: у скобки оригинала вроде
+// «(HardTrap & Mylancore)» нет тега версии, поэтому work у него отличается от версий.
+function familyOf(row) {
+  let key = familyCache.get(row)
+  if (key) return key
+  const title = String(row.title || '').trim()
+  const cut = title.search(/[\(\[]|\s+[-–—]\s+/u)
+  const base = cut > 0 ? title.slice(0, cut).trim() : title
+  key = normalizeKey(String(row.artist || '').split(',')[0].trim(), base)
+  familyCache.set(row, key)
+  return key
+}
+
+// Индекс в list (в ближайших 32 позициях) для трека, не звучавшего в последних
+// minGap слотах. Если все рядом стоят версии одной песни — берёт наименее недавний.
+function spacedIndex(list, recent, minGap, posOfFamily, rowAt) {
+  if (!list.length) return 0
+  const windowSet = new Set(recent.slice(-minGap))
+  const limit = Math.min(list.length, 32)
+  for (let i = 0; i < limit; i++) {
+    if (!windowSet.has(familyOf(rowAt(list[i])))) return i
+  }
+  let best = 0, bestSeen = Infinity
+  for (let i = 0; i < list.length; i++) {
+    const seen = posOfFamily.get(familyOf(rowAt(list[i]))) ?? -Infinity
+    if (seen < bestSeen) { bestSeen = seen; best = i }
+  }
+  return best
+}
+
+export function capSpeedVersions(items, { head = 8, maxInHead = 1, maxShare = 0.15, versionTaste = null, previous = null, minGap = MIN_WORK_GAP } = {}) {
   if (!Array.isArray(items)) return []
   if (items.length < 2 || !(maxShare > 0) || head <= 0) return items.slice()
   const plain = []
   const speed = []
   items.forEach((row, index) => (isSpeedRow(row, versionTaste) ? speed : plain).push({ row, index }))
   const out = []
-  let pi = 0, si = 0, speedUsed = 0
-  while (pi < plain.length || si < speed.length) {
-    if (pi >= plain.length) { out.push(speed[si++].row); speedUsed++; continue }
-    if (si >= speed.length) { out.push(plain[pi++].row); continue }
+  const recent = previous ? [familyOf(previous)] : []
+  const posOfFamily = new Map()
+  if (previous) posOfFamily.set(recent[0], -1)
+  let speedUsed = 0
+  while (plain.length || speed.length) {
     const pos = out.length
     const headOk = pos >= head || speedUsed < maxInHead
     const shareOk = pos >= head ? (speedUsed + 1) / (pos + 1) <= maxShare : true
-    if (headOk && shareOk && speed[si].index < plain[pi].index) {
-      out.push(speed[si++].row)
+    const fromSpeed = speed.length > 0 && (!plain.length || (headOk && shareOk && speed[0].index < plain[0].index))
+    let row
+    if (fromSpeed) {
+      row = speed.splice(spacedIndex(speed, recent, minGap, posOfFamily, x => x.row), 1)[0].row
       speedUsed++
     } else {
-      out.push(plain[pi++].row)
+      row = plain.splice(spacedIndex(plain, recent, minGap, posOfFamily, x => x.row), 1)[0].row
     }
+    out.push(row)
+    const fam = familyOf(row)
+    recent.push(fam)
+    posOfFamily.set(fam, pos)
   }
   return out
 }
 
-export function arrangeVersions(items,{previous,unavailable=new Set(),localId,badLocal,cachedId}={}) {
+export function arrangeVersions(items,{previous,unavailable=new Set(),localId,badLocal,cachedId,minGap = MIN_WORK_GAP}={}) {
   const seen = new Set()
   const remaining = items.map(row=>{
     const songId = !row.songId && localId?.(row)
@@ -210,28 +251,24 @@ export function arrangeVersions(items,{previous,unavailable=new Set(),localId,ba
     for (const k of keys) seen.add(k)
     return true
   })
-  let last = previous && describe(previous).work
   const lead = row => String(row?.artist || '').split(',')[0].trim().toLowerCase()
   let artist = lead(previous)
   const out = []
+  const recent = previous ? [familyOf(previous)] : []
+  const posOfFamily = new Map()
+  if (previous) posOfFamily.set(recent[0], -1)
   while (remaining.length) {
-    let next = remaining.findIndex(row=>describe(row).work!==last)
+    let next = spacedIndex(remaining, recent, minGap, posOfFamily, row => row)
+    const windowSet = new Set(recent.slice(-minGap))
     if (next >= 0 && artist && lead(remaining[next]) === artist) {
-      const alternative = remaining.slice(next + 1, next + 5).findIndex(row => lead(row) !== artist && describe(row).work !== last)
+      const alternative = remaining.slice(next + 1, next + 5).findIndex(row => lead(row) !== artist && !windowSet.has(familyOf(row)))
       if (alternative >= 0) next += alternative + 1
     }
-    const [row] = remaining.splice(Math.max(next,0),1)
-    // A greedy pass can strand the final pair. Insert into the latest safe gap.
-    if (next<0) {
-      let gap = out.length-1
-      while (gap>0 && (describe(out[gap-1]).work===last || describe(out[gap]).work===last)) gap--
-      if (gap>0) {
-        out.splice(gap,0,row)
-        continue
-      }
-    }
+    const [row] = remaining.splice(next,1)
     out.push(row)
-    last = describe(row).work
+    const fam = familyOf(row)
+    recent.push(fam)
+    posOfFamily.set(fam, out.length - 1)
     artist = lead(row)
   }
   return out

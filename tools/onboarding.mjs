@@ -525,8 +525,10 @@ function normalizeChoice(input) {
       return { id, tracks: Math.max(1, Math.round(Number(c && c.tracks) || 1)), vec };
     })
     .filter(Boolean);
+  const tags = [...new Set((Array.isArray(raw.tags) ? raw.tags : []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))].slice(0, 32);
   return {
     clusterIds: [...new Set(ids.map(Number).filter((n) => Number.isFinite(n)))],
+    ...(tags.length ? { tags } : {}),
     ...(trackIds.length ? { trackIds } : {}),
     ...imported,
     artists: [...new Set(artists.map((a) => String(a || '').trim()).filter(Boolean))],
@@ -560,11 +562,12 @@ export function readProfile(path) {
 }
 
 export function saveChoice(path, choice) {
-  const { clusterIds, artists, clusterVecs, trackIds, likedIds, playlistIds } = normalizeChoice(choice);
+  const { clusterIds, artists, tags, clusterVecs, trackIds, likedIds, playlistIds } = normalizeChoice(choice);
   const payload = { v: 1, clusterIds, artists, ts: Math.floor(Date.now() / 1000) };
   if (trackIds) payload.trackIds = trackIds;
   if (likedIds) payload.likedIds = likedIds;
   if (playlistIds) payload.playlistIds = playlistIds;
+  if (tags && tags.length) payload.tags = tags;
   if (clusterVecs.length) payload.clusterVecs = clusterVecs;
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');

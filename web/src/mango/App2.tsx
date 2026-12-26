@@ -1991,12 +1991,34 @@ export default function App2() {
     }, 12000)
   }
   // После playing таймер уже снят. При смене источника запускаем его заново.
+  const noStartTimer = useRef<number | undefined>(undefined)
+  const stallSkipSent = useRef<Set<string>>(new Set())
+  // После playing таймер уже снят. При смене источника запускаем его заново.
   function watchAudioStart() {
     clearTimeout(stallRef.current)
     stallRef.current = undefined
     lastProgress.current = 0
     lastBuffered.current = 0
     clearTimeout(startTimer.current)
+    clearTimeout(noStartTimer.current)
+    noStartTimer.current = window.setTimeout(() => {
+      // Старт не начался за ~5.5 с (нет первого байта/прогресса и не пришло playing):
+      // переключаемся на уже готовый трек (кэш/подготовленный или локальный songId).
+      // Если готового рядом нет — не срываем штатную цепочку резерва: она дожимает
+      // трек в фоне (свой 15–20 с бюджет), а slowStart не блокирует интерфейс.
+      if (startConfirmed.current || pendingNextRef.current || !playbackIntent.current.playing || recovering.current || waitingForSelection() || previewRef.current) return
+      if (lastProgress.current > 0 || (audio.current?.currentTime || 0) > 0) return
+      if (srcKeyRef.current !== current.key || repeat === 'one') return
+      if (readyIndex() < 0 && !queue[idx + 1]?.songId) return
+      clearTimeout(startTimer.current)
+      clearTimeout(stallRef.current)
+      if (!stallSkipSent.current.has(current.key)) {
+        stallSkipSent.current.add(current.key)
+        if (stallSkipSent.current.size > 200) stallSkipSent.current.delete(stallSkipSent.current.values().next().value as string)
+        void listen(current, 'skip', 0, dur || current.duration, true)
+      }
+      next(false)
+    }, 5500)
     startTimer.current = window.setTimeout(() => {
       if (pendingNextRef.current || !playbackIntent.current.playing) return
       attempt.current++
@@ -2014,6 +2036,7 @@ export default function App2() {
       attempt.current++
       clearTimeout(indicator)
       clearTimeout(startTimer.current)
+      clearTimeout(noStartTimer.current)
       clearTimeout(retryTimer.current)
       recovering.current = false
       clearTimeout(stallRef.current)
@@ -3284,13 +3307,12 @@ export default function App2() {
       publish(ordinary)
     })
     try {
-      // Локальная библиотека идёт первой и НЕ через hubSearch: хаб отдаёт только
-      // каталог (/search → catalogSearch), а файлы, которые уже лежат на диске,
-      // в выдаче не появлялись вовсе. Симптом: ищешь трек, который у тебя есть,
-      // получаешь каталожную запись без songId, кликаешь — и улетаешь в YouTube,
-      // где её нет (RONVXER — SO SOO FUNK: 502 за 8 с при живом локальном файле).
-      // searchSongsDeep уже написан в api.ts ровно под это и нигде не вызывался.
-      const local = await searchSongsDeep(q).catch(() => [])
+      // Локальную библиотеку и каталог спрашиваем параллельно и показываем сразу,
+      // не дожидаясь перебора альтернатив и медленного поиска по YouTube.
+      const localP = searchSongsDeep(q).catch(() => [])
+      const catalogP = hubSearch(q)
+      void catalogP.catch(() => {})
+      const local = await localP
       if (rid !== searchReqRef.current) return
       const localItems = local.map((s) => ({
         id: 's:' + s.id,
@@ -3301,46 +3323,61 @@ export default function App2() {
         cover: s.coverArt ? coverUrl(s.coverArt) : '',
         source: 'local',
       }))
-      publish(rankSearch(q, localItems))
+      if (localItems.length || offlineRef.current) publish(rankSearch(q, localItems))
       if (offlineRef.current) {
         setNote('В библиотеке: ' + localItems.length)
         setSearchBusy(false)
         return
       }
       if (localItems.length) setNote('в библиотеке: ' + localItems.length + ' — подтягиваю каталог…')
-      let fast = await hubSearch(q)
+      let fast = await catalogP
       if (rid !== searchReqRef.current) return
+      // Локальное не затираем: каталожные записи того же трека без songId только
+      // мешают — человек кликнет «не в библиотеке» вместо своего файла.
+      const mergeCatalog = (rows: HubMedia[]) => {
+        const compatible = localItems.filter(x => {
+          const matches = rows.filter(y=>y.duration && searchKey(y.artist,y.title)===searchKey(x.artist,x.title))
+          return !matches.length || matches.some(y=>sameLength(x.duration,y.duration))
+        })
+        const localKeys = new Set(compatible.map(x => searchKey(x.artist, x.title)))
+        const fastClean = rows.filter(x => !localKeys.has(searchKey(x.artist, x.title)))
+        const meta = new Map(rows.map(row => [searchKey(row.artist, row.title), row]))
+        const library = compatible.map(row => {
+          const info = meta.get(searchKey(row.artist, row.title))
+          return { ...row, popularity: info?.popularity, artistPhoto: info?.artistPhoto }
+        })
+        return { merged: rankSearch(q, [...library, ...fastClean]), localKeys, fastClean }
+      }
+      let m = mergeCatalog(fast)
+      publish(m.merged)
+      setNote('Найдено треков: ' + m.merged.length)
+      setSearchBusy(false)
       if (![...localItems, ...fast].some(row => matchesQuery(q, row))) {
         const extra = await Promise.all(alternatives(q).map(async v => {
           const rows = await hubSuggest(v).catch(() => [])
           return rows.filter(row => matchesQuery(v, row))
         }))
-        fast = [...new Map([...extra.flat(), ...fast].map(row => [row.id, row])).values()]
+        if (rid !== searchReqRef.current) return
+        if (extra.some(list => list.length)) {
+          fast = [...new Map([...extra.flat(), ...fast].map(row => [row.id, row])).values()]
+          m = mergeCatalog(fast)
+          publish(m.merged)
+        }
       }
-      if (rid !== searchReqRef.current) return
-      // Локальное не затираем: каталожные записи того же трека без songId только
-      // мешают — человек кликнет «не в библиотеке» вместо своего файла.
-      const compatible = localItems.filter(x => {
-        const matches = fast.filter(y=>y.duration && searchKey(y.artist,y.title)===searchKey(x.artist,x.title))
-        return !matches.length || matches.some(y=>sameLength(x.duration,y.duration))
-      })
-      const localKeys = new Set(compatible.map(x => searchKey(x.artist, x.title)))
-      const fastClean = fast.filter(x => !localKeys.has(searchKey(x.artist, x.title)))
-      const meta = new Map(fast.map(row => [searchKey(row.artist, row.title), row]))
-      const library = compatible.map(row => {
-        const info = meta.get(searchKey(row.artist, row.title))
-        return { ...row, popularity: info?.popularity, artistPhoto: info?.artistPhoto }
-      })
-      publish(rankSearch(q, [...library, ...fastClean]))
-      if(themed){await themed; if(rid===searchReqRef.current)setNote('');return}
-      setNote('в библиотеке ' + localItems.length + ' · каталог ' + fastClean.length + ' — подтягиваю youtube…')
+      if (themed) { await themed; if (rid === searchReqRef.current) setNote(''); return }
+      // YouTube нужен только когда каталог не дал точного названия (проверка по тексту
+      // песни через phraseResults) или мало результатов. Идёт фоном и не держит индикатор.
+      const base = m.merged
+      const needExact = !base.slice(0, 3).some(row => normWords(row.title) === normWords(q) && !row.id.startsWith('yt:'))
+      if (!needExact && base.length >= 8) return
       const slow = await hubSearchYT(q).catch(()=>[])
       if (rid !== searchReqRef.current) return
-      const videos = slow.filter(x => !localKeys.has(searchKey(x.artist, x.title)) && !fastClean.some(y => y.id === x.id))
-      const ranked = songsOnly([...rankSearch(q, [...library, ...fastClean]), ...rankSearch(q,videos)])
+      const videos = slow.filter(x => !m.localKeys.has(searchKey(x.artist, x.title)) && !m.fastClean.some(y => y.id === x.id))
+      const ranked = songsOnly([...base, ...rankSearch(q,videos)])
       setResults(ranked)
+      setNote('Найдено треков: ' + ranked.length)
       const active = () => rid === searchReqRef.current
-      if (!ranked.slice(0, 3).some(row => normWords(row.title) === normWords(q) && !row.id.startsWith('yt:'))) {
+      if (needExact) {
         void phraseResults(q, ranked, videos, async (artist, title) => {
           if ('__TAURI_INTERNALS__' in window) return nativeCatalog({ name: artist, section: 'lyrics', title, artist: null, offset: 0 })
           const params = new URLSearchParams({ artist_name: artist, track_name: title })
@@ -3355,7 +3392,6 @@ export default function App2() {
           setResults(songsOnly([...first, ...ranked.filter(row => !found.some(hit => hit.id === row.id))]))
         })
       }
-      setNote('Найдено треков: ' + ranked.length)
     } catch (e: any) {
       if (rid !== searchReqRef.current) return
       const msg = String((e && e.message) || e)

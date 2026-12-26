@@ -240,6 +240,18 @@ it('возвращает в Мою волну выбранную вторую в
   expect(document.querySelector('.seed-pill')?.textContent).toContain('Gamma, Delta — So Soo (Slowed)')
 })
 
+it('каталог показывается сразу и не ждёт зависший YouTube-поиск', async () => {
+  const input = await start()
+  vi.mocked(api.searchSongsDeep).mockResolvedValue([])
+  vi.mocked(api.hubSearch).mockResolvedValue([hit])
+  vi.mocked(api.hubSearchYT).mockReturnValue(new Promise(() => {}))
+  fireEvent.change(input, { target: { value: 'So Soo Remix' } })
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+  expect(await screen.findByText('So Soo Remix')).toBeTruthy()
+  expect(screen.getByText('Найдено треков: 1')).toBeTruthy()
+})
+
+
 it('показывает отдельные кнопки артистов в шапке и версиях без запуска строки', async () => {
   const rows = await openVersions()
   const names = (el: Element) => Array.from(el.querySelectorAll('.artist-link button'), b => b.textContent)

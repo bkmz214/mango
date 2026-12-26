@@ -12,8 +12,7 @@
 import http from 'node:http'
 import https from 'node:https'
 import fs from 'node:fs'
-
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+import { cleanStreamHeaders } from './yt-fetch.mjs'
 
 function open(url, headers, timeout, headerTimeout = 0, redirects = 0, signal) {
   return new Promise((resolve, reject) => {
@@ -33,7 +32,7 @@ function open(url, headers, timeout, headerTimeout = 0, redirects = 0, signal) {
           reject(err)
         }, headerTimeout)
       : null
-    const req = lib.get(url, { signal, headers: { 'User-Agent': UA, ...headers } }, (res) => {
+    const req = lib.get(url, { signal, headers: cleanStreamHeaders(headers) }, (res) => {
       settled = true
       if (timer) clearTimeout(timer)
       // Редирект. googlevideo иногда отвечает 302 на другую ноду — замер
@@ -63,9 +62,14 @@ function open(url, headers, timeout, headerTimeout = 0, redirects = 0, signal) {
  * Возвращает { bytes, total, complete }. Если клиент отключился, загрузка
  * продолжается — файл всё равно нужен для кэша и для повторного клика.
  */
-export async function streamToResponse(url, file, res, { timeout = 30000, headerTimeout = 3000, onFirstByte, webmSize, signal, refresh, claim } = {}) {
+// Googlevideo отвечает 403 на открытый Range «bytes=N-» у части клиентов.
+// Просим строго ограниченные чанки (2 МБ); соседний кусок продолжает с pos.
+const CHUNK_BYTES = Number(process.env.YT_STREAM_CHUNK_BYTES || 2 * 1024 * 1024)
+
+export async function streamToResponse(url, file, res, { timeout = 30000, headerTimeout = 2000, headers = null, onFirstByte, webmSize, signal, refresh, claim } = {}) {
   async function part(start, expected) {
-    const { req, res: up } = await open(url, { Range: `bytes=${start}-` }, timeout, headerTimeout, 0, signal)
+    const hi = expected ? Math.min(expected - 1, start + CHUNK_BYTES - 1) : start + CHUNK_BYTES - 1
+    const { req, res: up } = await open(url, { ...cleanStreamHeaders(headers), Range: `bytes=${start}-${hi}` }, timeout, headerTimeout, 0, signal)
     const status = up.statusCode
     if (status !== 200 && status !== 206) {
       req.destroy()
@@ -116,8 +120,9 @@ export async function streamToResponse(url, file, res, { timeout = 30000, header
   res?.on('close', () => { clientGone = true })
 
   try {
-    const maxResumes = webmSize ? 2 : 1
-    for (let attempt = 0; attempt <= maxResumes; attempt++) {
+    const maxRetries = webmSize ? 2 : 3
+    let retries = 0
+    while (pos < total) {
       const start = pos
       try {
         for await (let chunk of current.up) {
@@ -142,10 +147,18 @@ export async function streamToResponse(url, file, res, { timeout = 30000, header
           }
         }
       } catch (err) {
-        if (pos === start || pos >= total || attempt === maxResumes || !current.up.aborted || signal?.aborted) throw err
+        if (pos === start || pos >= total || retries >= maxRetries || signal?.aborted) throw err
+        retries++
+        current.req.destroy()
+        current = await checkedPart(pos, total)
+        continue
       }
-      if (pos === total) break
-      if (pos === start || attempt === maxResumes || signal?.aborted) throw new Error('Неполный поток CDN')
+      if (pos >= total) break
+      // Штатное закрытие ограниченного чанка (дочитали до current.end) не считаем обрывом.
+      if (pos < current.end) {
+        if (retries >= maxRetries || signal?.aborted) throw new Error('Неполный поток CDN')
+        retries++
+      } else retries = 0
       current.req.destroy()
       current = await checkedPart(pos, total)
     }

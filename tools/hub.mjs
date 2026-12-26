@@ -253,6 +253,7 @@ export async function deezerSearch(q, limit = 12) {
     album: (t.album && t.album.title) || '',
     cover: (t.album && t.album.cover_medium) || '',
     duration: t.duration,
+    preview: t.preview || '',
     explicit: t.explicit_lyrics ? 1 : 0,
     source: 'deezer',
     ...deezerMetadata(t),

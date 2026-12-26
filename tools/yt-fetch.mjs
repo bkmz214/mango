@@ -17,7 +17,18 @@ import http from 'node:http'
 import https from 'node:https'
 import fs from 'node:fs'
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+// Googlevideo привязывает ссылку к заголовкам клиента, которому её выдали:
+// подмена User-Agent на свой короткий давала 403 сразу после успешного извлечения.
+// Берём заголовки из http_headers клиента (или вызывающего кода), свой не навязываем.
+export function cleanStreamHeaders(extra) {
+  const out = {}
+  for (const [k, v] of Object.entries(extra || {})) {
+    const key = String(k).toLowerCase()
+    if (v == null || v === '' || ['host', 'connection', 'content-length', 'cookie', 'keep-alive'].includes(key)) continue
+    out[k] = String(v)
+  }
+  return out
+}
 
 // keepAlive: false — чтобы повтор после «медленной ноды» шёл на новом сокете.
 // С Node 19 глобальные агенты держат соединение живым, и retry попадал бы
@@ -57,7 +68,7 @@ function openStream(url, headers, timeout, { redirects = 0, headerMs = 0, track 
     const lib = /^https:/i.test(url) ? https : http
     let headerTimer = null
     const req = lib.get(url, {
-      headers: { 'User-Agent': UA, ...headers },
+      headers: cleanStreamHeaders(headers),
       agent: /^https:/i.test(url) ? httpsAgent : httpAgent,
     }, (res) => {
       if (headerTimer) clearTimeout(headerTimer)
@@ -90,9 +101,9 @@ function interrupted(err) {
 }
 
 /** Размер файла по Range 0-0. 0, если сервер не умеет Range. */
-export async function probeSize(url, { timeout = 15000, headerMs = 0, failFast = false } = {}) {
+export async function probeSize(url, { timeout = 15000, headerMs = 0, failFast = false, headers = null } = {}) {
   try {
-    const { res, code } = await openStream(url, { Range: 'bytes=0-0' }, timeout, { headerMs })
+    const { res, code } = await openStream(url, cleanStreamHeaders({ ...headers, Range: 'bytes=0-0' }), timeout, { headerMs })
     res.resume()
     if (failFast && (code === 403 || code === 410)) throw new SlowNodeError('ссылка не принята: HTTP ' + code, 'EBADLINK')
     if (failFast && code >= 500) throw new SlowNodeError('HTTP ' + code)
@@ -113,8 +124,8 @@ export async function probeSize(url, { timeout = 15000, headerMs = 0, failFast =
 const expiredQueueError = () => Object.assign(new Error('Истёк срок запуска'), { code: 'YT_QUEUE_EXPIRED' })
 
 async function writeRange(url, fh, start, end, timeout, onChunk, o = {}) {
-  const { headerMs = 0, track = null } = o
-  const { res, code } = await openStream(url, { Range: `bytes=${start}-${end}` }, timeout, { headerMs, track })
+  const { headerMs = 0, track = null, headers = null } = o
+  const { res, code } = await openStream(url, cleanStreamHeaders({ ...headers, Range: `bytes=${start}-${end}` }), timeout, { headerMs, track })
   if (code !== 206 && code !== 200) {
     res.resume()
     // 403/410 — ссылка протухла или её выдал не тот клиент. Повтор по ТОЙ ЖЕ
@@ -178,7 +189,7 @@ async function fillRange(url, fh, start, end, timeout, onChunk, opts, stopped) {
  * Одна попытка скачивания: открывает файл заново, поэтому после обрыва
  * «медленной ноды» файл не остаётся с дырами.
  */
-async function downloadOnce(url, out, { parallel, timeout, size, tick, headerMs, stallMs, minBytes, onPrefix, deadline, started }) {
+async function downloadOnce(url, out, { parallel, adaptive = false, timeout, size, tick, headerMs, stallMs, minBytes, onPrefix, deadline, started, headers, maxParallel = 4 }) {
   // Если срок уже вышел до открытия потоков, не трогаем файл и не ставим таймер на 1 мс.
   if (Number.isFinite(deadline) && deadline - Date.now() <= 0 && !started?.()) throw expiredQueueError()
   const fh = await fs.promises.open(out, 'w')
@@ -215,14 +226,14 @@ async function downloadOnce(url, out, { parallel, timeout, size, tick, headerMs,
   }
   try {
     if (!size) {
-      try { await fillRange(url, fh, 0, '', timeout, count, { headerMs, track }, () => slow) }
+      try { await fillRange(url, fh, 0, '', timeout, count, { headerMs, track, headers }, () => slow) }
       catch (err) { throw slow || err }
       return { got: total, parallel: 1, slow: null }
     }
     // Мелкий файл дробить невыгодно: накладные расходы больше выигрыша.
-    const n = Math.max(1, Math.min(parallel, Math.floor(size / (512 * 1024)) || 1))
+    const n = Math.max(1, Math.min(adaptive ? maxParallel : parallel, Math.floor(size / (512 * 1024)) || 1))
     const part = Math.ceil(size / n)
-    const jobs = []
+    const parts = []
     // Хвост может записаться первым. Публикуем только непрерывный префикс.
     const ends = new Map()
     let prefix = 0
@@ -230,6 +241,7 @@ async function downloadOnce(url, out, { parallel, timeout, size, tick, headerMs,
       const lo = i * part
       const hi = Math.min(lo + part - 1, size - 1)
       if (lo > hi) break
+      const piece = { lo, hi }
       const progress = (bytes, pos) => {
         count(bytes)
         if (!onPrefix) return
@@ -239,14 +251,48 @@ async function downloadOnce(url, out, { parallel, timeout, size, tick, headerMs,
         while (ends.has(prefix)) prefix = ends.get(prefix)
         onPrefix(prefix, size)
       }
-      jobs.push(fillRange(url, fh, lo, hi, timeout, progress, { headerMs, track, size }, () => slow))
+      piece.progress = progress
+      parts.push(piece)
     }
-    // allSettled, а не all: обрыв сторожа валит все потоки сразу, и Promise.all
-    // оставил бы необработанные rejection'ы от остальных.
-    const settled = await Promise.allSettled(jobs)
+    // Адаптивный старт: открываем два потока и раскрываем до maxParallel только
+    // после первого успешно скачанного куска. На медленном канале восьми потоков
+    // не создаём — они делят ту же полосу и чаще ловят обрыв.
+    let nextPart = 0
+    let grown = false
+    const runErrors = []
+    if (!adaptive || parts.length <= 2) {
+      // allSettled, а не all: обрыв сторожа валит все потоки сразу, и Promise.all
+      // оставил бы необработанные rejection'ы от остальных.
+      const jobs = parts.map(piece => fillRange(url, fh, piece.lo, piece.hi, timeout, piece.progress, { headerMs, track, size, headers }, () => slow))
+      const settled = await Promise.allSettled(jobs)
+      if (slow) throw slow
+      const bad = settled.find((s) => s.status === 'rejected')
+      if (bad) throw bad.reason
+      const got = total
+      if (got !== size) throw new Error(`скачано ${got} из ${size} байт`)
+      return { got, parallel: n, slow: null }
+    }
+    // Адаптивный старт (когда вызывающий не задал parallel явно): два потока,
+    // расширение до maxParallel после первого успешно скачанного куска.
+    const jobs = []
+    const worker = async () => {
+      while (nextPart < parts.length && !slow) {
+        const piece = parts[nextPart++]
+        try {
+          await fillRange(url, fh, piece.lo, piece.hi, timeout, piece.progress, { headerMs, track, size, headers }, () => slow)
+        } catch (err) { runErrors.push(err); return }
+        if (!grown) {
+          grown = true
+          for (let k = Math.min(2, parts.length); k < parts.length; k++) jobs.push(worker())
+        }
+      }
+    }
+    const initial = []
+    for (let i = 0; i < Math.min(2, parts.length); i++) { const p = worker(); initial.push(p); jobs.push(p) }
+    await Promise.all(initial)
+    await Promise.allSettled(jobs)
     if (slow) throw slow
-    const bad = settled.find((s) => s.status === 'rejected')
-    if (bad) throw bad.reason
+    if (runErrors.length) throw runErrors[0]
     const got = total
     // Куски не должны перекрываться: сумма длин равна размеру файла.
     if (got !== size) throw new Error(`скачано ${got} из ${size} байт`)
@@ -269,18 +315,22 @@ async function downloadOnce(url, out, { parallel, timeout, size, tick, headerMs,
  * на ноде 94 КБ/с не висит до таймаута, а переезжает за 2 с.
  */
 export async function parallelFetch(url, out, {
-  parallel = 8,
+  parallel,
+  maxParallel = parallel,
+  headers = null,
   timeout = 30000,
   onProgress = null,
   onPrefix = null,
-  stallMs = SLOW_WINDOW_MS,
-  minBytes = SLOW_MIN_BYTES,
+  stallMs = 2500,
+  minBytes = 256 * 1024,
   headerMs = HEADER_TIMEOUT_MS,
   retries = 1,
   failFastProbe = false,
   deadline = Infinity,
   started = null,
 } = {}) {
+  const adaptive = parallel == null
+  const par = parallel || 4
   const hdr = headerMs > 0 ? Math.min(headerMs, timeout) : 0
   const cleanFailed = async () => { try { await fs.promises.rm(out, { force: true }) } catch { /* уже нет */ } }
   const isExpired = () => Number.isFinite(deadline) && Date.now() >= deadline && !started?.()
@@ -293,7 +343,7 @@ export async function parallelFetch(url, out, {
   const remainMs = Number.isFinite(deadline) ? Math.max(1, deadline - Date.now()) : null
   const probeTimeout = remainMs === null ? Math.min(timeout, 15000) : Math.max(1, Math.min(timeout, 15000, remainMs))
   const probeHeaderMs = remainMs === null ? hdr : hdr > 0 ? Math.max(1, Math.min(hdr, remainMs)) : Math.max(1, remainMs)
-  const size = await probeSize(url, { timeout: probeTimeout, headerMs: probeHeaderMs, failFast: failFastProbe })
+  const size = await probeSize(url, { timeout: probeTimeout, headerMs: probeHeaderMs, failFast: failFastProbe, headers })
   if (isExpired()) {
     await cleanFailed()
     throw expiredQueueError()
@@ -308,7 +358,7 @@ export async function parallelFetch(url, out, {
     const last = restarts >= retries
     try {
       const r = await downloadOnce(url, out, {
-        parallel, timeout, size, tick, headerMs: hdr, onPrefix, deadline, started,
+        parallel: par, adaptive, maxParallel, headers, timeout, size, tick, headerMs: hdr, onPrefix, deadline, started,
         // Сторож только на первой попытке. Повтор идёт без него: если
         // медленный не один хост, а весь канал, второй ноды лучше не будет,
         // и рвать соединение значит не скачать трек вообще — пусть

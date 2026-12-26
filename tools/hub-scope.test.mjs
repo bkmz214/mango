@@ -12,15 +12,59 @@ import fs from 'node:fs'
 
 const SRC = fs.readFileSync(new URL('./hub-server.mjs', import.meta.url), 'utf8').replace(/\r/g, '')
 
-/** Границы функции по балансу скобок: { start, end } в номерах строк (1-based). */
+/**
+ * Границы функции по балансу скобок: { start, end } в номерах строк (1-based).
+ * Скобки внутри строк ('{'), шаблонных литералов и комментариев не считаем:
+ * раньше startsWith('{') сдвигала баланс на +1 и handle() «не закрывался».
+ */
+function codeBracesOnly(line, st) {
+  let out = ''
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    const next = line[i + 1]
+    const top = st[st.length - 1]
+    if (!top || top.t === 'expr') {
+      if (ch === '/' && next === '/') break
+      if (ch === '/' && next === '*') { st.push({ t: 'bc' }); i += 1; continue }
+      if (ch === "'") { st.push({ t: 'sq' }); continue }
+      if (ch === '"') { st.push({ t: 'dq' }); continue }
+      if (ch === '`') { st.push({ t: 'tpl' }); continue }
+      if (top && top.t === 'expr') {
+        if (ch === '{') top.d += 1
+        else if (ch === '}') { top.d -= 1; if (top.d === 0) { st.pop(); continue } }
+        continue
+      }
+      out += ch
+      continue
+    }
+    if (top.t === 'bc') {
+      if (ch === '*' && next === '/') { st.pop(); i += 1 }
+      continue
+    }
+    if (top.t === 'sq' || top.t === 'dq') {
+      if (ch === '\\') { i += 1; continue }
+      if ((top.t === 'sq' && ch === "'") || (top.t === 'dq' && ch === '"')) st.pop()
+      continue
+    }
+    if (top.t === 'tpl') {
+      if (ch === '\\') { i += 1; continue }
+      if (ch === '`') { st.pop(); continue }
+      if (ch === '$' && next === '{') { st.push({ t: 'expr', d: 1 }); i += 1 }
+    }
+  }
+  return out
+}
+
 function functionRange(src, signatureRe) {
   const lines = src.split('\n')
   const start = lines.findIndex((l) => signatureRe.test(l))
   if (start < 0) return null
   let depth = 0
   let opened = false
+  const st = []
   for (let i = start; i < lines.length; i += 1) {
-    for (const ch of lines[i]) {
+    const clean = codeBracesOnly(lines[i], st)
+    for (const ch of clean) {
       if (ch === '{') { depth += 1; opened = true } else if (ch === '}') depth -= 1
     }
     if (opened && depth === 0) return { start: start + 1, end: i + 1 }

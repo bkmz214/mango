@@ -111,6 +111,30 @@ test('capSpeedVersions: держит потолок головы и доли, н
   assert.notEqual(capped[0].id, 77)
 })
 
+test('versions of the same song are spaced apart in wave queue, not every other track', () => {
+  const artist = 'Qura, pipenpodol & aulol 6eats'
+  const v1 = { id: 'v1', artist, title: 'Freaked Out (HardTrap & Mylancore - Sped Up)' }
+  const v2 = { id: 'v2', artist, title: 'Freaked Out (HardTrap & Mylancore - Slowed)' }
+  const orig = { id: 'orig', artist, title: 'Freaked Out (HardTrap & Mylancore)' }
+  const filler = Array.from({ length: 24 }, (_, i) => ({ id: 'f' + i, artist: 'Band ' + i, title: 'Track ' + i }))
+  const input = [v1, filler[0], filler[1], v2, orig, ...filler.slice(3)]
+  const out = v.capSpeedVersions(v.arrangeVersions(input), { head: 8, maxInHead: 1, maxShare: 0.15 })
+  assert.equal(out.length, input.length)
+  const posOf = id => out.findIndex(r => r.id === id)
+  for (const [a, b] of [[v1, v2], [v1, orig], [v2, orig]]) {
+    assert.ok(Math.abs(posOf(a.id) - posOf(b.id)) > 8, `${a.id} и ${b.id} слишком близко: ${posOf(a.id)} и ${posOf(b.id)}`)
+  }
+
+  // Граница батча: предыдущий трек — Slowed, Sped Up не встаёт вплотную следом.
+  const nextBatch = v.arrangeVersions([v1, ...filler.slice(0, 12)], { previous: v2 })
+  assert.ok(nextBatch.findIndex(r => r.id === 'v1') >= 8)
+
+  // Пул из одних версий одной песни: ничего не теряется и длина прежняя.
+  const tight = [v1, v2, { ...v1, id: 'v3', title: 'Freaked Out (Sped Up + Reverb)' }]
+  const tightOut = v.capSpeedVersions(v.arrangeVersions(tight), { head: 8, maxInHead: 1, maxShare: 0.15 })
+  assert.equal(tightOut.length, tight.length)
+})
+
 test('технические скипы (подвисания потока) нейтральны для вкуса версий', () => {
   const base = v.buildVersionTaste(events, rows, now)
   const techSkips = events.filter(e => e.type === 'skip').map(e => ({ ...e, technical: true, ratio: 0.02, pos: 4, dur: 200, ts: e.ts + 1000 }))

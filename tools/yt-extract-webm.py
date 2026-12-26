@@ -26,11 +26,13 @@ def handle(req):
         return original(req)
     start = time.monotonic()
     try:
-        info = base.ydl.extract_info('https://www.youtube.com/watch?v=' + video, download=False)
+        info = base.ydl_for(req.get('client')).extract_info('https://www.youtube.com/watch?v=' + video, download=False)
         if not info or info.get('id') != video or not info.get('url'):
             return {'ok': False, 'error': 'нет точного ролика'}
         result = {key: info.get(key) for key in ('id', 'url', 'ext', 'duration', 'categories')}
+        client_headers = dict(info.get('http_headers') or {})
         result.update(ok=True, ms=int((time.monotonic() - start) * 1000))
+        result['http_headers'] = client_headers
         formats = info.get('formats') or []
         multi = any(re.fullmatch(r'(140|251)-\d+', f.get('format_id') or '') for f in formats)
         if multi:
@@ -38,6 +40,8 @@ def handle(req):
             if not primary or primary.get('ext') != 'm4a':
                 return {'ok': False, 'error': 'не определена исходная дорожка', 'noOriginal': True}
             result.update(url=primary['url'], ext='m4a', multi=True, audioFormat=primary['format_id'])
+            client_headers.update(primary.get('http_headers') or {})
+            result['http_headers'] = client_headers
             reserve = original_track(formats, '251')
             formats = [reserve] if reserve and reserve['language'] == primary['language'] else []
         for fmt in formats:
@@ -46,11 +50,13 @@ def handle(req):
                     and fmt.get('filesize') and url.startswith('https://')):
                 result['webm'] = {'id': video, 'format': fmt['format_id'], 'url': url, 'size': fmt['filesize'],
                                   'original': multi, 'language': fmt.get('language'),
+                                  'headers': {**client_headers, **(fmt.get('http_headers') or {})},
                                   'modified': parse_qs(urlsplit(url).query).get('lmt', [''])[0]}
                 break
         return result
-    except Exception:
-        return {'ok': False, 'error': 'ошибка извлечения YouTube'}
+    except Exception as e:
+        # Отдаём текст («HTTP Error 403: Forbidden»), чтобы хаб узнал 403 и сменил клиента.
+        return {'ok': False, 'error': (str(e) or 'ошибка извлечения YouTube')[:200]}
 
 
 if __name__ == '__main__':
