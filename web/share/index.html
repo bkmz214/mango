@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src https://avatars.yandex.net https://i.ytimg.com https://e-cdns-images.dzcdn.net https://is1-ssl.mzstatic.com https://is2-ssl.mzstatic.com https://is3-ssl.mzstatic.com https://is4-ssl.mzstatic.com https://is5-ssl.mzstatic.com; base-uri 'none'; form-action 'none'">
+<title>Трек · Mango Music</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111115;color:#faf8f4;font:16px/1.45 system-ui,sans-serif;display:grid;place-items:center;min-height:100svh;padding:24px}
+main{width:min(100%,760px);min-width:0}header{font-weight:750;letter-spacing:-.04em;font-size:22px;margin-bottom:32px}header span{color:#ffb24e}
+article{display:grid;grid-template-columns:42% minmax(0,1fr);align-items:center;gap:clamp(24px,5vw,48px)}
+figure{margin:0;aspect-ratio:1;background:repeating-radial-gradient(circle,#302827 0 2px,#231f21 3px 5px);border-radius:22px;display:grid;place-items:center;overflow:hidden;position:relative}
+figure:before{content:'♫';display:grid;place-items:center;color:#211616;background:#ffb24e;border-radius:50%;width:38%;aspect-ratio:1;font-size:42px}img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+h1{margin:0;font-size:clamp(28px,4vw,44px);line-height:1.08;letter-spacing:-.04em;overflow-wrap:anywhere}p{color:#cac5c2;overflow-wrap:anywhere;margin:10px 0 24px;font-size:19px}
+a,button,input{display:block;width:100%;border:0;border-radius:13px;background:#ffb24e;color:#181419;text-align:center;text-decoration:none;font:600 16px/1.3 system-ui;padding:15px;cursor:pointer;margin-top:10px}button,input{color:inherit;background:#2d2c32}small,output{display:block;margin-top:14px;color:#c5c0bc}output{color:#ffcc88}[hidden]{display:none}:focus-visible{outline:3px solid white;outline-offset:3px}
+@media(max-width:620px){main{max-width:390px}article{grid-template-columns:minmax(0,1fr)}figure{width:min(100%,32svh);margin:auto}header{text-align:center;margin-bottom:20px}}
+</style>
+<main>
+  <header><span>Mango</span> Music</header>
+  <article>
+    <figure aria-hidden="true"><img alt="" hidden></figure>
+    <section>
+      <h1>Трек по ссылке</h1><p id="artist">Откройте полную ссылку, которой с вами поделились.</p>
+      <div id="actions" hidden>
+        <a id="open">Открыть в Mango Music</a>
+        <button>Скопировать ссылку</button>
+        <input readonly hidden aria-label="Ссылка для ручного копирования">
+        <small>Если приложение не открылось, вставьте ссылку в поиск Mango Music. Музыка начнёт играть только после нажатия «Слушать».</small>
+        <output aria-live="polite"></output>
+      </div>
+    </section>
+  </article>
+</main>
+<script type="module" src="./page.js"></script>
+</html>

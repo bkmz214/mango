@@ -1,0 +1,94 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mango — Волна 2.0</title>
+<style>
+/* Hallmark: Mango / sound landscapes */
+/* Keep playback controls still while artwork moves. */
+:root{--bg:#101014;--fg:#fff7ed;--ink:#141317;--paper:#f8ecd5;--acid:#daff57;--accent:#ffa469;--line:color-mix(in srgb,currentColor 22%,transparent);--font:'Segoe UI',Arial,sans-serif;--serif:Georgia,serif;--disc:#111;--shine:#494848;--light:#fff;--shade:#0005}
+*{box-sizing:border-box}html,body{overflow-x:clip}body{margin:auto;max-width:1540px;padding:0 4% 40px;background:var(--bg);color:var(--fg);font:16px var(--font);transition:background-color .4s,color .4s}header,nav,footer,.controls,.head{display:flex;align-items:center;gap:14px;flex-wrap:wrap}header,.head{justify-content:space-between}header{padding:20px 0;border-bottom:1px solid var(--line)}strong{font-size:31px;letter-spacing:-2px;display:flex;align-items:center;gap:10px}strong:before{content:'';width:24px;height:29px;background:var(--accent);border-radius:70% 30% 70% 45%;transform:rotate(23deg)}button{font:inherit;color:inherit;background:none;border:0;padding:8px;cursor:pointer;transition:transform .25s}button:hover{transform:translateY(-3px)}button:active{transform:scale(.94)}:focus-visible{outline:3px solid currentColor;outline-offset:4px}nav button{border-bottom:3px solid transparent}nav button[aria-pressed=true]{border-color:var(--accent);font-weight:700}small{opacity:.76;font-size:14px}.stage{position:relative;isolation:isolate;display:flex;align-items:center;min-height:clamp(325px,47vh,570px);padding:32px 0}.info{width:48%}h1{font-size:clamp(44px,6.6vw,102px);line-height:.94;letter-spacing:-.065em;margin:12px 0 18px;overflow-wrap:break-word;min-width:0}p{margin:0 0 25px;font-size:19px}.art{position:absolute;inset:0 -6% 0 29%;z-index:-1;display:grid;place-items:center;overflow:clip}canvas{width:100%;height:100%;position:absolute;mask-image:linear-gradient(90deg,transparent,black 32%)}.record{display:none}.controls button{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;border:1px solid var(--line)}button.main{background:var(--accent);color:var(--ink);width:66px;height:66px;border:0}svg{width:21px;fill:currentColor}.main svg{width:26px}footer{font-variant-numeric:tabular-nums;font-size:14px}input{flex:1;min-width:60px;accent-color:var(--accent);cursor:pointer}.head{margin:24px 0 16px}h2{margin:0;letter-spacing:-1px}.head button{border-bottom:1px solid var(--line);font-size:14px}section{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:20px}.card{text-align:left;padding:0;min-width:0}.cover{display:block;aspect-ratio:1;overflow:clip;border-radius:14px;background:var(--tone);position:relative}.card img{width:100%;display:block;transition:transform .55s}.card:hover img{transform:scale(1.12) rotate(-4deg)}.card b,.card small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.card b{margin:10px 0 3px}.card[aria-current=true] .cover:after{content:'▮ ▮';position:absolute;bottom:8px;right:8px;padding:7px;background:var(--ink);color:var(--light);border-radius:50%;font-size:11px}.loading img{animation:reveal .65s var(--delay) backwards}@keyframes reveal{from{opacity:.18;filter:blur(18px);transform:scale(1.3)}}
+@media(max-width:980px){.vinyl main{display:block}.vinyl .art{left:50%}section{grid-template-columns:repeat(3,minmax(0,1fr))}header small{display:none}}@media(max-width:680px){header,nav{gap:5px}nav button{font-size:14px;padding:6px}.stage{padding-top:205px}.art,.vinyl .art{inset:0 0 auto;height:200px}.vinyl .record{width:170px}.info{width:100%}.poster .stage{padding-top:24px}.poster .controls{position:static}.poster .card{grid-template-columns:54px minmax(0,1fr);gap:0 12px}.poster .cover{grid-row:1/3}.poster .card small{font-size:14px}section{grid-template-columns:repeat(2,minmax(0,1fr))}.head{gap:6px}h2{font-size:20px}}@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;transform:none!important}}
+
+:root{--shadow-wave:#0009;--ink-on-art:#101014}
+header .silent{display:inline;font-size:13px}.stage{min-height:460px}.info{width:51%}.info h1{display:flex;align-items:center;min-height:2em;margin:6px 0;font-size:clamp(43px,6vw,92px);text-wrap:balance}.info p{min-height:2.5em;margin:0 0 15px}#mood{display:block;color:var(--accent);font-weight:650}.wave-object{position:absolute;top:50%;left:62%;translate:-50% -50%;width:clamp(148px,22vw,310px);aspect-ratio:1;pointer-events:none}.wave-cover{width:100%;height:100%;border-radius:9%;box-shadow:0 16px 47px var(--shadow-wave);transform:rotate(-8deg)}.art{inset:0 -4% 0 28%;grid-template-columns:minmax(0,1fr)}
+@media(max-width:680px){.stage{min-height:0;padding:225px 0 18px}.art{inset:0 -2% auto;height:215px}.wave-object{left:56%;width:158px}.info{width:100%}.info h1{font-size:clamp(38px,10vw,62px);min-height:1.9em}.info p{min-height:1.35em}.art canvas{mask-image:none}}
+</style>
+<header><strong>mango</strong><span>Волна 2.0</span><small class="silent">Демо без звука</small></header>
+<main><div class="stage"><div class="art" aria-hidden="true"><canvas width="960" height="520"></canvas><div class="wave-object"><img class="wave-cover" alt=""></div></div><div class="info"><span id="mood" aria-live="polite">Натиск</span><h1>TUCA DONKA</h1><p>DJ FKU, CURSEDEVIL</p><div class="controls"><button aria-label="Предыдущий"><svg viewBox="0 0 24 24"><path d="M4 4h3v16H4zM20 4L7 12l13 8z"/></svg></button><button class="main" aria-label="Пауза"></button><button aria-label="Следующий"><svg viewBox="0 0 24 24"><path d="M17 4h3v16h-3zM4 4l13 8-13 8z"/></svg></button></div></div></div><footer><span>0:00</span><input type="range" min="0" max="75" value="0" aria-label="Позиция"><span>1:15</span></footer><div class="head"><h2>В твоей волне</h2><button>Повторить загрузку</button></div><section></section></main><noscript>Для интерактивной волны включи JavaScript.</noscript>
+<script>
+const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)],songs=[['TUCA DONKA','DJ FKU, CURSEDEVIL',75,'#ff913d','#cb1636'],['One More Time','Daft Punk',320,'#70e9f8','#05429c'],['Genesis','Grimes',255,'#ffafd0','#842c5f'],['Nightcall','Kavinsky',258,'#ff6643','#291936'],['Kerala','Bonobo',237,'#bcf37e','#06654c'],['Intro','The xx',127,'#ddd9ff','#3a3477']];
+const reduced=matchMedia("(prefers-reduced-motion: reduce)"),c=$("canvas"),ctx=c.getContext("2d"),range=$("input"),cards=$("section");
+function cover(i){const a=document.createElement('canvas');a.width=a.height=500;const g=a.getContext('2d'),[title,, ,hi,lo]=songs[i],grad=g.createLinearGradient(0,0,400,490);grad.addColorStop(0,hi);grad.addColorStop(1,lo);g.fillStyle=grad;g.fillRect(0,0,500,500);g.translate(250,250);g.fillStyle='#12111d';g.strokeStyle=hi;
+if(i===0){for(let k=0;k<23;k++){g.rotate(.273);g.beginPath();g.moveTo(8,15);g.quadraticCurveTo(110,-90,292,12);g.lineTo(133,-5);g.fill()}}
+if(i===1){for(let k=0;k<38;k++){g.rotate(.105);g.lineWidth=6;g.beginPath();g.ellipse(0,0,218,80,0,0,7);g.strokeStyle=k%2?'#12111d':hi;g.stroke()}}
+if(i===2){for(let k=0;k<14;k++){g.rotate(.449);g.beginPath();g.ellipse(0,112,50,125,0,0,7);g.fill();g.stroke()}}
+if(i===3){g.fillStyle=hi;g.beginPath();g.arc(0,-40,146,0,7);g.fill();g.fillStyle=lo;for(let k=0;k<35;k++)g.fillRect(-250,k*9-58,500,1+k*.42);for(let k=-250;k<250;k+=10)g.fillRect(k,98-55*Math.sin(k*.026)-30*Math.cos(k*2),12,260)}
+if(i===4){for(let k=0;k<22;k++){g.rotate(.32);g.beginPath();g.ellipse(95,68,180-k*6,63,1,0,7);g.fill();g.lineWidth=4;g.stroke()}}
+if(i===5){g.rotate(.79);for(let k=-50;k<50;k+=7){g.fillRect(k,-275,4,550);g.fillRect(-275,k,550,4)}}
+g.resetTransform();const pixels=g.getImageData(0,0,500,500);for(let j=0;j<pixels.data.length;j+=4){const noise=Math.random()*34-17;for(let n=0;n<3;n++)pixels.data[j+n]+=noise}g.putImageData(pixels,0,0);return a.toDataURL('image/jpeg',.91)}
+const covers=songs.map((s,i)=>cover(i));songs.forEach(([title,artist,,tone],i)=>{const b=document.createElement('button');b.className='card';b.style.cssText=`--tone:${tone};--delay:${i*105}ms`;b.innerHTML=`<span class="cover"><img alt="" src="${covers[i]}"></span><b>${title}</b><small>${artist}</small>`;b.onclick=()=>select(i);cards.append(b)});
+function load(){cards.classList.remove('loading');void cards.offsetWidth;cards.classList.add('loading')}
+function clock(v){return Math.floor(v/60)+':'+String(Math.floor(v%60)).padStart(2,'0')}
+function tick(){range.value=t;$('footer span').textContent=clock(t)}
+function play(v){running=v;document.body.classList.toggle('paused',!v);$('.main').setAttribute('aria-label',v?'Пауза':'Запустить демо');$('.main').innerHTML=`<svg viewBox="0 0 24 24"><path d="${v?'M5 3h5v18H5zM14 3h5v18h-5z':'M5 2L22 12 5 22Z'}"/></svg>`}
+// Hand-tuned movement profiles for a silent demonstration; no audio analysis.
+const moods=[['Натиск',2.65,9.5,84,1,48],['Диско',1.55,6.5,72,.24,31],['Мираж',.83,5.6,86,.43,36],['Ночной пульс',.65,6.8,42,.85,36],['Течение',.48,3.4,108,0,29],['Тишина',.37,4.9,49,.1,25]];
+const art=$('.art'), object=$('.wave-object'), image=$('.wave-cover');
+const previous=document.createElement('canvas');previous.width=c.width;previous.height=c.height;
+const prior=previous.getContext('2d');let index=0,running=true,t=0,phase=0,mouse=0,last=performance.now(),mix=1,velocity=1,lift;
+function select(i, initial=false){
+  index=(i+songs.length)%songs.length;
+  prior.clearRect(0,0,c.width,c.height);prior.drawImage(c,0,0);
+  const [title,artist,duration,tone]=songs[index];
+  t=0; mix=initial||reduced.matches?1:0;
+  $('h1').textContent=title; $('p').textContent=artist; $('#mood').textContent=moods[index][0];
+  document.documentElement.style.setProperty('--accent',tone);
+  image.src=covers[index];range.max=duration;$('footer span:last-child').textContent=clock(duration);
+  const list=all('.card');list.forEach((b,j)=>b.setAttribute('aria-current',j===index));
+  lift?.cancel();
+  if(!initial&&!reduced.matches){
+    const to=object.getBoundingClientRect(),from=list[index].querySelector('.cover').getBoundingClientRect();
+    const dx=from.left+from.width/2-to.left-to.width/2,dy=from.top+from.height/2-to.top-to.height/2;
+    lift=image.animate([{transform:`translate(${dx*.2}px,${Math.min(dy*.25,60)}px) rotate(3deg) scale(.76)`,opacity:.3},{transform:'rotate(-8deg) scale(1)',opacity:1}],{duration:560,easing:'cubic-bezier(.16,1,.3,1)'});
+  }
+  tick();draw();
+}
+function draw(){
+ const w=c.width,h=c.height,[,,,hi,lo]=songs[index], [, ,freq,amplitude,edge,count]=moods[index];
+ const center=.62*w, pulse=index===0?Math.pow(.5+.5*Math.sin(phase*3.7),6):index===3?Math.pow(.5+.5*Math.sin(phase*4),14):0;
+ ctx.clearRect(0,0,w,h);
+ const halo=ctx.createRadialGradient(center,h*.5,14,center,h*.5,w*.53);halo.addColorStop(0,lo+'bd');halo.addColorStop(1,lo+'00');ctx.fillStyle=halo;ctx.fillRect(0,0,w,h);
+ for(let j=0;j<count;j++){
+   const row=j/(count-1);ctx.beginPath();
+   for(let x=0;x<=w;x+=12){
+     const f=x/w, u=f*freq+phase+row*(index===0?2.9:1.85), crest=Math.sin(u), sharp=Math.sign(crest)*Math.pow(Math.abs(crest),.45);
+     const falloff=Math.pow(Math.sin(f*Math.PI),.88);
+     const y=h*.32+row*h*.48+falloff*((crest*(1-edge)+sharp*edge)*amplitude+Math.sin(u*2+row*4)*(7+edge*24)+pulse*(index===0?37:28)*Math.sin(f*12+row*3)+mouse*10);
+     ctx.lineTo(x,y);
+   }
+   ctx.lineWidth=j%5===0?2:1;ctx.globalAlpha=(j%5===0?.73:.31)+pulse*.16;ctx.strokeStyle=hi;ctx.stroke();
+ }
+ ctx.globalAlpha=1;
+ if(mix<1){
+   const r=mix*Math.hypot(w,h),cy=h/2;
+   ctx.save();ctx.beginPath();ctx.rect(0,0,w,h);ctx.moveTo(center+r,cy);ctx.arc(center,cy,r,0,Math.PI*2);ctx.clip('evenodd');ctx.drawImage(previous,0,0);ctx.restore();
+   ctx.beginPath();ctx.arc(center,cy,r,0,Math.PI*2);ctx.strokeStyle=hi;ctx.lineWidth=3;ctx.globalAlpha=.48*(1-mix);ctx.stroke();ctx.globalAlpha=1;
+ }
+}
+function frame(now){
+ const dt=Math.min(.06,(now-last)/1000);last=now;
+ if(!document.hidden){
+  if(running){t+=dt;if(t>=+range.max)select(index+1);if(Math.floor(t)!==+range.value)tick()}
+  if(!reduced.matches&&(velocity>.004||running||mix<1)){
+   velocity+=(Number(running)-velocity)*Math.min(1,dt*12);
+   phase+=dt*moods[index][1]*velocity;
+   mix=Math.min(1,mix+dt/.56);draw();
+  }
+ }
+ requestAnimationFrame(frame);
+}
+reduced.addEventListener('change',()=>{if(reduced.matches){mix=1;mouse=0;lift?.cancel();draw()}});
+art.parentElement.onpointermove=e=>{if(!reduced.matches)mouse=e.clientX/innerWidth-.5};
+art.parentElement.onpointerleave=()=>{mouse=0};
+all('.controls button').forEach((b,i)=>b.onclick=()=>i===1?play(!running):select(index+i-1));
+range.oninput=()=>{t=+range.value;tick()};$('.head button').onclick=load;
+select(0,true);play(true);requestAnimationFrame(frame);
+</script></html>
+
