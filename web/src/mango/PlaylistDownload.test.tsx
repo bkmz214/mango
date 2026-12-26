@@ -92,3 +92,19 @@ it('сообщает об ошибке Hub и оставляет возможн�
   await click('Скачать')
   expect(hubCall).toHaveBeenCalledTimes(2)
 })
+
+it('после завершения с ошибками показывает причины и «Повторить», «Отменить» больше не предлагает', async () => {
+  status.mockResolvedValue({ ...job, status: 'done', done: 2, failed: 1, errors: ['A — Песня — HTTP 403 при загрузке'] })
+  await mount()
+  expect((await screen.findByText(/HTTP 403 при загрузке/)).textContent).toContain('A — Песня')
+  expect(screen.queryByRole('button', { name: 'Отменить' })).toBeNull()
+  await click('Повторить')
+  expect(controlYandex).toHaveBeenCalledWith('retry', 'p1')
+})
+
+it('не предлагает «Повторить» для ошибок чужого плейлиста', async () => {
+  status.mockResolvedValue({ ...job, playlistId: 'p2', status: 'done', done: 2, failed: 1, errors: ['B — Чужой трек — сбой'] })
+  await mount()
+  await act(async () => { await Promise.resolve() })
+  expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull()
+})

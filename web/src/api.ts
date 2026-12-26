@@ -292,7 +292,7 @@ export async function playlists(): Promise<Playlist[]> {
     const cat: Playlist[] = (raw.playlists || []).map((p: any) => ({ id: String(p.id), name: p.name, catalogCount: p.catalogCount || 0 }))
     for (const c of cat) {
       const hit = local.find((p) => p.id === c.id)
-      if (hit) hit.catalogCount = c.catalogCount
+      if (hit) { hit.catalogCount = c.catalogCount; hit.name = c.name }
       else local.push({ ...c, source: 'catalog' })
     }
   } catch {
@@ -407,7 +407,9 @@ export async function getAllSongs(): Promise<Song[]> {
   return songs
 }
 export async function addToPlaylist(playlistId: string, songId: string) {
-  return nd('updatePlaylist', { playlistId, songIdToAdd: songId })
+  const r: any = await nd('updatePlaylist', { playlistId, songIdToAdd: songId })
+  if (r?.status === 'failed') throw new Error(r?.error?.message || 'Navidrome не добавил трек в плейлист')
+  return r
 }
 
 export type HubMedia = {
@@ -489,7 +491,18 @@ export async function hubCall(path: string, body?: string, method?: string): Pro
 
 /** Убрать трек из плейлиста по индексу. */
 export async function removeFromPlaylist(playlistId: string, index: number) {
-  await nd('updatePlaylist', { playlistId, songIndexToRemove: index })
+  const r: any = await nd('updatePlaylist', { playlistId, songIndexToRemove: index })
+  if (r?.status === 'failed') throw new Error(r?.error?.message || 'Navidrome не удалил трек из плейлиста')
+  return r
+}
+
+/** Удалить именно songId: индекс ищется в свежем Navidrome-плейлисте, а не в склеенном списке. */
+export async function removeSongFromPlaylist(playlistId: string, songId: string) {
+  const r: any = await nd('getPlaylist', { id: playlistId })
+  const entry: { id?: string | number }[] = r?.playlist?.entry ?? []
+  const idx = entry.findIndex((e) => String(e?.id) === String(songId))
+  if (idx < 0) throw new Error('Трек не найден в плейлисте')
+  return removeFromPlaylist(playlistId, idx)
 }
 
 /** Удалить файл трека с диска и пересканировать библиотеку. */
@@ -1172,7 +1185,17 @@ export async function deletePlaylist(id: string) {
 }
 
 export async function renamePlaylist(id: string, name: string) {
-  return nd('updatePlaylist', { playlistId: id, name })
+  const r: any = await nd('updatePlaylist', { playlistId: id, name }).catch(() => null)
+  const ndOk = r?.status !== 'failed'
+  try {
+    const raw = await hubCall('/catalog-playlists/rename', JSON.stringify({ id, name }))
+    const parsed = raw ? JSON.parse(raw) : { ok: true }
+    if (parsed?.error || parsed?.ok === false) throw new Error(parsed.error)
+    return parsed
+  } catch (e: any) {
+    if (ndOk) return r
+    throw e
+  }
 }
 
 // --- мастер первого запуска ---

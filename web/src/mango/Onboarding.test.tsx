@@ -100,3 +100,43 @@ it('после переноса Яндекса тоже ждёт выбора о
   fireEvent.click(screen.getByText('Продолжить на процессоре'))
   await waitFor(()=>expect(done).toHaveBeenCalledWith(expect.objectContaining({likedIds:[41]})),{timeout:2500})
 })
+
+it('повторное добавление того же плейлиста Яндекса (existingId уже есть) всё равно вызывает transferYandex и обновляет его без дубля', async () => {
+  setup()
+  vi.mocked(hubCall).mockImplementation(async path => {
+    if (path === '/ym-import-preview') return JSON.stringify({count:1,title:'Likes',sourceId:'ym:1:3',tracks:[{id:'72',artist:'A',title:'Song (Nightcore)'}],matched:[{id:41,artist:'A',title:'Song (Nightcore)'}]})
+    if (path === '/catalog-playlists') return JSON.stringify({playlists:[{id:'pl-existing',name:'Likes',ymSource:'ym:1:3'}]})
+    if (path === '/catalog-playlists/yandex') return JSON.stringify({ok:true})
+    if (path === '/onboarding/collections') return JSON.stringify({lists:[]})
+    return '{"ok":true}'
+  })
+  fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
+  const input = await screen.findByPlaceholderText(/music\.yandex|ссылк/i).catch(() => null)
+  // Если поле ссылки скрыто за выбором коллекции — вставляем ссылку в доступный текстовый ввод шага.
+  const target = input || (screen.getAllByRole('textbox')[0] as HTMLInputElement)
+  fireEvent.change(target, { target: { value: 'https://music.yandex.ru/users/1/playlists/3' } })
+  fireEvent.click(screen.getByText('Добавить плейлист'))
+  await waitFor(() => {
+    expect(vi.mocked(hubCall).mock.calls.some(([p, body]) => p === '/catalog-playlists/yandex' && JSON.parse(String(body)).id === 'pl-existing')).toBe(true)
+  }, { timeout: 3000 })
+})
+
+it('повторная настройка (firstRun=false) предзаполняет кластеры, треки, артистов и лайки из /onboarding/status', async () => {
+  const track = {id:41,artist:'A',title:'Song (Nightcore)',preview:'https://example.invalid/preview'}
+  const done = vi.fn()
+  vi.stubGlobal('fetch', async () => ({ok:true, json:async()=>({clusters:[{id:5,label:'Synth',samples:[track]}]})}))
+  vi.mocked(hubCall).mockImplementation(async path => {
+    if (path === '/onboarding/status') return JSON.stringify({ done:true, choice:{ clusterIds:[5], artists:['SavedBand'], trackIds:[41], likedIds:[77], playlistIds:[] } })
+    if (path.startsWith('/onboarding/tracks?')) return JSON.stringify({ tracks:[track] })
+    if (path === '/onboarding/progress') return JSON.stringify({ saved:true, running:false })
+    return '{"ok":true}'
+  })
+  render(<Onboarding firstRun={false} onDone={done} prepare={vi.fn(async()=>true)} refresh={vi.fn()} />)
+  fireEvent.click(screen.getByText('Настроить самостоятельно'))
+  await waitFor(() => {
+    const tile = document.querySelector('.onb-tile') || screen.getAllByText('Synth')[0].closest('button')
+    expect(tile?.getAttribute('aria-pressed')).toBe('true')
+  })
+  expect(vi.mocked(hubCall).mock.calls.some(([p]) => typeof p === 'string' && p.startsWith('/onboarding/tracks?') && new URLSearchParams(p.split('?')[1]).getAll('id').includes('41'))).toBe(true)
+  expect(await screen.findByText(/SavedBand/)).toBeTruthy()
+})

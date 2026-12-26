@@ -13,6 +13,8 @@ import fs from 'node:fs'
 import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, hasYmRecording, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { createTransfer, selectTracks } from './ym-transfer.mjs'
+import { resolveDownloadRequest } from './download-request.mjs'
+import { ytChainBudget, ytDirectBudget, ytExtractDeadline } from './yt-budget.mjs'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { alternateIds, artistCandidates, ytQueryVariants, searchCliVariants } from './yt-query.mjs'
 import { RESOLVE_VERSION, isMusicCategory, loadResolveCache, parseCandidates, pickBest, saveResolveCache, tokens } from './yt-resolve.mjs'
@@ -95,7 +97,7 @@ const readPlaylistTaste = cachedPlaylistTaste()
 import { snapshotHub, prepareHubRestore } from './profile-hub.mjs'
 import { recoverHubRestore, hubRestoreDecision, beginHubRestore, finishHubRestore } from './profile-journal.mjs'
 import { isDeepStrictEqual } from 'node:util'
-import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary } from './catalog-playlists.mjs'
+import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary, renamePlaylist as renameCatalogPlaylist } from './catalog-playlists.mjs'
 
 const testListen = globalThis.__mangoTestListen
 if (process.argv.slice(2).includes('--test-mode') && !testListen) throw Error('Missing isolated startup')
@@ -147,7 +149,12 @@ const jobs = new Map()
 let transfer
 function getTransfer() {
   return transfer ||= createTransfer({ dir: DATA_DIR, jobs, exists: hasYmRecording, scan: scanLibrary, getCatalogPlaylist,
-    download: (track, log, pct) => downloadTrack({ ...track, ymImportId: track.id }, log, pct) })
+    download: (track, log, pct) => {
+      const id = String(track?.id || '')
+      const ymDigits = id.match(/^(?:ym:)(\d+)$/)?.[1] || (!track.fromCatalog ? id.match(/^(\d+)$/)?.[1] : undefined)
+      if (ymDigits) return ymDownload({ ...track, id: 'ym:' + ymDigits, ymImportId: 'ym:' + ymDigits, fromCatalog: false }, log, pct)
+      return downloadTrack({ ...track, ymImportId: track.ymImportId || track.id }, log, pct)
+    } })
 }
 const searchCache = new Map()
 function cacheGet(k) {
@@ -1487,6 +1494,19 @@ async function ndRestJson(base, auth, q) {
       const b = await readJsonBody(req)
       if (!b.id) return json(res, 400, { error: 'нужен id плейлиста Navidrome' })
       const pl = registerCatalogPlaylist(String(b.id), b.name || '')
+      return json(res, 200, { ok: true, playlist: catalogPlaylistSummary(pl) })
+    } catch (e) {
+      return json(res, 400, { error: String((e && e.message) || e).slice(0, 120) })
+    }
+  }
+
+  if (url.pathname === '/catalog-playlists/rename' && req.method === 'POST') {
+    try {
+      const b = await readJsonBody(req)
+      const name = String(b.name || '').trim()
+      if (!b.id || !name) return json(res, 400, { error: 'нужны id и name плейлиста' })
+      const pl = renameCatalogPlaylist(String(b.id), name)
+      if (!pl) return json(res, 404, { error: 'плейлист не найден' })
       return json(res, 200, { ok: true, playlist: catalogPlaylistSummary(pl) })
     } catch (e) {
       return json(res, 400, { error: String((e && e.message) || e).slice(0, 120) })
@@ -2924,11 +2944,15 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
   // попадал в трейс: «10 секунд» раскладывались на extract+fetch, которых
   // было меньше. Теперь отсчёт от входа, а время поиска — отдельная стадия.
   const tSearch = Date.now()
+  // Имена из yt-budget.mjs + фолбэк с теми же формулами: тесты вырезают ytDownload целиком в vm без импортов.
+  const ytEnv = (typeof process !== 'undefined' && process.env) || {}
+  const directBudget = typeof ytDirectBudget === 'function' ? ytDirectBudget(prio) : Number(prio >= 5 ? (ytEnv.YT_WARM_DIRECT_BUDGET || 60000) : (ytEnv.YT_DIRECT_BUDGET || 14000))
+  const chainBudget = typeof ytChainBudget === 'function' ? ytChainBudget(prio) : Number(prio >= 5 ? (ytEnv.YT_WARM_AUDIO_BUDGET || 90000) : (ytEnv.YT_AUDIO_BUDGET || 26000))
   // Полная цепочка (поиск + прямая ссылка + yt-dlp резерв) — до 26 с.
   // Прямым попыткам (m4a/WebM) отводим свой потолок, чтобы остаток гарантированно
   // достался резерву yt-dlp, а одиночное скачивание ограничено 8 с на URL ниже.
-  const chainUntil = Math.min(until, tSearch + Number(process.env.YT_AUDIO_BUDGET || 26000))
-  const expires = Math.min(chainUntil, tSearch + Number(process.env.YT_DIRECT_BUDGET || 14000))
+  const chainUntil = Math.min(until, tSearch + chainBudget)
+  const expires = Math.min(chainUntil, tSearch + directBudget)
   const expired = () => Object.assign(new Error('Истёк срок запуска'), { code: 'YT_QUEUE_EXPIRED', budgetExpired: true })
   const queue = videoId && !warm ? { waiters: 0, started: false, expired: false } : null
   let previousEnd = tSearch, attemptNo = 0
@@ -3002,7 +3026,8 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
     let clientCursor = 0
     const extractUrl = (client = '') => {
       const t = Date.now()
-      return ytExtractUrl(id, ytFormat(quality), prio, videoId, queue, expires, client).then((x) => {
+      const extractUntil = typeof ytExtractDeadline === 'function' ? ytExtractDeadline(prio, Date.now(), expires) : (prio >= 5 ? Math.max(expires, Date.now() + directBudget) : expires)
+      return ytExtractUrl(id, ytFormat(quality), prio, videoId, queue, extractUntil, client).then((x) => {
         if (Date.now() >= expires) throw expired()
         activeHeaders = x.headers || null
         webmMeta = x.webm ? { ...x.webm, headers: x.webm.headers || activeHeaders } : undefined
@@ -4563,7 +4588,9 @@ if (url.pathname === '/onboarding/library') {
 
 if (url.pathname === '/onboarding/status') {
   const prof = readProfile(path.join(DATA_DIR, 'taste-onboarding.json'))
-  return json(res, 200, { done: Boolean(prof), evidence: prof ? prof.evidence : 0, ts: prof ? prof.ts : 0 })
+  let choice = null
+  try { choice = readChoice(path.join(DATA_DIR, 'onboarding.json')) } catch { choice = null }
+  return json(res, 200, { done: Boolean(prof), evidence: prof ? prof.evidence : 0, ts: prof ? prof.ts : 0, choice })
 }
 
 if (url.pathname === '/onboarding/progress') {
@@ -7240,19 +7267,15 @@ if (url.pathname === '/yt-url') {
       if (over) return
       try {
         const body = JSON.parse(raw || '{}')
-        const srcId = String(body.id || '')
-        // ym-трек приходит целиком в теле (ym:<track>:<album>), deezer-id у него нет.
-        // sc: и yt: тоже приходят с готовым url — в Deezer за ними ходить нельзя,
-        // иначе SoundCloud-трек падал с «deezer track sc:… not found».
-        const passthrough = srcId.startsWith('ym:') || srcId.startsWith('yt:') || srcId.startsWith('sc:')
-        const meta = body.id && !passthrough ? await deezerTrack(body.id) : body
+        const reqInfo = await resolveDownloadRequest(body, { deezerTrack })
+        const meta = reqInfo.meta
         if (!meta?.title) return json(res, 400, { error: 'нет title' })
         pruneJobs()
         const id = 'job' + ++seq
         jobs.set(id, { status: 'running', progress: 0, log: 'в очереди', title: meta.artist + ' — ' + meta.title })
         json(res, 200, { jobId: id })
         try {
-          const runner = String(body.id || '').startsWith('ym:') ? ymDownload : downloadTrack
+          const runner = reqInfo.kind === 'ym' ? ymDownload : downloadTrack
           await runner(meta, (m) => {
             const j = jobs.get(id)
             if (j) j.log = m

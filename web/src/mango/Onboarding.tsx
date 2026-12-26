@@ -113,7 +113,31 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   const [imported, setImported] = useState<string[]>([]);
   const preview = useRef<HTMLAudioElement | null>(null);
   const alive = useRef(true);
+  const touched = useRef(false);
+  const prefilled = useRef(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; preview.current?.pause() } }, []);
+  useEffect(() => {
+    if (firstRun || prefilled.current) return;
+    let cancelled = false;
+    void hubCall('/onboarding/status').then(raw => {
+      const d = JSON.parse(raw || '{}');
+      const c = d?.choice; 
+      if (!c || cancelled || touched.current) return;
+      prefilled.current = true;
+      if (Array.isArray(c.clusterIds)) setSelected(c.clusterIds);
+      if (Array.isArray(c.artists)) setArtists(c.artists);
+      if (Array.isArray(c.likedIds)) setLikedIds(c.likedIds);
+      if (Array.isArray(c.playlistIds)) setPlaylistIds(c.playlistIds);
+      if (Array.isArray(c.trackIds) && c.trackIds.length) {
+        return hubCall('/onboarding/tracks?' + c.trackIds.map((id: number) => 'id=' + encodeURIComponent(id)).join('&'))
+          .then(r => {
+            const tracks = JSON.parse(r || '{}')?.tracks;
+            if (!cancelled && !touched.current && Array.isArray(tracks)) setPicks(tracks.slice(0, 10));
+          });
+      }
+    }).catch(() => { /* нет сохранённого выбора — начинаем с чистого листа */ });
+    return () => { cancelled = true };
+  }, [firstRun]);
   useEffect(() => {
     if (step !== 4) return;
     let active = true;
@@ -172,6 +196,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   }, [step]);
 
   const toggle = useCallback((id: number) => {
+    touched.current = true;
     setSelected((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id);
       if (prev.length >= MAX_CLUSTERS) return prev;
@@ -209,11 +234,12 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   }, [step, login.authed, login.state]);
 
   async function importList() {
+    touched.current = true;
     setBusy(true); setError(null); setStage('Проверяем плейлист…');
     try {
       const list = await previewYandex(link.trim(), true);
       if (!alive.current) return;
-      if (!list.existingId) await transferYandex(link.trim(), list, 'online', false);
+      await transferYandex(link.trim(), list, 'online', false);
       refresh();
       const rows = list.tracks as { artist?: string; title: string }[];
       const names = [...new Set(rows.map(t => t.artist?.trim()).filter((s): s is string => !!s))].slice(0, 10);
@@ -229,6 +255,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   }
 
   const addArtist = useCallback(() => {
+    touched.current = true;
     const name = draft.trim().replace(/\s+/g, ' ');
     if (!name) return;
     setArtists((prev) => (prev.some((a) => a.toLowerCase() === name.toLowerCase()) ? prev : [...prev, name]));
@@ -240,6 +267,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
 
   /** Выбрать подсказку из каталога. */
   const pickSuggestion = useCallback((name: string) => {
+    touched.current = true;
     const clean = String(name || '').trim();
     if (!clean) return;
     setArtists((prev) => (prev.some((a) => a.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]));
@@ -285,6 +313,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   }, [draft, step]);
 
   const removeArtist = useCallback((name: string) => {
+    touched.current = true;
     setArtists((prev) => prev.filter((a) => a !== name));
   }, []);
 
@@ -550,6 +579,11 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                 );
               })}
             </div>
+            {artists.length > 0 && (
+              <ul className="onb-chips" aria-label="Выбранные исполнители">
+                {artists.map((a) => <li className="onb-chip" key={a}><span>{a}</span></li>)}
+              </ul>
+            )}
             {selected.length > 0 && (
               <div className="onb-picked" aria-label="Выбранные жанры">
                 {selected.map(id => {
@@ -722,7 +756,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
           <div className="onb-tracks" style={{overflowY:'auto', maxHeight:'min(44vh, 400px)'}}>
             {[...picks, ...tracks.filter(t => !picks.some(p => p.id === t.id))].map(t => {
               const picked = picks.some(p => p.id === t.id);
-              const togglePick = () => setPicks(picked ? picks.filter(p => p.id !== t.id) : [...picks, t]);
+              const togglePick = () => { touched.current = true; setPicks(picked ? picks.filter(p => p.id !== t.id) : [...picks, t]); };
               return <div key={t.id} className={`onb-track${picked ? ' on' : ''}`}>
                 {t.cover ? <img className="onb-track-cover" src={t.cover} width={44} height={44} alt="" /> : <span className="onb-track-cover onb-track-cover-empty"><Music2 size={18} strokeWidth={1.7} /></span>}
                 <button type="button" className="onb-track-pick" aria-pressed={picked} disabled={!picked && picks.length >= 10} onClick={togglePick}>{t.artist} — {t.title}</button>

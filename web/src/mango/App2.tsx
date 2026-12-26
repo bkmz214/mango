@@ -514,7 +514,7 @@ import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from 
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, setPlaylistCover, setTrackCover, trackCovers, searchSongsDeep,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubSchema, hubServices, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubTaste, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
-  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubGain, hubWarm, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymLogin, ymStatus,
+  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, removeSongFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubGain, hubWarm, hubYtUrl, hubStreamUrl, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymLogin, ymStatus,
   refreshLibraryConnection,
   hubPlaybackTrace,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
@@ -569,12 +569,31 @@ export function insertNext(queue: Item[], idx: number, items: Item[]) {
 type Dl = { id: string; title: string; artist: string; pct: number; status: string }
 type MixTrack = { id?: string; duration?: number; artist: string; title: string; songId?: string; cover?: string; score: number; reason: string; why?: Why }
 type MixState = { ready: boolean; evidence: number; results: MixTrack[] }
-type PickItem = { key?: string; title: string; artist: string; duration?: number; songId?: string; mediaId?: string; cover?: string; preview?: string; scUrl?: string; source?: string }
+type PickItem = { key?: string; title: string; artist: string; duration?: number; songId?: string; mediaId?: string; ymId?: string; ytId?: string; url?: string; cover?: string; preview?: string; scUrl?: string; source?: string }
 function videoOf(item: PickItem) {
   return !item.songId && item.key?.startsWith('yt:') ? item.key.slice(3) : undefined
 }
 
+/** ID для POST /download: ym:ID, yt:ID, sc:..., числовой id каталога или медиа-id. Пустая строка — уже в библиотеке. */
+export function downloadIdOf(item: PickItem): string {
+  if (item.songId) return ''
+  const key = String(item.key || '')
+  const ymDigits = String(item.ymId || key.match(/^(?:cat:)?ym:(\d+)/)?.[1] || '')
+  if (ymDigits || key.startsWith('ym:')) return 'ym:' + ymDigits
+  if (key.startsWith('sc:')) return key
+  if (key.startsWith('yt:')) return key
+  if (item.ytId) return 'yt:' + item.ytId
+  if (key.startsWith('cat:')) return key.slice(4)
+  if (key.startsWith('dz:')) return key
+  return item.mediaId || key
+}
+
 export function downloadedSong(all: Song[], title: string, mediaId: string) {
+  const ymDigits = String(mediaId || '').match(/(?:cat:)?ym:(\d+)/)?.[1]
+  if (ymDigits) {
+    const byYm = all.find(s => s.path?.endsWith(` [ym-${ymDigits}].mp3`) || s.path?.includes(` [ym-${ymDigits}].`))
+    if (byYm) return byYm
+  }
   if (mediaId.startsWith('yt:')) {
     // Суффикс downloadTrackInner сохраняет регистр ID на Windows.
     const hex = Array.from(mediaId.slice(3), c => c.charCodeAt(0).toString(16)).join('')
@@ -2015,7 +2034,7 @@ export default function App2() {
       // переключаемся на уже готовый трек (кэш/подготовленный или локальный songId).
       // Если готового рядом нет — не срываем штатную цепочку резерва: она дожимает
       // трек в фоне (свой 15–20 с бюджет), а slowStart не блокирует интерфейс.
-      if (startConfirmed.current || pendingNextRef.current || !playbackIntent.current.playing || recovering.current || waitingForSelection() || previewRef.current) return
+      if (startConfirmed.current || pendingNextRef.current || !playbackIntent.current.playing || recovering.current || waitingForSelection() || explicitPick.current === current.key || previewRef.current) return
       if (lastProgress.current > 0 || (audio.current?.currentTime || 0) > 0) return
       if (srcKeyRef.current !== current.key || repeat === 'one') return
       if (readyIndex() < 0 && !queue[idx + 1]?.songId) return
@@ -2295,11 +2314,12 @@ export default function App2() {
   const replaceSlow = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     startConfirmed.current = false
-    if (waitingForSelection() || !playing || !waveQueue || !current || current.songId || current.scUrl || current.ymId ||
+    if (waitingForSelection() || explicitPick.current === current?.key || !playing || !waveQueue || !current || current.songId || current.scUrl || current.ymId ||
         !stationItems.current.has(current)) return
     const timer = window.setTimeout(() => {
       const check = () => {
         if (startConfirmed.current || !playbackIntent.current.playing || pendingNextRef.current ||
+            explicitPick.current === current.key ||
             srcKeyRef.current !== current.key || (audio.current?.currentTime || 0) > 0 || readyIndex() < 0) return
         replaceSlow.current = null
         failLatest.current('Медленный старт — включаю готовый трек')
@@ -2805,12 +2825,13 @@ export default function App2() {
     if (!current || srcKeyRef.current !== current.key) return
     // playing может прийти без единой секунды звука. До движения позиции бережём ручной выбор.
     if (at > 0) selectedStart.current = null
+    // Явный выбор пользователя защищён, пока трек реально не проигрался (а не просто дал 0.5 с буфера).
+    if (at >= 15) explicitPick.current = null
     const now = Date.now()
     if (!waitingForSelection()) waveDeadline.current = 0
     if (startRef.current.key === current.key) return
     startRef.current = { key: current.key, at: now }
     listen(current, 'start', at, dur || current.duration)
-    explicitPick.current = null
   }
   /** Ручное переключение до середины; без длительности — до 30 с. */
   function skipEarly(it: Item | undefined, advance = false) {
@@ -2944,9 +2965,11 @@ export default function App2() {
   function next(fromUser = false) {
     if (!fromUser) lastEarly.current = null
     if (!queue.length) return
-    selectedStart.current = null
+    if (fromUser) {
+      selectedStart.current = null
+      explicitPick.current = null
+    }
     pendingNextRef.current = false
-    explicitPick.current = null
     if (inTray) return
     if (repeat === 'one') { if (audio.current) { audio.current.currentTime = 0; audio.current.play().catch(() => {}) } return }
     if (fromUser === true) skipEarly(current, true)
@@ -3184,6 +3207,7 @@ export default function App2() {
       return
     }
     if (recovering.current) return
+    const manualPick = waitingForSelection() || (!!current && explicitPick.current === current.key)
     buffering.current = true
     traceStage('error')
     // A failed start is not evidence that every later entry is unavailable.
@@ -3202,7 +3226,7 @@ export default function App2() {
       setNote('Пять треков подряд не запустились — проверьте подключение и нажмите Play')
       return
     }
-    if (waveQueue && failCountRef.current === 2 && readyIndex() < 0 && repeat === 'off') {
+    if (!manualPick && waveQueue && failCountRef.current === 2 && readyIndex() < 0 && repeat === 'off') {
       failedTrack()
       failCountRef.current++
       recovering.current = true
@@ -3218,7 +3242,7 @@ export default function App2() {
       }, 3000)
       return
     }
-    if (!waitingForSelection() && readyIndex() >= 0 && failCountRef.current < 5) {
+    if (!manualPick && readyIndex() >= 0 && failCountRef.current < 5) {
       attempt.current++
       failedTrack()
       failCountRef.current++
@@ -3249,7 +3273,8 @@ export default function App2() {
       }
     }
     setPlaying(false)
-    if (waitingForSelection()) {
+    if (manualPick) {
+      selectedStart.current = current?.key || selectedStart.current
       clearTimeout(retryTimer.current)
       setNote(`Не удалось загрузить выбранный трек. ${msg}. Нажмите «Играть», чтобы повторить`)
       return
@@ -3453,7 +3478,8 @@ export default function App2() {
     setPlSongs([])
     try { setPlSongs(await playlistSongs(p.id)) } catch (e) { setNote(String(e)) }
   }
-  function newPlaylist() {
+  function newPlaylist(item?: PickItem) {
+    const target = item && typeof item.title === 'string' ? item : undefined
     setAskInput({
       title: 'Новый плейлист',
       value: '',
@@ -3462,7 +3488,15 @@ export default function App2() {
       run: async (v) => {
         const name = v.trim()
         if (!name) return
-        try { await createPlaylist(name); setPls(await playlists()); setNote('Плейлист «' + name + '» создан') } catch (e) { setNote(String(e)) }
+        try {
+          const res: any = await createPlaylist(name)
+          const list = await playlists()
+          setPls(list)
+          setNote('Плейлист «' + name + '» создан')
+          const createdId = res?.playlist?.id || res?.id
+          const created = list.find((p) => (createdId && p.id === createdId) || p.name === name)
+          if (target && created) await addToChosen(created, target)
+        } catch (e) { setNote(String(e)) }
       },
     })
   }
@@ -3699,11 +3733,11 @@ export default function App2() {
       return
     }
     if (!requireNetwork()) return
-    const mediaId = videoOf(item) ? item.key : item.mediaId
+    const mediaId = downloadIdOf(item)
     if (!mediaId) { setNote('Нет источника для скачивания'); return }
     setNote('Качаю «' + item.title + '» для плейлиста…')
     try {
-      const jobId = await hubDownload({ id: mediaId, title: item.title, artist: item.artist, duration: item.duration, cover: item.cover })
+      const jobId = await hubDownload({ id: mediaId, title: item.title, artist: item.artist, duration: item.duration, cover: item.cover, url: item.scUrl || item.url } as any)
       let done = false
       for (let i = 0; i < 200; i++) {
         await new Promise((res) => setTimeout(res, 1500))
@@ -3760,12 +3794,31 @@ export default function App2() {
     localStorage.setItem('mango.onlineLikes.v1',JSON.stringify(rows))
     setOnlineLikes(rows)
   }
+  const likeSentRef = useRef(new Map<string, number>())
+  function notifyTasteLike(s: Song, v: boolean) {
+    if (!v) return
+    const k = ((s.artist || '') + '|' + (s.title || '')).trim().toLowerCase()
+    const now = Date.now()
+    const last = likeSentRef.current.get(k) || 0
+    if (now - last < 10 * 60 * 1000) return
+    likeSentRef.current.set(k, now)
+    const key = s.ytId ? 'yt:' + s.ytId : (s.id.startsWith('online:') ? k : s.id)
+    void hubListen({
+      type: 'like',
+      key,
+      ...(s.id.startsWith('online:') ? {} : { songId: s.id }),
+      artist: s.artist || '',
+      title: s.title,
+      pos: 0,
+      dur: s.duration || 0,
+    }).catch(() => {})
+  }
   async function toggleStar(s: Song) {
     const v = !stars[s.id]
     const key = onlineId(s)
     if(pendingLikes.current.has(key))return
     if(s.id.startsWith('online:')) {
-      try { saveOnline(v ? [s,...onlineLikes.filter(x=>x.id!==key)] : onlineLikes.filter(x=>x.id!==key)) }
+      try { saveOnline(v ? [s,...onlineLikes.filter(x=>x.id!==key)] : onlineLikes.filter(x=>x.id!==key)); notifyTasteLike(s, v) }
       catch {setNote('Не удалось сохранить избранное на устройстве')}
       return
     }
@@ -3775,7 +3828,7 @@ export default function App2() {
     setLikedList((list) => (v
       ? (list.some((x) => x.id === s.id) ? list : [s, ...list])
       : list.filter((x) => x.id !== s.id)))
-    try { await setStar(s.id, v) } catch {
+    try { await setStar(s.id, v); notifyTasteLike(s, v) } catch {
       setNote('Navidrome не сохранил изменение избранного')
       setLikedList((list) => (v
         ? list.filter((x) => x.id !== s.id)
@@ -4596,7 +4649,7 @@ export default function App2() {
                     <div className="track-title">{it.title}</div>
                     <div className="track-sub">{it.artist}{chart?.results[i]?.genre ? ' · ' + chart.results[i].genre : ''}</div>
                   </div>
-                  <button className="ghost-btn icon-btn" data-tip="В плейлист" aria-label="В плейлист" onClick={(e) => { e.stopPropagation(); openPick({ title: it.title, artist: it.artist, cover: it.cover }, e.clientX, e.clientY) }}><Plus size={16} strokeWidth={STROKE} /></button>
+                  <button className="ghost-btn icon-btn" data-tip="В плейлист" aria-label="В плейлист" onClick={(e) => { e.stopPropagation(); openPick({ key: it.key, title: it.title, artist: it.artist, cover: it.cover, duration: it.duration }, e.clientX, e.clientY) }}><Plus size={16} strokeWidth={STROKE} /></button>
                 </div>
               ))}
             </>
@@ -4747,7 +4800,7 @@ export default function App2() {
                     className="ghost-btn icon-btn"
                     data-tip="Добавить в плейлист"
                     aria-label="Добавить в плейлист"
-                    onClick={(e) => { e.stopPropagation(); openPick({ title: it.title, artist: it.artist, songId: it.songId }, e.clientX, e.clientY) }}
+                    onClick={(e) => { e.stopPropagation(); openPick({ key: it.key, ymId: it.ymId, scUrl: it.scUrl, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, duration: it.duration }, e.clientX, e.clientY) }}
                   ><Plus size={16} strokeWidth={STROKE} /></button>
                   <div className="track-dur">{fmt(it.duration)}</div>
                 </div>
@@ -4870,7 +4923,7 @@ export default function App2() {
                 </>
               ) : (
                 <>
-                  <div className="rail-head"><div className="rail-title">Плейлисты</div><button className="btn" onClick={newPlaylist}>Создать</button></div>
+                  <div className="rail-head"><div className="rail-title">Плейлисты</div><button className="btn" onClick={() => newPlaylist()}>Создать</button></div>
                   <div className="rail">
                     <button className="card" aria-label="Мне нравится" onClick={() => { setLikedOpen(true); setPlOpen(null) }}>
                       <div className="card-art pl-art">
@@ -5110,7 +5163,7 @@ export default function App2() {
             clearTimeout(stallRef.current)
             // Смена src сбрасывает позицию. Если резерв не открылся, сохраняем её и для повтора.
             if (waveQueue && startConfirmed.current && a.currentTime > 0) resumeAfterError.current = a.currentTime
-            if (waveQueue && !waitingForSelection() && readyIndex() >= 0 && !failCountRef.current) {
+            if (waveQueue && !waitingForSelection() && explicitPick.current !== current?.key && readyIndex() >= 0 && !failCountRef.current) {
               failAudio('Поток недоступен')
               return
             }
@@ -5176,7 +5229,7 @@ export default function App2() {
                       clearTimeout(retryTimer.current)
                       if (waveQueue && failCountRef.current > 0) {
                         stopFailedStart('Трек временно недоступен')
-                      } else if (waitingForSelection() || !waveQueue || repeat !== 'off' || waveSeed?.kind === 'playlist') {
+                      } else if (waitingForSelection() || explicitPick.current === current?.key || !waveQueue || repeat !== 'off' || waveSeed?.kind === 'playlist') {
                         setPlaying(false)
                         setNote('Трек временно недоступен. Нажмите «Играть», чтобы повторить')
                       } else {
@@ -5367,7 +5420,7 @@ export default function App2() {
 
       {copyTo && (
         <>
-          <div className="pick-back" onClick={() => setCopyTo(null)} />
+          <div className="pick-back" onClick={() => setCopyTo(null)} onContextMenu={(e) => { e.preventDefault(); setCopyTo(null) }} />
           <div className="pick-menu pl-pick-menu" role="menu" tabIndex={-1} aria-label="Добавить в другой плейлист" style={{ left: 300, top: 200 }} onKeyDown={menuNav}>
             <div className="pick-head">Добавить в другой плейлист</div>
             <div className="pick-list">
@@ -5386,7 +5439,7 @@ export default function App2() {
 
       {plPick && (
         <>
-          <div className="pick-back" onClick={() => setPlPick(null)} />
+          <div className="pick-back" onClick={() => setPlPick(null)} onContextMenu={(e) => { e.preventDefault(); setPlPick(null) }} />
           <div className="pick-menu pl-pick-menu" ref={pickRef} role="menu" tabIndex={-1} aria-label="В плейлист" onKeyDown={menuNav} style={{ left: Math.min(plPickAt.x, Math.max(16, window.innerWidth - 272)), top: Math.min(plPickAt.y, Math.max(16, window.innerHeight - 150 - Math.min(pls.length, 8) * 46)) }}>
             <div className="pick-head">В плейлист</div>
             <div className="pick-list">
@@ -5400,7 +5453,7 @@ export default function App2() {
               {!pls.length && <div className="pick-empty">Плейлистов пока нет</div>}
             </div>
             <div className="ctx-sep" />
-            <button className="pick-row pick-new" onClick={() => { setPlPick(null); newPlaylist() }}>
+            <button className="pick-row pick-new" onClick={() => { const it = plPick; setPlPick(null); newPlaylist(it || undefined) }}>
               <span className="pick-art pick-art-new" aria-hidden="true"><Plus size={15} strokeWidth={2.2} /></span>
               <span className="pick-name">Новый плейлист</span>
             </button>
@@ -5487,7 +5540,24 @@ export default function App2() {
               </>
             ) : (
               <>
-                <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = { ...c.item, key: c.item.key || 'ctx:' + (c.item.title || '') + '|' + (c.item.artist || '') }; setCtxMenu(null); playItem([it], 0) }}><Play size={15} strokeWidth={STROKE} /><span>Играть</span></button>
+                <button className="ctx-row" role="menuitem" onClick={() => {
+                  const c = ctxMenu
+                  if (!c) return
+                  const it = c.item
+                  const base: (Item | PickItem)[] = c.fromPlaylist && plShown.length
+                    ? plShown
+                    : tab === 'playlists' && likedOpen && likedList.length
+                      ? likedList.map(likedItem)
+                      : tab === 'library' && libItems.length
+                        ? libItems
+                        : queue.some(q => q.key === it.key)
+                          ? queue
+                          : [it]
+                  const mapped: Item[] = base.map((x) => ({ ...x, key: x.key || 'ctx:' + (x.title || '') + '|' + (x.artist || '') })) as Item[]
+                  const i = mapped.findIndex((x) => (!!it.key && x.key === it.key) || (!!it.songId && x.songId === it.songId))
+                  setCtxMenu(null)
+                  playItem(mapped, i >= 0 ? i : 0)
+                }}><Play size={15} strokeWidth={STROKE} /><span>Играть</span></button>
                 <button className="ctx-row" role="menuitem" onClick={() => { setCtxMenu(null); playNext(ctxMenu.item) }}><ListPlus size={15} strokeWidth={STROKE} /><span>Следующим</span></button>
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; setCtxMenu(null); if (!c.item.songId && !requireNetwork()) return; setQueue(q => [...q, { ...c.item, key: c.item.key || 'ctx:' + (c.item.title || '') + '|' + (c.item.artist || '') }]); setNote('В очереди: ' + (c.item.title || 'трек')) }}><ListPlus size={15} strokeWidth={STROKE} /><span>В очередь</span></button>
                 {(() => {
@@ -5520,11 +5590,14 @@ export default function App2() {
                     if (!c || !plOpen) return
                     const isCat = String(c.item.key || '').startsWith('cat:')
                     setCtxMenu(null)
-                    if (isCat) await removeCatalogFromPlaylist(plOpen.id, String(c.item.key).slice(4))
-                    else await removeFromPlaylist(plOpen.id, c.index || 0)
-                    setCoverVer(v => v + 1)
-                    setPlSongs(await playlistSongs(plOpen.id))
-                    setNote(isCat ? 'Убрано из плейлиста' : 'Удалено из плейлиста')
+                    try {
+                      if (isCat) await removeCatalogFromPlaylist(plOpen.id, String(c.item.key).slice(4))
+                      else if (c.item.songId) await removeSongFromPlaylist(plOpen.id, c.item.songId)
+                      else await removeFromPlaylist(plOpen.id, c.index || 0)
+                      setCoverVer(v => v + 1)
+                      setPlSongs(await playlistSongs(plOpen.id))
+                      setNote(isCat ? 'Убрано из плейлиста' : 'Удалено из плейлиста')
+                    } catch (e) { setNote(String(e)) }
                   }}><X size={15} strokeWidth={STROKE} /><span>Удалить из плейлиста</span></button>
                 )}
                 {!ctxMenu.item.songId && ctxMenu.item.title && (
@@ -5532,7 +5605,7 @@ export default function App2() {
                     const c = ctxMenu
                     if (!c?.item.title) return
                     setCtxMenu(null)
-                    void download({ id: c.item.key || '', title: c.item.title, artist: c.item.artist || '', cover: c.item.cover, duration: c.item.duration, url: c.item.scUrl, source: c.item.source })
+                    void download({ id: downloadIdOf(c.item) || c.item.key || '', title: c.item.title, artist: c.item.artist || '', cover: c.item.cover, duration: c.item.duration, url: c.item.scUrl || c.item.url, source: c.item.source } as any)
                   }}><Download size={15} strokeWidth={STROKE} /><span>Скачать в библиотеку</span></button>
                 )}
                 {ctxMenu.item.songId && (

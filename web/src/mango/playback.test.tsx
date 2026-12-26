@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as api from '../api'
-import App2, { shouldRecordSkip, downloadedSong } from './App2'
+import App2, { shouldRecordSkip, downloadedSong, downloadIdOf } from './App2'
 import * as checks from './playbackChecks'
 
 afterEach(() => {
@@ -1392,4 +1392,76 @@ it('App2 записывает успешный старт в playbackStats од�
   fireEvent.timeUpdate(audio, { target: { currentTime: 3 } })
   await act(async () => { await vi.advanceTimersByTimeAsync(50) })
   expect(checks.playbackStats().ok).toBe(1)
+})
+
+it('downloadIdOf выбирает правильный ID источника для скачивания из контекстного меню', () => {
+  expect(downloadIdOf({ key: 'cat:ym:123', ymId: '123', title: 'T', artist: 'A' })).toBe('ym:123')
+  expect(downloadIdOf({ key: 'ym:456', ymId: '456', title: 'T', artist: 'A' })).toBe('ym:456')
+  expect(downloadIdOf({ key: 's:42', songId: '42', title: 'T', artist: 'A' })).toBe('')
+  expect(downloadIdOf({ key: 'yt:Ab12_Cd-345', title: 'T', artist: 'A' })).toBe('yt:Ab12_Cd-345')
+  expect(downloadIdOf({ key: 'cat:777', title: 'T', artist: 'A' })).toBe('777')
+  expect(downloadIdOf({ key: 'sc:https://soundcloud.com/a/b', scUrl: 'https://soundcloud.com/a/b', title: 'T', artist: 'A' })).toContain('sc:')
+})
+
+it('downloadedSong находит скачанный трек Яндекса по суффиксу [ym-ID], а не только по названию', () => {
+  const all = [{ id: 'local-1', title: 'Другое имя в тегах', artist: 'A', path: 'C:/lib/A - B [ym-555].mp3' }]
+  expect(downloadedSong(all, 'B', 'ym:555')?.id).toBe('local-1')
+  expect(downloadedSong(all, 'B', 'cat:ym:555')?.id).toBe('local-1')
+})
+
+it('лайк онлайн-трека отправляет событие like в профиль вкуса хаба, снятие лайка — не dislike', async () => {
+  const log = vi.spyOn(api, 'hubListen').mockResolvedValue(true)
+  vi.spyOn(api, 'setStar').mockResolvedValue(undefined as never)
+  await wave()
+  vi.useRealTimers()
+  const likeBtn = await screen.findByLabelText('Нравится')
+  await act(async () => { fireEvent.click(likeBtn); await Promise.resolve() })
+  const likes = log.mock.calls.filter(([e]) => (e as { type?: string }).type === 'like')
+  expect(likes.length).toBe(1)
+  expect((likes[0][0] as { artist?: string }).artist).toBe('Band')
+  // Повторный лайк того же трека сразу после снятия не должен дублировать событие в профиль.
+  await act(async () => { fireEvent.click(likeBtn); await Promise.resolve() })
+  await act(async () => { fireEvent.click(await screen.findByLabelText('Нравится')); await Promise.resolve() })
+  expect(log.mock.calls.filter(([e]) => (e as { type?: string }).type === 'dislike')).toHaveLength(0)
+  expect(log.mock.calls.filter(([e]) => (e as { type?: string }).type === 'like')).toHaveLength(1)
+})
+
+it('контекстное «Играть» в плейлисте сохраняет очередь плейлиста, а не заменяет её одним треком', async () => {
+  vi.spyOn(api, 'ping').mockResolvedValue(true)
+  vi.spyOn(api, 'playlists').mockResolvedValue([{ id: 'pl', name: 'Микс', songCount: 3 }])
+  vi.spyOn(api, 'playlistSongs').mockResolvedValue([
+    { id: 'a', title: 'One', artist: 'Band', duration: 120 },
+    { id: 'b', title: 'Two', artist: 'Band', duration: 120 },
+    { id: 'c', title: 'Three', artist: 'Band', duration: 120 },
+  ])
+  await wave()
+  vi.useRealTimers()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Плейлисты' })) })
+  const mixCard = (await screen.findAllByText('Микс'))[0]
+  await act(async () => { fireEvent.click(mixCard.closest('button') || mixCard) })
+  await act(async () => { fireEvent.click(screen.getAllByText('Two')[0]) })
+  expect(screen.getByLabelText('Очередь: 2 из 3')).toBeTruthy()
+  await act(async () => { fireEvent.contextMenu(screen.getAllByText('Three')[0]) })
+  await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Играть' })) })
+  expect(screen.getByLabelText('Очередь: 3 из 3')).toBeTruthy()
+})
+
+it('волна: ручной выбор не подменяется соседним треком после ложного playing и ошибки стрима', async () => {
+  vi.spyOn(api, 'hubYtUrl').mockResolvedValue('')
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+  const audio = await wave(true)
+  const chosen = audio.src
+  expect(chosen).toContain('Song0')
+  // Первые доли секунды буфера: позиция уже сдвинулась с нуля, но выбранный пользователем трек ещё не стартовал по-настоящему.
+  fireEvent.playing(audio)
+  await act(async () => { fireEvent.timeUpdate(audio, { target: { currentTime: 0.5 } }); await Promise.resolve() })
+  for (let n = 0; n < 6; n++) {
+    await act(async () => {
+      fireEvent.error(audio)
+      await vi.advanceTimersByTimeAsync(4500)
+    })
+    if (!audio.src.includes('Song0')) break
+  }
+  expect(audio.src).not.toContain('Song1')
+  expect(audio.src).toContain('Song0')
 })

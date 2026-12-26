@@ -90,14 +90,16 @@ export function PlaylistDownload({ playlistId, title, trackIds, onRefresh, notif
     } catch (e) { setError(textOf(e)) } finally { setBusy(false) }
   }
 
-  async function control(action: 'pause' | 'resume' | 'cancel') {
+  async function control(action: 'pause' | 'resume' | 'cancel' | 'retry') {
     if (busy) return
     setBusy(true); setError('')
     try {
       const current = await yandexStatus() as Job
       setJob(current)
       if (showForeign(current) || current.playlistId !== playlistId) return
-      if (current.status !== 'running' && current.status !== 'paused') return
+      if (action === 'retry') {
+        if (current.status !== 'done' && current.status !== 'error') return
+      } else if (current.status !== 'running' && current.status !== 'paused') return
       await controlYandex(action, playlistId)
       const updated = await yandexStatus() as Job
       setJob(updated)
@@ -108,6 +110,7 @@ export function PlaylistDownload({ playlistId, title, trackIds, onRefresh, notif
 
   const isForeign = active && !ownsJob
   const displayed = ownsJob && (job.status === 'running' || job.status === 'paused')
+  const hasFailed = ownsJob && (job.status === 'done' || job.status === 'error') && job.failed > 0
   return <div className="pl-download">
     <button className="btn pl-download-trigger" disabled={!trackIds.length || busy || active} onClick={async () => {
       setError('')
@@ -122,7 +125,14 @@ export function PlaylistDownload({ playlistId, title, trackIds, onRefresh, notif
     </button>
     {statusError && <span className="pl-download-note" role="status">{statusError}</span>}
     {!open && error && <span role="alert">{error}</span>}
-    {ownsJob && !active && (job.error || job.failed > 0) && <span role="status">{job.error || `Не скачано: ${job.failed}`}</span>}
+    {ownsJob && !active && !hasFailed && (job.error || job.failed > 0) && <span role="status">{job.error || `Не скачано: ${job.failed}`}</span>}
+    {hasFailed && (
+      <div className="pl-download-errors" role="status">
+        {(job.errors || []).map((e, i) => <div key={i}>{e}</div>)}
+        {!job.errors?.length && <div>{job.error || `Не скачано: ${job.failed}`}</div>}
+        <button className="btn" disabled={busy} onClick={() => void control('retry')}>Повторить</button>
+      </div>
+    )}
     {displayed && <section className="pl-download-progress" aria-label={`Загрузка ${title}`}>
       <strong>{job.title}</strong>
       <progress aria-label="Скачано треков" value={job.done} max={job.total || 1} />

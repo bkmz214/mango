@@ -74,3 +74,39 @@ test('mixed catalog IDs survive restart and retry without redownloading successe
   assert.deepEqual(calls, ['123', 'ym:123', 'yt:ABCDEFGHIJK', 'ym:123'])
   assert.equal(q.status().failed, 0)
 })
+
+test('отмена убирает задачу из общего списка jobs и не оставляет ложный status:error', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'playlist-cancel-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const jobs = new Map()
+  let release
+  const gate = new Promise(r => { release = r })
+  const q = createTransfer({ dir, jobs, download: async () => { await gate }, scan: async () => {}, exists: async () => false,
+    getCatalogPlaylist: id => id === catalog.id ? catalog : null })
+  q.startPlaylist(request, 'cancel-me')
+  await new Promise(r => setTimeout(r, 10))
+  assert.ok(jobs.has('cancel-me'))
+  q.control('cancel')
+  release()
+  await q.wait()
+  assert.equal(q.status().status, 'idle')
+  assert.ok(![...jobs.values()].some(j => j.log === 'Импорт отменён' || j.status === 'error' && j.title === 'Плейлист'),
+    'в jobs осталась отменённая задача с ошибкой: ' + JSON.stringify([...jobs.values()]))
+})
+
+test('ошибки скачивания содержат причину сбоя, а retry сбрасывает текст исправленных ошибок', async t => {
+  let failNext = true
+  const q = setup(t, async track => {
+    if (track.id === 'ym:123' && failNext) throw new Error('HTTP 403 при загрузке с Яндекса')
+  })()
+  q.startPlaylist(request, 'errs')
+  await q.wait()
+  const s = q.status()
+  assert.equal(s.failed, 1)
+  assert.ok(s.errors.some(e => e.includes('HTTP 403 при загрузке с Яндекса') && e.includes('Песня')), JSON.stringify(s.errors))
+  failNext = false
+  q.control('retry')
+  await q.wait()
+  assert.equal(q.status().failed, 0)
+  assert.deepEqual(q.status().errors, [])
+})

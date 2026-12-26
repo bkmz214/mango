@@ -113,13 +113,14 @@ export function createTransfer({ dir, jobs, exists, download, scan, getCatalogPl
     fs.renameSync(name + '.tmp', name)
   }
   let state = { status: 'idle' }, tracks = [], worker, job
+  let failText = []
   const label = t => `${t.artist} — ${t.title}`
   function status() {
     const { status, title = '', playlistId, sourceId, results = '', error } = state
     const errors = []
     let skipped = 0, downloaded = 0
     for (let i = 0; i < results.length; i++) {
-      if (results[i] === 'f') errors.push(label(tracks[i]))
+      if (results[i] === 'f') errors.push(label(tracks[i]) + (failText[i] ? ' — ' + failText[i] : ''))
       if (results[i] === 's') skipped++
       if (results[i] === 'd') downloaded++
     }
@@ -177,7 +178,14 @@ export function createTransfer({ dir, jobs, exists, download, scan, getCatalogPl
               dirty = true
             }
             result = skip ? 's' : 'd'
-          } catch { result = 'f' }
+          } catch (e) {
+            result = 'f'
+            // Показываем безопасную причину (HTTP-код, недоступность, проверка звука), но не внутренние тексты с путями/токенами.
+            const msg = String(e?.message || e)
+            failText[i] = /HTTP\s*\d{3}|Яндекс|недоступ|проверка звука|не тот файл|deezer/i.test(msg)
+              ? msg.replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').slice(0, 120)
+              : ''
+          }
           if (state.status === 'idle') return
           if (result !== 'f') job.downloaded.push({ artist: t.artist, title: t.title, skipped: result === 's' })
           state.results = state.results.slice(0, i) + result + state.results.slice(i + 1)
@@ -227,15 +235,19 @@ export function createTransfer({ dir, jobs, exists, download, scan, getCatalogPl
   }
   function control(action) {
     if (action === 'cancel') {
+      const id = state.jobId || job?.id
       state = { status: 'idle' }
-      checkpoint()
-      tracks = []
       job = null
+      tracks = []
+      failText = []
+      if (id) jobs.delete(id)
+      checkpoint()
     } else if (action === 'pause' && state.status === 'running') {
       state.status = 'paused'
       checkpoint()
     } else if (action === 'resume' && state.status === 'paused') launch()
     else if (action === 'retry' && ['done', 'error'].includes(state.status) && state.results) {
+      for (let i = 0; i < state.results.length; i++) if (state.results[i] === 'f') failText[i] = ''
       state.results = state.results.replaceAll('f', '-')
       attach()
       launch()

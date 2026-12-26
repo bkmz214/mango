@@ -863,29 +863,51 @@ export function ymDownload(meta, onLog = () => {}, onProgress = () => {}) {
 async function ymDownloadInner(meta, onLog = () => {}, onProgress = () => {}) {
   const token = ymToken()
   if (!token) throw new Error('нет токена Яндекса')
-  const parts = String(meta.id).split(':')
+  const tid = String(meta.id || '').replace(/^(?:cat:)?ym:/i, '').split(':')[0].trim()
+  if (!/^\d+$/.test(tid)) throw new Error('яндекс: некорректный ID трека ' + String(meta.id || ''))
   onLog('яндекс: ' + meta.artist + ' — ' + meta.title)
-  const info = await (await fetch(YM_API + '/tracks/' + parts[1] + ':' + parts[2] + '/download-info', {
-    headers: { Authorization: 'OAuth ' + token, 'User-Agent': 'MangoMusic/0.1' },
-  })).json()
+  const fetchDl = (t) => fetch(YM_API + '/tracks/' + encodeURIComponent(tid) + '/download-info', {
+    headers: { Authorization: 'OAuth ' + t, 'User-Agent': 'MangoMusic/0.1' },
+    signal: AbortSignal.timeout(7000),
+  })
+  let dlRes = await fetchDl(token)
+  if (dlRes.status === 401) {
+    try { dlRes.body?.cancel() } catch { /* ignore */ }
+    const fresh = await ymTryRefresh()
+    if (fresh) dlRes = await fetchDl(fresh)
+  }
+  if (dlRes.ok) ymAuthCheck(dlRes)
+  if (!dlRes.ok) {
+    const bodyText = await dlRes.text().catch(() => '')
+    const failure = classifyYmDownloadFailure(dlRes.status, bodyText)
+    if (failure.kind === 'expired') ymAuthCheck({ status: 401, ok: false })
+    else if (failure.kind === 'unavailable') ymAuthOk()
+    throw Object.assign(new Error(failure.message), { code: failure.code, kind: failure.kind })
+  }
+  const info = await dlRes.json()
   const res = info && info.result
   const items = Array.isArray(res) ? res : Array.isArray(res && res.entries) ? res.entries : []
   if (!items.length) throw new Error('яндекс: download-info пустой по треку ' + meta.id)
   const best = items.filter((i) => i.codec === 'mp3').sort((a, b) => b.bitrate - a.bitrate)[0] || items[0]
   if (!best) throw new Error('яндекс: не найден поток для трека ' + meta.id)
-  const xml = await (await fetch(best.downloadInfoUrl)).text()
+  const xmlRes = await fetch(best.downloadInfoUrl, { signal: AbortSignal.timeout(7000) })
+  if (!xmlRes.ok) throw new Error('яндекс: не удалось получить адрес потока (HTTP ' + xmlRes.status + ')')
+  const xml = await xmlRes.text()
   const get = (tag) => (xml.match(new RegExp('<' + tag + '>([^<]+)</' + tag + '>')) || [])[1]
+  if (!get('host') || !get('path')) throw new Error('яндекс: пустой ответ адреса потока')
   const ext = best.codec === 'mp3' ? 'mp3' : 'aac'
   const url = 'https://' + get('host') + '/get-' + ext + '/' + get('s') + '/' + get('ts') + get('path')
-  const bytes = Buffer.from(await (await fetch(url)).arrayBuffer())
+  const bytesRes = await fetch(url, { signal: AbortSignal.timeout(7000) })
+  if (!bytesRes.ok) throw new Error('яндекс: ошибка загрузки файла HTTP ' + bytesRes.status)
+  const bytes = Buffer.from(await bytesRes.arrayBuffer())
   // 100% ставим ПОСЛЕ проверки: иначе полоса стоит на 100%, пока качается
   // эталон и считается отпечаток (десятки секунд), а при отказе остаётся 100%.
   fs.mkdirSync(STAGING, { recursive: true })
   fs.mkdirSync(LIBRARY, { recursive: true })
-  const base = safe(meta.artist + ' - ' + meta.title)
-  const stag = base + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
   const cleanA = cleanArtist(meta.artist)
   const cleanT = String(meta.title || '').replace(/^\s*Topic\s*-\s*/i, '').trim()
+  const base = safe(cleanA + ' - ' + cleanT) + transferSuffix({ ...meta, id: 'ym:' + tid, fromCatalog: false })
+  const stag = base + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
   const raw = path.join(STAGING, stag + '.' + ext)
   fs.writeFileSync(raw, bytes)
 
@@ -927,7 +949,7 @@ async function ymDownloadInner(meta, onLog = () => {}, onProgress = () => {}) {
   const tagArgs = ['-y', '-v', 'error', '-i', raw, '-c', 'copy',
     '-metadata', 'title=' + cleanT,
     '-metadata', 'artist=' + meta.artist,
-    '-metadata', 'album=' + (cleanT || 'Импорт'),
+    '-metadata', 'album=' + (meta.album || cleanT || 'Импорт'),
     '-metadata', 'album_artist=' + meta.artist]
   if (ext === 'mp3') tagArgs.push('-id3v2_version', '3')
   tagArgs.push(final)
