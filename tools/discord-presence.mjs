@@ -7,7 +7,7 @@ let ready = false, nonce = 0
 function publicCover(value) {
   if (typeof value !== 'string' || value.length > 512 || !/^https:\/\/[\w.-]+\/[\w./-]+$/.test(value)) return false
   if (value.includes('/../') || value.includes('/./')) return false
-  return /^https:\/\/(?:is\d+(-ssl)?\.mzstatic\.com\/image\/thumb\/|avatars\.yandex\.net\/get-music-content\/|i\.ytimg\.com\/vi\/|i\.scdn\.co\/image\/|(?:e-cdns|cdn)-images\.dzcdn\.net\/images\/cover\/|i\d+\.sndcdn\.com\/artworks-)/.test(value)
+  return /^https:\/\/(?:is\d+(-ssl)?\.mzstatic\.com\/image\/thumb\/|avatars\.yandex\.net\/get-music-content\/|i\d*\.ytimg\.com\/vi\/|i\.scdn\.co\/image\/|(?:e-cdns|cdn)-images\.dzcdn\.net\/images\/cover\/|i\d+\.sndcdn\.com\/artworks-)/.test(value)
 }
 
 function send(op, payload) {

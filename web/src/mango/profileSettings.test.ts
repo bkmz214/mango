@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { replaceSettings, snapshotSettings } from './profileSettings'
+import { parseTheme, replaceSettings, snapshotSettings } from './profileSettings'
 
 function store(initial: Record<string, string>, failOnce?: string) {
   const data = new Map(Object.entries(initial))
@@ -54,4 +54,21 @@ it('restores removed and overwritten values after a quota error', () => {
   const target = store(original, 'mango.recent')
   expect(() => replaceSettings(target, { 'mango.theme': 'graphite', 'mango.recent': '["new"]', 'hide-ai': '1' })).toThrow('quota')
   expect(Object.fromEntries(target.data)).toEqual(original)
+})
+
+it('поддерживает белую и стеклянную темы в профиле и отвергает неизвестные значения', () => {
+  expect(parseTheme('white')).toBe('white')
+  expect(parseTheme('glass')).toBe('glass')
+  expect(parseTheme('black')).toBe('black')
+  expect(parseTheme('graphite')).toBe('graphite')
+  expect(parseTheme('neon')).toBe('graphite')
+  expect(parseTheme(null)).toBe('graphite')
+  for (const theme of ['white', 'glass']) {
+    const source = store({ 'mango.theme': theme })
+    expect(snapshotSettings(source)['mango.theme']).toBe(theme)
+    const target = store({})
+    replaceSettings(target, { 'mango.theme': theme })
+    expect(target.getItem('mango.theme')).toBe(theme)
+  }
+  expect(() => replaceSettings(store({}), { 'mango.theme': 'neon' })).toThrow()
 })

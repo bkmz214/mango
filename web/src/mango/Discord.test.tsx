@@ -62,3 +62,33 @@ it('подхватывает поздний прогресс без playing, в 
   ])
   view.unmount()
 })
+
+it('для скачанного YouTube-трека шлёт публичную обложку YouTube вместо локального 127.0.0.1 с паролем', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true })))
+  const a = document.createElement('audio')
+  Object.defineProperties(a,{paused:{value:false},duration:{value:160}})
+  const view = renderHook(() => useDiscord({current:a}, {
+    key: 's:3qmaN1nu9cpKE3EJqsyPzu', title: 'Khalouni', artist: 'RONI_2Edits', ytId: 'LrbsXCxWQFw',
+    cover: 'http://127.0.0.1:4533/rest/getCoverArt?u=admin&p=SUPERSECRET&id=mf-1&size=300',
+  }, true, true))
+  act(() => { a.dispatchEvent(new Event('playing')) })
+  const last = () => JSON.parse(vi.mocked(hubCall).mock.calls.at(-1)![1]!)
+  expect(last().cover).toBe('https://i.ytimg.com/vi/LrbsXCxWQFw/hqdefault.jpg')
+  expect(JSON.stringify(last())).not.toContain('SUPERSECRET')
+  await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  expect(last().cover).toBe('https://i.ytimg.com/vi/LrbsXCxWQFw/maxresdefault.jpg')
+  view.unmount()
+  vi.unstubAllGlobals()
+})
+
+it('без maxres у YouTube-трека в Discord остаётся hqdefault, а не битая заглушка', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })))
+  const a = document.createElement('audio')
+  Object.defineProperty(a,'paused',{value:false})
+  const view = renderHook(() => useDiscord({current:a}, {key:'yt:OnlyHqVid09',title:'T',cover:api.hubImg('https://i.ytimg.com/vi/OnlyHqVid09/mqdefault.jpg')}, true, true))
+  act(() => { a.dispatchEvent(new Event('playing')) })
+  await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  expect(JSON.parse(vi.mocked(hubCall).mock.calls.at(-1)![1]!).cover).toBe('https://i.ytimg.com/vi/OnlyHqVid09/hqdefault.jpg')
+  view.unmount()
+  vi.unstubAllGlobals()
+})

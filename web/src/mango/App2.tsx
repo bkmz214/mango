@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { VolumeX } from 'lucide-react'
 import { TasteSummary } from './TasteSummary'
 import { DiscordSettings, useDiscord } from './Discord'
+import { parseTheme, type Theme } from './profileSettings'
+import { ytIdFromPath } from './ytCover'
 
 import { WaveLandscape, waveTones } from './WaveLandscape'
 import { alternatives, matchesQuery, matchingArtists, rankSearch, songsOnly } from './smartSearch'
@@ -545,7 +547,7 @@ type Why = {
 }
 import { SearchLists, thematicSongs } from './SearchLists'
 type Item = {
-  key: string; title: string; artist: string; cover?: string; coverLarge?: string; duration?: number
+  key: string; title: string; artist: string; cover?: string; coverLarge?: string; duration?: number; ytId?: string
   ymId?: string; songId?: string; preview?: string; source?: string; reason?: string
   // Ссылка трека SoundCloud: хаб достанет по ней прямой поток (/sc-stream).
   scUrl?: string
@@ -797,7 +799,8 @@ function songToItem(s: Song): Item {
     const ymId = s.id.match(/^cat:ym:(\d+)$/)?.[1]
     return { key: String(s.id), title: s.title || '', artist: s.artist || '', cover: s.cover || '', duration: s.duration, preview: s.preview, source: 'catalog', ymId }
   }
-  return { key: 's:' + s.id, title: s.title || '', artist: s.artist || '', cover: s.coverArt ? coverUrl(s.coverArt) : '', duration: s.duration, songId: s.id, ai: isAiTagged(s) }
+  const ytId = ytIdFromPath(s.path)
+  return { key: 's:' + s.id, title: s.title || '', artist: s.artist || '', cover: s.coverArt ? coverUrl(s.coverArt) : '', duration: s.duration, songId: s.id, ai: isAiTagged(s), ...(ytId ? { ytId } : {}) }
 }
 
 /**
@@ -1527,7 +1530,7 @@ export default function App2() {
   }, [ctxMenu])
   const [crossfade, setCrossfade] = useState<number>(() => { try { return Math.max(0, Math.min(8, Number(localStorage.getItem('mango.crossfade') || 0) || 0)) } catch { return 0 } })
   const [quality, setQuality] = useState<'high' | 'eco'>(() => (localStorage.getItem('mango.quality') === 'eco' ? 'eco' : 'high'))
-  const [theme, setTheme] = useState<'graphite' | 'black'>(() => (localStorage.getItem('mango.theme') === 'black' ? 'black' : 'graphite'))
+  const [theme, setTheme] = useState<Theme>(() => { try { return parseTheme(localStorage.getItem('mango.theme')) } catch { return 'graphite' } })
 
   const [queue, setQueue] = useState<Item[]>([])
   const [idx, setIdx] = useState(0)
@@ -1747,6 +1750,8 @@ export default function App2() {
   const topUpRef = useRef<symbol | null>(null)
   const waveDeadRef = useRef(false)
   const pendingNextRef = useRef(false)
+  const pendingNextTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => clearTimeout(pendingNextTimer.current), [])
   // Соль волны: своя на каждый запуск. Догрузка идёт с той же солью, чтобы
   // порция продолжала ту же волну, а «Обновить» начинает новую.
   const waveSaltRef = useRef(0)
@@ -2028,7 +2033,7 @@ export default function App2() {
   // настройки в localStorage + тема на корне
   useEffect(() => { try { localStorage.setItem('mango.crossfade', String(crossfade)) } catch { /* ignore */ } }, [crossfade])
   useEffect(() => { try { localStorage.setItem('mango.quality', quality) } catch { /* ignore */ } }, [quality])
-  useEffect(() => { try { localStorage.setItem('mango.theme', theme); document.documentElement.dataset.theme = theme } catch { /* ignore */ } }, [theme])
+  useEffect(() => { document.documentElement.dataset.theme = theme; try { localStorage.setItem('mango.theme', theme) } catch { /* ignore */ } }, [theme])
   // акцент: пишем в localStorage и красим корень — переживает перезапуск
   useEffect(() => {
     try { localStorage.setItem('mango.accent', accent) } catch { /* ignore */ }
@@ -2875,9 +2880,10 @@ export default function App2() {
   // Переходим по фактической очереди: вручную добавленный трек имеет приоритет.
   useEffect(() => {
     if (!pendingNextRef.current) return
-    if (!playing || !waveQueue) { pendingNextRef.current = false; return }
+    if (!playing || !waveQueue) { pendingNextRef.current = false; clearTimeout(pendingNextTimer.current); return }
     if (idx + 1 < queue.length) {
       pendingNextRef.current = false
+      clearTimeout(pendingNextTimer.current)
       setIdx(idx + 1)
     }
   }, [playing, waveQueue, idx, queue.length])
@@ -3088,6 +3094,20 @@ export default function App2() {
       // Обычная очередь (плейлист, поиск) по-прежнему встаёт на последнем треке.
       if (waveQueue && !waveDeadRef.current) {
         pendingNextRef.current = true
+        clearTimeout(pendingNextTimer.current)
+        const keyAtWait = current?.key
+        pendingNextTimer.current = window.setTimeout(() => {
+          if (!pendingNextRef.current) return
+          pendingNextRef.current = false
+          if (!playbackIntent.current.playing || srcKeyRef.current !== keyAtWait) return
+          // Хвост очереди так и не догрузился: снимаем флаг ожидания и честно
+          // останавливаемся с кнопкой «Играть», а не сидим на 0:00 с иконкой паузы.
+          attempt.current++
+          clearTimeout(startTimer.current)
+          clearTimeout(retryTimer.current)
+          setPlaying(false)
+          setNote('Не удалось догрузить волну. Нажмите «Играть», чтобы повторить')
+        }, 10000)
         setPlaying(true)
         void topUpWave()
         return
@@ -4545,7 +4565,7 @@ export default function App2() {
                   style={{ '--wave-tone': tone[0], '--wave-glow': tone[1] } as React.CSSProperties}>
                   <WaveLandscape playing={playing && !big} tone={tone} audio={audio} meter={waveMeter} />
                   <div className="landscape-sleeve" key={featured?.key}>
-                    <Cover large src={featured?.coverLarge || featured?.cover} alternatives={[featured?.cover]} onWaveLoad={paintWave} fallback={<svg viewBox="0 0 500 500">{Array.from({length:23}, (_, i) => <path key={i} transform={`translate(250 250) rotate(${i*360/23})`} fill="#12111d" d="M8 15Q110 -90 292 12L133 -5Z" />)}</svg>} />
+                    <Cover large src={featured?.coverLarge || featured?.cover} ytId={featured?.ytId} alternatives={[featured?.cover]} onWaveLoad={paintWave} fallback={<svg viewBox="0 0 500 500">{Array.from({length:23}, (_, i) => <path key={i} transform={`translate(250 250) rotate(${i*360/23})`} fill="#12111d" d="M8 15Q110 -90 292 12L133 -5Z" />)}</svg>} />
                   </div>
                 </div>
                 <div className="landscape-info">
@@ -5486,6 +5506,8 @@ export default function App2() {
               <div className="seg">
                 <button className={'seg-btn' + (theme === 'graphite' ? ' on' : '')} onClick={() => setTheme('graphite')}>Графит</button>
                 <button className={'seg-btn' + (theme === 'black' ? ' on' : '')} onClick={() => setTheme('black')}>Чёрная</button>
+                <button className={'seg-btn' + (theme === 'white' ? ' on' : '')} onClick={() => setTheme('white')}>Белая</button>
+                <button className={'seg-btn' + (theme === 'glass' ? ' on' : '')} onClick={() => setTheme('glass')}>Стеклянная</button>
               </div>
             </div>
             <div className="set-row">
@@ -5834,7 +5856,7 @@ export default function App2() {
                   </div>
                 </div>
               ) : (
-                <div className="big-art"><Cover large src={current?.coverLarge || current?.cover} alternatives={[current?.cover]} /></div>
+                <div className="big-art"><Cover large src={current?.coverLarge || current?.cover} ytId={current?.ytId} alternatives={[current?.cover]} /></div>
               )}
               <div className="big-title">{current?.title || 'ничего не играет'}</div>
               <div className="big-artist"><ArtistLinks artist={current?.artist || ''} visit={setArtistPage} /></div>

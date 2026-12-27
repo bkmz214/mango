@@ -114,3 +114,28 @@ it('без явного fallback показывает аккуратную за�
   broken.rerender(<Cover src="https://example.org/next.jpg" />)
   expect(broken.container.querySelector('img')?.getAttribute('src')).toBe('https://example.org/next.jpg')
 })
+
+
+it('крупная YouTube-обложка берёт maxres только при наличии, иначе hqdefault с фолбэком на исходник', async () => {
+  const id = 'YtTestMax01'
+  const orig = api.hubImg(`https://i.ytimg.com/vi/${id}/mqdefault.jpg`)
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true })))
+  const { container, rerender } = render(<Cover large src={orig} />)
+  await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe(api.hubImg(`https://i.ytimg.com/vi/${id}/maxresdefault.jpg`)))
+
+  const noMaxId = 'YtNoMax0002'
+  const origNoMax = api.hubImg(`https://i.ytimg.com/vi/${noMaxId}/mqdefault.jpg`)
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })))
+  rerender(<Cover large src={origNoMax} />)
+  await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe(api.hubImg(`https://i.ytimg.com/vi/${noMaxId}/hqdefault.jpg`)))
+  fireEvent.error(container.querySelector('img')!)
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(origNoMax)
+})
+
+it('крупная обложка скачанного трека с явным ytId тоже получает maxres', async () => {
+  const id = 'YtPropId003'
+  const local = 'http://127.0.0.1:4533/rest/getCoverArt?id=mf-1&size=300'
+  vi.stubGlobal('fetch', vi.fn(async (u: unknown) => String(u).includes('/getCoverArt') ? { ok: false } : { ok: true }))
+  const { container } = render(<Cover large src={local} ytId={id} />)
+  await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe(api.hubImg(`https://i.ytimg.com/vi/${id}/maxresdefault.jpg`)))
+})

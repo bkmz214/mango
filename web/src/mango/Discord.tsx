@@ -1,6 +1,6 @@
 import { useEffect, type RefObject } from 'react'
 import { HUB_BASE, hubCall } from '../api'
-
+import { trackYtId, ytCoverUrl, ytHasMaxres } from './ytCover'
 // Плеер использует локальный прокси, а Discord нужен адрес исходной картинки.
 function artwork(src = '') {
   const prefix = HUB_BASE + '/img?u='
@@ -9,13 +9,16 @@ function artwork(src = '') {
 }
 
 const clientId = '1585356535180169228'
-type Track = {key:string; title:string; artist?:string; cover?:string; duration?:number}
+type Track = {key:string; title:string; artist?:string; cover?:string; coverLarge?:string; ytId?:string; path?:string; duration?:number}
 
 export function useDiscord(audio:RefObject<HTMLAudioElement|null>, track:Track|null|undefined, playing:boolean, enabled:boolean) {
   useEffect(()=>{
     const a = audio.current
     if (!a || !track || !playing || !enabled) return
     let active = false
+    const ytId = trackYtId(track)
+    let cover = ytId ? ytCoverUrl(ytId, 'hqdefault') : (artwork(track.cover) || artwork(track.coverLarge))
+    let cancelled = false
     const post = (body:object) => { void hubCall('/api/discord', JSON.stringify(body)).catch(()=>{}) }
     const clear = () => {
       if (active) post({clear:true})
@@ -23,9 +26,14 @@ export function useDiscord(audio:RefObject<HTMLAudioElement|null>, track:Track|n
     }
     const sync = () => {
       if (!active || a.paused || a.ended || a.seeking) return
-      post({clientId,title:track.title,artist:track.artist || '',cover:artwork(track.cover),
+      post({clientId,title:track.title,artist:track.artist || '',cover,
         position:a.currentTime, duration:Number.isFinite(a.duration) ? a.duration : track.duration || 0})
     }
+    if (ytId) void ytHasMaxres(ytId).then(ok => {
+      if (cancelled || !ok) return
+      cover = ytCoverUrl(ytId, 'maxresdefault')
+      sync()
+    })
     const start = () => { active = true; sync() }
     let previous = a.currentTime
     const progress = () => {
@@ -38,11 +46,12 @@ export function useDiscord(audio:RefObject<HTMLAudioElement|null>, track:Track|n
     if (!a.paused && a.readyState >= 3 && a.currentTime > 0) start()
     const timer = window.setInterval(sync,25000)
     return ()=>{
+      cancelled = true
       window.clearInterval(timer)
       for (const [name,handler] of Object.entries(handlers)) a.removeEventListener(name,handler)
       clear()
     }
-  },[audio,track?.key,track?.artist,track?.title,track?.cover,playing,enabled])
+  },[audio,track?.key,track?.artist,track?.title,track?.cover,track?.coverLarge,playing,enabled])
 }
 
 export function DiscordSettings({enabled,change}:{enabled:boolean;change:(value:boolean)=>void}) {

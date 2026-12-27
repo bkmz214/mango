@@ -512,7 +512,7 @@ export async function ytSearch(q, limit = 8) {
     url: 'https://www.youtube.com/watch?v=' + j.id,
     title: j.title || '',
     artist: j.uploader || j.channel || '',
-    cover: 'https://i.ytimg.com/vi/' + j.id + '/mqdefault.jpg',
+    cover: 'https://i.ytimg.com/vi/' + j.id + '/hqdefault.jpg',
     duration: Math.round(j.duration || 0),
     explicit: 0,
     source: 'youtube',
@@ -550,25 +550,37 @@ export async function scSearch(q, limit = 6, timeout = 45000) {
 }
 
 
+export function ytCoverFallbacks(url) {
+  const m = /^https?:\/\/i\d*\.ytimg\.com\/(?:vi|vi_webp)\/([A-Za-z0-9_-]{11})(?:\/|$)/i.exec(String(url || ''))
+  return m ? [
+    'https://i.ytimg.com/vi/' + m[1] + '/maxresdefault.jpg',
+    'https://i.ytimg.com/vi/' + m[1] + '/hqdefault.jpg',
+  ] : []
+}
+
 async function fetchCover(url, base) {
   if (!url) return null
-  try {
-    const link = String(url)
-    if (!/^https?:\/\//i.test(link)) return null
-    const r = await fetch(link, {
-      signal: AbortSignal.timeout(8000),
-      headers: { 'User-Agent': 'MangoMusic/0.1' },
-    })
-    if (!r.ok) return null
-    const len = Number(r.headers.get('content-length') || 0)
-    if (len > 2 * 1024 * 1024) return null
-    const buf = Buffer.from(await r.arrayBuffer())
-    if (!buf.length || buf.length > 2 * 1024 * 1024) return null
-    fs.mkdirSync(STAGING, { recursive: true })
-    const file = path.join(STAGING, base + '-cover.jpg')
-    fs.writeFileSync(file, buf)
-    return file
-  } catch { return null }
+  const link = String(url)
+  if (!/^https?:\/\//i.test(link)) return null
+  const candidates = [...new Set([...ytCoverFallbacks(link), link])]
+  for (const target of candidates) {
+    try {
+      const r = await fetch(target, {
+        signal: AbortSignal.timeout(8000),
+        headers: { 'User-Agent': 'MangoMusic/0.1' },
+      })
+      if (!r.ok) continue
+      const len = Number(r.headers.get('content-length') || 0)
+      if (len > 2 * 1024 * 1024) continue
+      const buf = Buffer.from(await r.arrayBuffer())
+      if (!buf.length || buf.length > 2 * 1024 * 1024) continue
+      fs.mkdirSync(STAGING, { recursive: true })
+      const file = path.join(STAGING, base + '-cover.jpg')
+      fs.writeFileSync(file, buf)
+      return file
+    } catch { /* следующий вариант */ }
+  }
+  return null
 }
 
 async function embedCover(mp3, coverFile, meta) {

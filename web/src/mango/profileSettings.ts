@@ -1,5 +1,10 @@
 type SettingsStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
+export type Theme = 'graphite' | 'black' | 'white' | 'glass'
+const themeNames: readonly string[] = ['graphite', 'black', 'white', 'glass']
+export function parseTheme(value: unknown): Theme {
+  return typeof value === 'string' && themeNames.includes(value) ? value as Theme : 'graphite'
+}
 const range = (min: number, max: number) => (value: string) =>
   /^\d+(?:\.\d+)?$/.test(value) && Number(value) >= min && Number(value) <= max
 
@@ -9,7 +14,7 @@ function strings(value: string) {
 }
 
 const checks: Record<string, (value: string) => boolean> = {
-  'mango.theme': v => v === 'graphite' || v === 'black',
+  'mango.theme': v => themeNames.includes(v),
   'mango.quality': v => v === 'high' || v === 'eco',
   'mango.pre': range(0.2, 2),
   'mango.eq': value => {

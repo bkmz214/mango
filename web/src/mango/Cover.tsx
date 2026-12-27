@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { coverUrl, playlistSongs, type Song } from '../api'
-
+import { coverUrl, hubImg, playlistSongs, type Song } from '../api'
+import { trackYtId, ytCoverUrl, ytHasMaxres } from './ytCover'
 // Navidrome 0.63.2 отдаёт resources/{album,artist}-placeholder.webp с HTTP 200
 // без изменения размера. Сравниваем именно файл, а не цвет или размеры обложки.
 const placeholders = new Map([
@@ -53,7 +53,7 @@ function largeSources(src: string): string[] {
   } catch { return [] }
 }
 
-type Props = { src?: string; large?: boolean; fallback?: ReactNode; songs?: readonly Song[]; alternatives?: readonly (string | undefined)[]; onWaveLoad?: (image: HTMLImageElement) => void }
+type Props = { src?: string; large?: boolean; fallback?: ReactNode; songs?: readonly Song[]; alternatives?: readonly (string | undefined)[]; onWaveLoad?: (image: HTMLImageElement) => void; ytId?: string }
 
 const defaultFallback = (
   <span className="cover-fallback" aria-hidden="true">
@@ -65,14 +65,26 @@ const defaultFallback = (
   </span>
 )
 
-export function Cover({ src, large, songs, alternatives, fallback, onWaveLoad }: Props) {
+export function Cover({ src, large, songs, alternatives, fallback, onWaveLoad, ytId }: Props) {
   const url = src?.trim() || ''
+  const youtubeId = ytId || trackYtId({ cover: url })
+  const [hasMaxres, setHasMaxres] = useState(false)
+  useEffect(() => {
+    setHasMaxres(false)
+    if (!large || !youtubeId) return
+    let live = true
+    void ytHasMaxres(youtubeId).then(ok => { if (live) setHasMaxres(ok) })
+    return () => { live = false }
+  }, [large, youtubeId])
   const fb = fallback === undefined ? defaultFallback : fallback
   if (url.startsWith('http://127.0.0.1:4540/playlist-cover?')) {
     return <PlaylistCover key={url} src={url} songs={songs} fallback={fb} onWaveLoad={onWaveLoad} />
   }
+  const ytSources = large && youtubeId
+    ? (hasMaxres ? [ytCoverUrl(youtubeId, 'maxresdefault')] : []).concat(ytCoverUrl(youtubeId, 'hqdefault')).map(hubImg)
+    : []
   const preview = large ? alternatives?.find(s => !!s && s !== url) || url : ''
-  return <Images urls={[...large ? largeSources(url) : [], url, ...alternatives || []]} preview={preview} fallback={fb} onWaveLoad={onWaveLoad} />
+  return <Images urls={[...ytSources, ...(large ? largeSources(url) : []), url, ...alternatives || []]} preview={preview} fallback={fb} onWaveLoad={onWaveLoad} />
 }
 
 function PlaylistCover({ src, songs, fallback, onWaveLoad }: Props & { src: string }) {

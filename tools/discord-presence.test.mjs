@@ -61,6 +61,16 @@ test('catalog Deezer cover reaches Discord and does not stick to the next track'
   assert.equal(s.frames.at(-1)[1].args.activity.assets,undefined)
 })
 
+
+test('YouTube canonical maxres and hqdefault covers reach Discord', t => {
+  const [s] = setup(t)
+  s.emit('data', ready)
+  for (const cover of ['https://i.ytimg.com/vi/LrbsXCxWQFw/maxresdefault.jpg', 'https://i9.ytimg.com/vi/LrbsXCxWQFw/hqdefault.jpg']) {
+    updateDiscord({ ...song, cover })
+    assert.deepEqual(s.frames.at(-1)[1].args.activity.assets, { large_image: cover })
+  }
+})
+
 test('no local or private artwork; refresh extends 65s expiry', t => {
   const [s] = setup(t)
   s.emit('data',ready)
