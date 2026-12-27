@@ -7,6 +7,8 @@ import { promisify } from 'node:util'
 import { cfg } from './config.mjs'
 import { readYmToken, verifyBySound } from './track-verify.mjs'
 import { checkDownloaded } from './import-gate.mjs'
+import { scSearchDirect, getScClientId } from './sc-direct.mjs'
+import { nodeJsRuntimeArgs } from './node-runtime.mjs'
 
 const run = promisify(execFile)
 // Пути и бинари — из настроек: data/config.json, env или автопоиск (tools/config.mjs).
@@ -22,10 +24,7 @@ const PY = C.paths.python || 'python'
 // и 403). deno включён по умолчанию, но его нет — передаём тот node, что
 // запустил хаб. Проверено: с этим флагом yt-dlp пишет «[jsc:node] Solving
 // JS challenges using node», без него — «No supported JavaScript runtime».
-const JS_RUNTIME = (() => {
-  const exe = String(process.execPath || '')
-  return /node(\.exe)?$/i.test(exe) ? ['--js-runtimes', 'node:' + exe] : []
-})()
+const JS_RUNTIME = nodeJsRuntimeArgs()
 const YM_TOKEN_FILE = C.paths.ymToken
 import { recoverPlaylist, playlistPath, sameRecording, transferSuffix } from './ym-transfer.mjs'
 const YM_API = 'https://api.music.yandex.net'
@@ -520,11 +519,23 @@ export async function ytSearch(q, limit = 8) {
 }
 
 export async function scSearch(q, limit = 6, timeout = 45000) {
+  // Быстрый путь без Python: api-v2.soundcloud.com с client_id из JS-бандлов (~0.3 с
+  // вместо 4–9 с и падений «Unable to extract client id» у yt-dlp). Если сам API
+  // ответил (даже пусто) — не тратим ещё 6 с на запуск yt-dlp с тем же поиском.
+  const directTimeout = Math.max(1200, Math.min(timeout - 1500, 6000))
+  try {
+    return await scSearchDirect(q, { limit, timeoutMs: directTimeout, splitScTitle })
+  } catch (e) {
+    console.log('[sc-search] прямой API недоступен, fallback yt-dlp:', String(e?.message || e).slice(0, 100))
+  }
+  const clientId = await getScClientId({ timeoutMs: 4000 }).catch(() => '')
+  const pyOpts = 'quiet=True, no_warnings=True, cachedir=False, extract_flat=True, skip_download=True, socket_timeout=3, extractor_retries=0, retries=0' +
+    (clientId ? ", extractor_args={'soundcloud': {'client_id': [" + JSON.stringify(clientId) + "]}}" : '')
   const { stdout } = await run(PY, [
     // Берём только выдачу: обработка каждой обложки может исчерпать весь таймаут.
     '-X', 'utf8', '-c', [
       'import json, sys, yt_dlp',
-      'with yt_dlp.YoutubeDL(dict(quiet=True, no_warnings=True, cachedir=False, extract_flat=True, skip_download=True, socket_timeout=3, extractor_retries=0, retries=0)) as y:',
+      'with yt_dlp.YoutubeDL(dict(' + pyOpts + ')) as y:',
       '    result = y.extract_info(sys.argv[1], download=False, process=False)',
       '    for row in result["entries"]:',
       '        if row and row.get("id"): print(json.dumps({k:row.get(k) for k in ("id","uploader","title","duration","url","thumbnails")}))',

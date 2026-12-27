@@ -82,4 +82,60 @@ it('CSS: белая тема объявляет светлые токены, с�
   expect(whiteBlock).not.toContain('#fff7ed')
   expect(css).toMatch(/\[data-theme="glass"\]\s+body\s*\{/)
   expect(css).toMatch(/\[data-theme="glass"\][^{}]*\{[^}]*backdrop-filter:\s*blur/)
+  expect(css).toMatch(/\[data-theme="glass"\][^{}]*\{[^}]*backdrop-filter:\s*blur/)
+})
+
+it('CSS + окно: «Стеклянная» реально пропускает рабочий стол сквозь окно, остальные темы остаются непрозрачными', () => {
+  const css = readFileSync('src/mango/tokens.css', 'utf8')
+  const rust = readFileSync('src-tauri/src/lib.rs', 'utf8')
+
+  // Нативное окно должно позволять WebView2 быть прозрачным, иначе alpha-фоны рисуются поверх чёрной заливки.
+  expect(rust).toMatch(/WebviewWindowBuilder::new\(app, "main"[\s\S]{0,500}?\.transparent\(true\)/)
+
+  // У html в стекле полупрозрачная вуаль (альфа между 0 и 1): нижний слой окна не закрывает рабочий стол и не глотает его в чёрный.
+  const glassRoot = css.match(/:root\[data-theme="glass"\]\s*\{([^}]*)\}/)?.[1] || ''
+  const bgMatch = glassRoot.match(/background-color:\s*rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)/)
+  expect(bgMatch, 'html в стекле должен иметь rgba-фон').toBeTruthy()
+  const alpha = Number(bgMatch![1])
+  expect(alpha).toBeGreaterThan(0.05)
+  expect(alpha).toBeLessThan(0.5)
+
+  // body не закрашивает окно сплошным цветом, aurora-градиенты тоже только полупрозрачная подсветка.
+  const glassBody = css.match(/\[data-theme="glass"\]\s+body\s*\{([^}]*)\}/)?.[1] || ''
+  expect(glassBody).toMatch(/background-color:\s*transparent/)
+  expect(glassBody).not.toMatch(/background-color:\s*#/)
+
+  // Остальные темы обязаны красить корень непрозрачно — они работают в том же нативном окне с transparent(true).
+
+  expect(css).toMatch(/html:not\(\[data-theme="glass"\]\)\s*\{[^}]*background-color:\s*var\(--bg\)/)
+})
+
+it('CSS: обложки без картинки не складывают две ноты из разных фонов (чистый fallback без default-cover.jpg)', () => {
+  const css = readFileSync('src/mango/tokens.css', 'utf8')
+  expect(css).not.toContain('default-cover.jpg')
+  const fb = css.match(/\.cover-fallback\s*\{([^}]*)\}/)?.[1] || ''
+  expect(fb).toMatch(/background:\s*var\(--card\)/)
+  expect(fb).toMatch(/border-radius:\s*inherit/)
+  expect(fb).not.toContain('color-mix')
+})
+
+it('CSS: в белой теме переключатели кнопок, активная вкладка импорта и поля ввода контрастны (не #0003 на белом)', () => {
+  const css = readFileSync('src/mango/tokens.css', 'utf8')
+  const ytc = readFileSync('src/mango/YouTubeImport.css', 'utf8')
+  expect(ytc).toContain('.yt-tabs')
+  // Тёмные rgba-заливки #0003/#0002 на белой теме должны быть перекрыты явными светлыми фонами.
+  expect(css).toMatch(/\[data-theme="white"\]\s+\.seg\s*\{[^}]*background:\s*#e/i)
+  const segOn = css.match(/\[data-theme="white"\]\s+\.seg-btn\.on,[^{]*\{([^}]*)\}/)?.[1] || ''
+  expect(segOn).toMatch(/box-shadow/)
+  const ytTabs = css.match(/\[data-theme="white"\]\s+\.yt-tabs\s*\{([^}]*)\}/)?.[1] || ''
+  expect(ytTabs).toMatch(/background:\s*#e/i)
+  expect(ytTabs).not.toContain('#0003')
+  const ytOn = css.match(/\[data-theme="white"\]\s+\.yt-import\s+\.yt-tabs\s+button\[aria-pressed="true"\]\s*\{([^}]*)\}/)?.[1] || ''
+  expect(ytOn).toMatch(/background:\s*#ffffff/i)
+  expect(ytOn).toMatch(/font-weight:/)
+  const ytInput = css.match(/\[data-theme="white"\]\s+\.yt-import\s+input:not\(\[type=checkbox\]\)\s*\{([^}]*)\}/)?.[1] || ''
+  expect(ytInput).toMatch(/background:\s*#ffffff/i)
+  expect(ytInput).toMatch(/color-scheme:\s*light/)
+  const aiSwitch = css.match(/\[data-theme="white"\]\s+\.ai-switch\s*\{([^}]*)\}/)?.[1] || ''
+  expect(aiSwitch).toBeTruthy()
 })

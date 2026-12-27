@@ -39,8 +39,11 @@ function fail(msg) {
 /** PATH с cargo: из чистой оболочки его иначе не найти. */
 function buildEnv() {
   const env = { ...process.env }
+  // На Windows ключ в process.env — «Path»: у разложенного объекта env.PATH был undefined,
+  // и новый ключ «PATH» перекрывал «Path» значением «.cargo\bin;undefined» (npm пропадал из PATH).
+  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'Path'
   const cargoHome = path.join(process.env.USERPROFILE || '', '.cargo', 'bin')
-  if (fs.existsSync(cargoHome)) env.PATH = cargoHome + path.delimiter + env.PATH
+  if (fs.existsSync(cargoHome)) env[pathKey] = cargoHome + path.delimiter + (env[pathKey] || '')
   return env
 }
 

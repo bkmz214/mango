@@ -29,11 +29,25 @@ for _stream in (sys.stdout, sys.stdin, sys.stderr):
     except (AttributeError, ValueError):  # старый Python или уже перенастроен
         pass
 
+def _node_js_runtimes():
+    """node.exe для yt-dlp: в установке его может не быть на PATH процесса."""
+    import os
+    import shutil
+    cand = os.environ.get('YT_NODE_BIN') or os.environ.get('MANGO_NODE_BIN') or shutil.which('node')
+    if not cand:
+        for p in (r'C:\Program Files\nodejs\node.exe', os.path.join(os.path.dirname(sys.executable), 'node.exe')):
+            if os.path.exists(p):
+                cand = p
+                break
+    return {'node': {'path': cand}} if cand else {}
+
+
 OPTS = {
     'quiet': True,
     'no_warnings': True,
     'noplaylist': True,
     'format': 'bestaudio[ext=m4a]/bestaudio',
+    'js_runtimes': _node_js_runtimes(),
 }
 
 ydl = yt_dlp.YoutubeDL(OPTS)

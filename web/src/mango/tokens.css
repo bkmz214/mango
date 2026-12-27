@@ -45,6 +45,8 @@ body {
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
+/* У окон с transparent(true) остальные темы обязаны непрозрачно красить сам корень (html), а не только body. */
+html:not([data-theme="glass"]) { background-color: var(--bg); }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 input { font: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -489,7 +491,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .src-panel-foot { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(var(--wl,255,255,255),.06); font-size: 11.5px; color: var(--txt-3); }
 .card-art {
   width: 100%; aspect-ratio: 1/1; border-radius: 14px;
-  background: var(--card-hi) url("/default-cover.jpg") center/cover no-repeat;
+  background: var(--card-hi);
   transition: transform var(--dur-2) var(--ease), filter var(--dur-2) var(--ease);
 }
 .card:hover .card-art { filter: brightness(1.06); transform: translateY(-4px); }
@@ -533,7 +535,7 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 .track:hover { background: rgba(var(--wl,255,255,255),.055); }
 .track-num { width: 22px; font-size: 12.5px; color: var(--txt-3); text-align: right; flex: none; }
-.cover { width: 46px; height: 46px; border-radius: 10px; flex: none; background: var(--card-hi) url("/default-cover.jpg") center/cover no-repeat; }
+.cover { width: 46px; height: 46px; border-radius: 10px; flex: none; background: var(--card-hi); }
 .track-main { flex: 1; min-width: 0; }
 .track-title { font-size: 14.5px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .track-sub { font-size: 12.5px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -577,7 +579,7 @@ button:focus:not(:focus-visible) { outline: none; }
 }
 .now { display: flex; align-items: center; gap: 13px; min-width: 0; }
 .now-info { min-width: 0; flex: 1; }
-.now-cover { width: 52px; height: 52px; border-radius: 9px; flex: none; background: var(--card-hi) url("/default-cover.jpg") center/cover no-repeat; }
+.now-cover { width: 52px; height: 52px; border-radius: 9px; flex: none; background: var(--card-hi); }
 .now-title { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .now-sub { font-size: 12.5px; color: var(--txt-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -1038,7 +1040,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .side-pin.on .side-pin-main:hover { color: #140a04; }
 .side-pin-art {
   width: 24px; height: 24px; flex: none; border-radius: 7px;
-  background: var(--card-hi) url("/default-cover.jpg") center/cover no-repeat;
+  background: var(--card-hi);
   box-shadow: inset 0 0 0 1px rgba(var(--wl,255,255,255),.07);
 }
 .side-pin-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1090,7 +1092,7 @@ button:focus:not(:focus-visible) { outline: none; }
 .pl-hero-art .pl-mono { font-size: 58px; }
 .song-hero-art {
   width: 176px; height: 176px; flex: none; border-radius: 14px;
-  background: var(--card-hi) url("/default-cover.jpg") center/cover no-repeat;
+  background: var(--card-hi);
   box-shadow: 0 22px 48px -22px rgba(0,0,0,.9);
 }
 .pl-hero-info, .song-hero-info { min-width: 0; padding-bottom: 4px; }
@@ -1445,7 +1447,7 @@ button.now-cover[disabled] { cursor: default; }
 .shell .player { background:var(--bg); border-color:var(--rule); box-shadow:none; }
 .shell .play-btn, .shell .big-btn.hi, .shell .btn-primary { background:var(--wave-tone); color:var(--accent-ink,#141317); }
 .shell .player { --wave-tone: var(--accent); }
-.shell .big-art { border-radius:9%; box-shadow:0 16px 47px #0009; background-image:url('/default-cover.jpg'); }
+.shell .big-art { border-radius:9%; box-shadow:0 16px 47px #0009; background-color:var(--card-hi); }
 .shell .player .now .mini-artists { display:flex; gap:0; overflow-x:auto; scrollbar-width:none; max-width:100%; white-space:nowrap; }
 .artist-link { display:inline-block; max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere; }
 .mini-artists .artist-link { flex:none; white-space:pre; max-width:none; }
@@ -1610,7 +1612,8 @@ body:has(.big) .update-pill,body:has(.onb) .update-pill { display:none; }
 @keyframes settingsFade { from { opacity:0 } to { opacity:1 } }
 .set-status { display:flex; flex-wrap:wrap; gap:6px 18px; padding:10px var(--settings-gutter); border-bottom:1px solid var(--rule); }
 .set-status .dot-row { margin:0; }
-.cover-fallback { width:100%; height:100%; display:grid; place-items:center; color:var(--txt-2); background:color-mix(in srgb,var(--card) 88%,white); }
+.cover-fallback { width:100%; height:100%; box-sizing:border-box; border-radius:inherit; display:grid; place-items:center; color:var(--txt-2); background:var(--card); }
+[data-theme="glass"] .cover-fallback { background:rgba(32,28,56,.82); }
 .landscape-brand { display:flex; align-items:center; justify-content:space-between; padding:18px 0 20px; border-bottom:1px solid var(--rule); }
 .landscape-brand small { font-size:14px; color:var(--txt-2); }
 .landscape { position:relative; isolation:isolate; display:flex; align-items:center; min-height:clamp(340px,46vh,460px); padding:28px 0; }
@@ -1755,11 +1758,27 @@ body:has(.big) .update-pill,body:has(.onb) .update-pill { display:none; }
 [data-theme="white"] .shell .track, [data-theme="white"] .set-fold, [data-theme="white"] .set-row { border-color: rgba(28,22,14,.09); }
 [data-theme="white"] .hero { background: linear-gradient(115deg, rgba(255,122,61,.14), rgba(255,176,32,.07) 46%, #ffffff 100%); border-color: rgba(28,22,14,.1); }
 [data-theme="white"] .hero-art { box-shadow: 0 20px 40px -22px rgba(60,35,5,.28); }
-[data-theme="white"] .seg-btn.on, [data-theme="white"] .wave-seg.on { background: color-mix(in srgb, var(--accent) 16%, #fff); color: color-mix(in srgb, var(--accent) 70%, #2b1400); }
+[data-theme="white"] .seg { background: #ece8e0; border: 1px solid rgba(28,22,14,.12); }
+[data-theme="white"] .seg-btn:hover, [data-theme="white"] .wave-seg:hover { color: #1d1915; }
+[data-theme="white"] .seg-btn.on, [data-theme="white"] .wave-seg.on { background: #ffffff; color: color-mix(in srgb, var(--accent) 62%, #1d1915); font-weight: 600; box-shadow: 0 1px 4px rgba(28,22,14,.14), 0 0 0 1px color-mix(in srgb, var(--accent) 38%, rgba(28,22,14,.12)); }
+[data-theme="white"] .ai-switch { background: rgba(28,22,14,.2); box-shadow: inset 0 0 0 1px rgba(28,22,14,.12); }
+[data-theme="white"] .ai-switch::after { background: #ffffff; box-shadow: 0 1px 3px rgba(28,22,14,.28); }
+[data-theme="white"] .ai-toggle.on .ai-switch { background: var(--accent); }
+[data-theme="white"] .ai-toggle.on .ai-switch::after { background: #ffffff; }
+[data-theme="white"] .yt-tabs { background: #ece8e0; border: 1px solid rgba(28,22,14,.12); }
+[data-theme="white"] .yt-tabs button { color: #4d463d; }
+[data-theme="white"] .yt-tabs button:hover { background: rgba(255,255,255,.65); }
+[data-theme="white"] .yt-import .yt-tabs button[aria-pressed="true"] { background: #ffffff; color: color-mix(in srgb, var(--accent) 62%, #1d1915); font-weight: 600; box-shadow: 0 1px 4px rgba(28,22,14,.16), 0 0 0 1px color-mix(in srgb, var(--accent) 38%, rgba(28,22,14,.12)); }
+[data-theme="white"] .yt-import input:not([type=checkbox]) { background: #ffffff; border-color: rgba(28,22,14,.24); color: var(--txt); color-scheme: light; }
+[data-theme="white"] .yt-import textarea, [data-theme="white"] .yt-import select { background: #ffffff; border-color: rgba(28,22,14,.24); color: var(--txt); color-scheme: light; }
+[data-theme="white"] .yt-choices { background: #faf8f4; }
+[data-theme="white"] .yt-tag { color: #8a4b12; background: rgba(255,190,110,.18); border-color: rgba(180,100,20,.28); }
+[data-theme="white"] .yt-import .yt-match[data-review="false"] { color: #1e6b34; }
 [data-theme="white"] .settings-panel .set-group, [data-theme="white"] .set-fold[open] > summary { color: color-mix(in srgb, var(--accent) 72%, #2b1400); }
 [data-theme="white"] .trend-tag, [data-theme="white"] .ai-toggle.on { color: color-mix(in srgb, var(--accent) 78%, #2b1400); }
 [data-theme="white"] .ghost-btn:hover, [data-theme="white"] .round:hover { color: var(--txt); }
-[data-theme="white"] .settings-panel input[role=switch] { background: rgba(28,22,14,.18); color: #ffffff; }
+[data-theme="white"] .settings-panel input[role=switch] { background: rgba(28,22,14,.3); color: #ffffff; }
+[data-theme="white"] .settings-panel input[role=switch]::before { box-shadow: 0 1px 3px rgba(0,0,0,.28); }
 [data-theme="white"] .settings-panel input[role=switch]:checked { background: var(--accent); color: var(--accent-ink,#141317); }
 [data-theme="white"] .searchbox input::placeholder { color: #8d857b; }
 [data-theme="white"] .update-pill { background: rgba(255,255,255,.95); }
@@ -1771,6 +1790,8 @@ body:has(.big) .update-pill,body:has(.onb) .update-pill { display:none; }
 /* ── Тема «Стеклянная»: аврора-градиенты и матовые стеклянные панели (glassmorphism) ── */
 :root[data-theme="glass"] {
   color-scheme: dark;
+  /* Непрозрачный для CSS холст (alpha > 0), но сквозной для окна: WebView2 показывает рабочий стол сквозь эту вуаль. */
+  background-color: rgba(16, 14, 28, .45);
   --bg: #191630; --bg-2: rgba(38,32,68,.5); --bg-3: rgba(56,48,96,.58);
   --card: rgba(38,32,68,.48); --card-hi: rgba(62,52,104,.56);
   --line: rgba(255,255,255,.13); --line-2: rgba(255,255,255,.22);
@@ -1782,20 +1803,20 @@ body:has(.big) .update-pill,body:has(.onb) .update-pill { display:none; }
   --shadow: 0 28px 70px -24px rgba(5,3,18,.65);
 }
 [data-theme="glass"] body {
-  background-color: #14112a;
+  background-color: transparent;
   background-image:
-    radial-gradient(1000px 640px at 10% 6%, rgba(255,154,61,.5), transparent 66%),
-    radial-gradient(920px 680px at 90% 10%, rgba(139,92,246,.48), transparent 68%),
-    radial-gradient(920px 620px at 60% 98%, rgba(236,72,153,.36), transparent 66%),
-    radial-gradient(760px 540px at 8% 88%, rgba(56,189,248,.32), transparent 66%);
+    radial-gradient(1000px 640px at 10% 6%, rgba(255,154,61,.2), transparent 66%),
+    radial-gradient(920px 680px at 90% 10%, rgba(139,92,246,.18), transparent 68%),
+    radial-gradient(920px 620px at 60% 98%, rgba(236,72,153,.12), transparent 66%),
+    radial-gradient(760px 540px at 8% 88%, rgba(56,189,248,.1), transparent 66%);
   background-attachment: fixed;
 }
 [data-theme="glass"] .shell { --paper: #f8f5ff; --card: rgba(38,32,68,.48); --card-hi: rgba(62,52,104,.56); --txt-2: #d2cbe8; --txt-3: #a59cc2; --rule: rgba(255,255,255,.14); background: transparent; }
 [data-theme="glass"] .shell .side, [data-theme="glass"] .shell .player {
-  background: linear-gradient(160deg, rgba(255,255,255,.06), rgba(255,255,255,.015)), rgba(20,17,42,.48);
+  background: linear-gradient(160deg, rgba(255,255,255,.07), rgba(255,255,255,.02)), rgba(18,16,32,.44);
   backdrop-filter: blur(30px) saturate(175%); -webkit-backdrop-filter: blur(30px) saturate(175%);
 }
-[data-theme="glass"] .shell .searchbox, [data-theme="glass"] .shell .field { background: rgba(255,255,255,.08); backdrop-filter: blur(20px) saturate(150%); -webkit-backdrop-filter: blur(20px) saturate(150%); }
+[data-theme="glass"] .shell .searchbox, [data-theme="glass"] .shell .field { background: rgba(16,14,28,.34); backdrop-filter: blur(20px) saturate(150%); -webkit-backdrop-filter: blur(20px) saturate(150%); }
 [data-theme="glass"] :is(.settings-panel,.src-panel,.eq-panel,.dl-panel,.ctx-menu,.why-panel,.sugg,.setup-card,.queue-panel,.pick-menu) {
   background: linear-gradient(150deg, rgba(255,255,255,.09), rgba(255,255,255,.025)), rgba(25,20,46,.84);
   backdrop-filter: blur(34px) saturate(185%); -webkit-backdrop-filter: blur(34px) saturate(185%);

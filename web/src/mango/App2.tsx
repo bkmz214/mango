@@ -531,6 +531,7 @@ import {
 import Onboarding, { type OnboardingChoice } from './Onboarding'
 import { initialSetup, waveItems } from './firstLaunch'
 import { hubOnbStatus } from '../api'
+import { findExistingTrack, plTrackKey } from '../playlistDedup'
 import UpgradeBanner from './UpgradeBanner'
 import HardwareSettings from './HardwareSettings'
 import ProfileBackup from './ProfileBackup'
@@ -3833,8 +3834,18 @@ export default function App2() {
     setCoverVer(v => v + 1)
     void setPlaylistOrder(plOpen.id, next.map((s) => String(s.id)), plOpen.name).catch((e) => setNote(String(e)))
   }
+  const plAddLocks = useRef(new Set<string>())
   async function addTo(p: Playlist, song: Song) {
+    const pairKey = song.artist?.trim() && song.title?.trim() ? plTrackKey(song.artist, song.title) : ''
+    const lock = p.id + '\u0002' + (pairKey || String(song.id))
+    if (plAddLocks.current.has(lock)) return
+    plAddLocks.current.add(lock)
     try {
+      const existing = await playlistSongs(p.id).catch(() => null as Song[] | null)
+      if (existing && findExistingTrack(existing, { id: song.id, artist: song.artist, title: song.title })) {
+        setNote('«' + (song.title || 'Трек') + '» уже есть в «' + p.name + '»')
+        return
+      }
       if (String(song.id || '').startsWith('cat:')) {
         // Каталожный трек: сохраняем ссылку, ничего не качаем.
         await addCatalogToPlaylist(p.id, {
@@ -3847,12 +3858,16 @@ export default function App2() {
           duration: song.duration,
         }, p.name)
       } else {
-        await addToPlaylist(p.id, song.id)
+        const r = await addToPlaylist(p.id, song.id)
+        if ((r as { duplicate?: boolean } | undefined)?.duplicate) {
+          setNote('«' + (song.title || 'Трек') + '» уже есть в «' + p.name + '»')
+          return
+        }
       }
       setCoverVer(v => v + 1)
       if (plOpen?.id === p.id) setPlSongs(await playlistSongs(p.id))
       setNote(song.title + ' → ' + p.name)
-    } catch (e) { setNote(String(e)) }
+    } catch (e) { setNote(String(e)) } finally { plAddLocks.current.delete(lock) }
   }
 
   /** Добавить в плейлист: локальный сразу, каталожный — сначала скачать. */
@@ -3860,19 +3875,9 @@ export default function App2() {
     setPlPick(null)
     if (item.songId) { await addTo(p, { id: item.songId, title: item.title } as Song); return }
     // Каталожный трек не качаем — кладём ссылку в плейлист.
+    // Каталожный трек не качаем — кладём ссылку в плейлист (через общую защиту от дублей).
     if (String(item.key || '').startsWith('cat:')) {
-      try {
-        await addCatalogToPlaylist(p.id, {
-          id: String(item.key).slice(4),
-          artist: item.artist,
-          title: item.title,
-          cover: (item as any).cover,
-          preview: (item as any).preview,
-        }, p.name)
-        setNote(item.title + ' → ' + p.name)
-        setCoverVer(v => v + 1)
-        if (plOpen?.id === p.id) setPlSongs(await playlistSongs(p.id))
-      } catch (e) { setNote(String(e)) }
+      await addTo(p, { id: String(item.key), artist: item.artist, title: item.title, cover: (item as any).cover, preview: (item as any).preview } as Song)
       return
     }
     if (!requireNetwork()) return
@@ -4304,6 +4309,14 @@ export default function App2() {
       return words.every((w) => hay.includes(w))
     })
   }, [plItems, plQuery])
+  const plRowKeys = useMemo(() => {
+    const seen = new Map<string, number>()
+    return plShown.map((it, i) => {
+      const n = seen.get(it.key) || 0
+      seen.set(it.key, n + 1)
+      return n === 0 ? it.key : it.key + '#dup' + i
+    })
+  }, [plShown])
   // Закреплённые показываем только те, что реально существуют: плейлист могли удалить.
   const pinnedList = useMemo(() => pinned.map((id) => pls.find((p) => p.id === id)).filter((p): p is Playlist => Boolean(p)), [pinned, pls])
   // Версии трека: фильтр по типу + порядок «оригинал, slowed, speed up, …».
@@ -5029,8 +5042,7 @@ export default function App2() {
                   </div>
                   {plShown.map((it, i) => (
                     <div
-                      key={it.key}
-                      className={'track pl-track' + (current?.key === it.key ? ' current' : '') + (dragKey === it.key ? ' dragging' : '') + (dropKey === it.key ? ' drop-at' : '')}
+                      key={plRowKeys[i]}
                       tabIndex={0}
                       aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')}
                       onClick={() => playItem(plShown, i)}

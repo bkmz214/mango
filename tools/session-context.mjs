@@ -150,7 +150,10 @@ export function sessionState(rows = [], now = Date.now(), opts = {}) {
       if (r.quickSkip) quick.push(r)
       continue
     }
-    if (Number(r.weight) > 0) accepted.push(r)
+    // Голый start (даже незакрытый с весом +0.15) — не «принял трек» в сессии:
+    // принятый трек — это дослушивание или лайк, иначе 3 пролистанных песни
+    // тянут сессионный центроид в чужой жанр.
+    if (Number(r.weight) > 0 && String(r.type || '') !== 'start') accepted.push(r)
   }
 
   const lastTs = list.reduce((a, r) => Math.max(a, Number(r.ts) || 0), 0)

@@ -12,6 +12,8 @@ import path from 'node:path'
 import fs from 'node:fs'
 import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, hasYmRecording, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
+import { nodeJsRuntimeArgs } from './node-runtime.mjs'
+import { getScClientId, scYtDlpArgs, scMatchTrack } from './sc-direct.mjs'
 import { createTransfer, selectTracks } from './ym-transfer.mjs'
 import { fetchAudsetLyrics } from './audset-lyrics.mjs'
 import { resolveDownloadRequest, downloadYmWithFallback } from './download-request.mjs'
@@ -2450,6 +2452,7 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY, deadline = Infinity) {
       timeout = Math.min(timeout, deadline - Date.now())
       if (timeout <= 0) return reject(Object.assign(new Error('Истёк срок поиска'), { code: 'YT_QUEUE_EXPIRED' }))
       execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--skip-download', '--flat-playlist',
+        ...(typeof nodeJsRuntimeArgs === 'function' ? nodeJsRuntimeArgs() : []),
         '--print', '%(id)s\t%(duration)s\t%(title)s\t%(channel)s', 'ytsearch8:' + query],
         { timeout, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile, PYTHONIOENCODING: 'utf-8' } },
         (err, stdout) => {
@@ -2697,6 +2700,7 @@ function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null
     if (queue?.expired) return reject(Object.assign(new Error('Истёк срок извлечения'), { code: 'YT_QUEUE_EXPIRED' }))
     const extra = client ? ['--extractor-args', 'youtube:player_client=' + client] : []
     execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist', '-f', fmt, ...extra,
+      ...(typeof nodeJsRuntimeArgs === 'function' ? nodeJsRuntimeArgs() : []),
       '--print', '%(ext)s\t%(url)s', '--print', '%(http_headers)j', ytWatch(id)],
       { timeout: Math.max(1, Math.min(90000, deadline - Date.now())), signal: queue?.controller?.signal, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err, stdout, stderr) => {
@@ -2855,6 +2859,7 @@ async function ytWebmReserve(id, out, prio, deadline, attempt = 1, meta, sink, p
     const tmp = file + '.' + process.pid + '.tmp'
     execFile(pyBin(), ['-m', 'yt_dlp', '--ignore-config', '--no-cache-dir', '--no-warnings', '--no-playlist',
       '--quiet', '--socket-timeout', '3', '--retries', '1', '--extractor-retries', '0', '--no-simulate',
+      ...(typeof nodeJsRuntimeArgs === 'function' ? nodeJsRuntimeArgs() : []),
       '--print', 'after_move:%(id)s %(format_id)s %(filesize)s %(language)s %(format_note)s', '-f', wanted, '-o', tmp, ytWatch(id)],
     { timeout, windowsHide:true, env:{...process.env, SSL_CERT_FILE:sslCertFile} }, (err, stdout, stderr) => {
       try {
@@ -2913,6 +2918,7 @@ function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY, trace, 
     const client = String(process.env.YT_YTDLP_CLIENT || 'visionos').trim()
     const args = ['-m', 'yt_dlp', '--ignore-config', '--no-warnings', '--no-playlist', '--no-continue',
       ...(client ? ['--extractor-args', 'youtube:player_client=' + client] : []),
+      ...(typeof nodeJsRuntimeArgs === 'function' ? nodeJsRuntimeArgs() : []),
       '-f', ytFormat(quality), '-o', out]
     args.push('--retries', hasAlternative ? '0' : '1', '--socket-timeout', '8')
     execFile(pyBin(), [...args, ytWatch(id)],
@@ -6051,7 +6057,9 @@ async function scFindTrack(artist, title, quality, speculative, budgetMs = 0) {
     console.log('[sc-search]', JSON.stringify({ status: 'paused' }))
     return null
   }
-  const q = (artist + ' ' + title).trim()
+  // В запросе SoundCloud плохо работает «&» и жанровые скобки «(Mylancore/Hardstyle)»:
+  // чистим их для запроса, но проверку версий в scMatchTrack делаем по полному title.
+  const q = (artist + ' ' + title.replace(/[([{][^\])}]*[)\]}]/g, ' ')).replace(/\s*[&]\s*/g, ' ').replace(/\s+/g, ' ').trim()
   const started = Date.now()
   const reference = releaseRef(artist, title)
   // Ограничиваем сам дочерний процесс, а не только ожидание HTTP-ответа.
@@ -6070,22 +6078,7 @@ async function scFindTrack(artist, title, quality, speculative, budgetMs = 0) {
   if (!items.length) return ''
   const release = await reference
   // Тот же принцип, что у ytPick: заголовок важнее канала, длительность — подсказка.
-  const wantT = normWords(title)
-  let best = null
-  let bestScore = 0
-  for (const it of items) {
-    if (!it.url) continue
-    if (release && !verifiedReserve(it, release)) continue
-    const have = normWords(it.title)
-    if (!have || !wantT || !wantT.split(' ').every(word => have.split(' ').includes(word))) continue
-    const versions = /\b(?:remix|cover|slowed|sped|live|instrumental|nightcore|reverb|extended)\b/gi
-    if (String(have.match(versions)) !== String(wantT.match(versions))) continue
-    const credits = new Set(tokens([it.artist, it.title].join(' ')))
-    if (artist && !tokens(artist).every(word => credits.has(word))) continue
-    let score = diceSim(wantT, have) * 3
-    if (artist && normWords(it.artist).includes(normWords(artist))) score += 1
-    if (score > bestScore) { bestScore = score; best = it }
-  }
+  const best = scMatchTrack(items, artist, title, { release, verifiedReserve })
   if (!best) return ''
   if (scPickCache.size > 300) scPickCache.delete(scPickCache.keys().next().value)
   scPickCache.set(ckey, { url: best.url, at: Date.now(), verified: verifiedReserve(best, release) })
@@ -6109,11 +6102,14 @@ function ensureScFile(trackUrl) {
   return job
 }
 
-function scDownload(trackUrl, file) {
+async function scDownload(trackUrl, file) {
+  // Без client_id yt-dlp падает на SoundCloud с «Unable to extract client id».
+  const cid = await getScClientId({ timeoutMs: 4000 }).catch(() => '')
   return new Promise((resolve, reject) => {
     const tmp = file.replace(/\.m4a$/, '.part.m4a')
     execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist',
-      '-f', 'bestaudio[abr<=160]/bestaudio', '-o', tmp, trackUrl],
+      ...nodeJsRuntimeArgs(), ...scYtDlpArgs(cid),
+      '-f', 'bestaudio[abr<=160]/bestaudio', '--socket-timeout', '10', '-o', tmp, trackUrl],
       { timeout: 180000, windowsHide: true, env: { ...process.env, SSL_CERT_FILE: sslCertFile } },
       (err) => {
         if (err) { try { fs.rmSync(tmp, { force: true }) } catch { /* ignore */ } return reject(err) }

@@ -20,6 +20,9 @@ beforeEach(() => {
       const endpoint = url.slice(4).split('?')[0]
       const params = new URLSearchParams(url.split('?')[1] || '')
       ndCalls.push({ endpoint, params })
+      if (endpoint === 'updatePlaylist' && params.get('songIdToAdd') && ndStatus.status !== 'failed') {
+        entries.push({ id: String(params.get('songIdToAdd')) })
+      }
       const payload = endpoint === 'getPlaylist'
         ? { status: 'ok', playlist: { id: params.get('id'), name: 'P', entry: entries } }
         : ndStatus
@@ -39,7 +42,19 @@ describe('плейлистовые мутации API проверяют subsoni
   it('addToPlaylist бросает ошибку при status:failed и проходит при ok', async () => {
     await expect(addToPlaylist('pl1', '42')).resolves.toBeTruthy()
     ndStatus = { status: 'failed', error: { message: 'Нет доступа' } }
-    await expect(addToPlaylist('pl1', '42')).rejects.toThrow()
+    await expect(addToPlaylist('pl1', '43')).rejects.toThrow()
+  })
+
+  it('addToPlaylist не добавляет трек, который уже есть в плейлисте, и возвращает duplicate: true', async () => {
+    await expect(addToPlaylist('pl1', 'b')).resolves.toMatchObject({ status: 'ok', duplicate: true })
+    expect(ndCalls.some(c => c.endpoint === 'updatePlaylist')).toBe(false)
+  })
+
+  it('addToPlaylist при параллельном повторном клике делает только один updatePlaylist', async () => {
+    const [r1, r2] = await Promise.all([addToPlaylist('pl1', 'zz'), addToPlaylist('pl1', 'zz')])
+    expect([r1, r2].filter(x => (x as any)?.duplicate)).toHaveLength(1)
+    expect(ndCalls.filter(c => c.endpoint === 'updatePlaylist')).toHaveLength(1)
+    expect(entries.filter(e => e.id === 'zz')).toHaveLength(1)
   })
 
   it('removeFromPlaylist бросает ошибку при status:failed', async () => {

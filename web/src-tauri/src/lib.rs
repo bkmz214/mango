@@ -2290,6 +2290,7 @@ pub fn run() {
                     .title("Mango Music")
                     .inner_size(1320.0, 860.0)
                     .min_inner_size(980.0, 640.0)
+                    .transparent(true)
                     .theme(Some(tauri::Theme::Dark));
                 #[cfg(target_os = "windows")]
                 {

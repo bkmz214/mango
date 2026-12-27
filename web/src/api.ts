@@ -406,10 +406,23 @@ export async function getAllSongs(): Promise<Song[]> {
   }
   return songs
 }
-export async function addToPlaylist(playlistId: string, songId: string) {
-  const r: any = await nd('updatePlaylist', { playlistId, songIdToAdd: songId })
-  if (r?.status === 'failed') throw new Error(r?.error?.message || 'Navidrome не добавил трек в плейлист')
-  return r
+const plAddQueues = new Map<string, Promise<unknown>>()
+
+export async function addToPlaylist(playlistId: string, songId: string): Promise<any> {
+  // Очередь на плейлист: параллельные клики не проходят проверку getPlaylist одновременно.
+  const prev = plAddQueues.get(playlistId) ?? Promise.resolve()
+  const run = prev.catch(() => {}).then(async () => {
+    // Navidrome разрешает повторы одного songId — перед updatePlaylist проверяем свежий список.
+    const g: any = await nd('getPlaylist', { id: playlistId }).catch(() => null)
+    if (Array.isArray(g?.playlist?.entry) && (g.playlist.entry as { id?: string | number }[]).some((e) => String(e?.id) === String(songId))) {
+      return { status: 'ok', duplicate: true }
+    }
+    const r: any = await nd('updatePlaylist', { playlistId, songIdToAdd: songId })
+    if (r?.status === 'failed') throw new Error(r?.error?.message || 'Navidrome не добавил трек в плейлист')
+    return r
+  })
+  plAddQueues.set(playlistId, run.catch(() => {}))
+  return run
 }
 
 export type HubMedia = {

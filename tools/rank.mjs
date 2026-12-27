@@ -188,24 +188,53 @@ export function annotateSkips(events = [], now = Date.now(), { windowDays = SKIP
   // Последний start по треку: нужен, чтобы обнулить «начал слушать» у трека,
   // который сразу пролистали. Иначе профиль получает +0.15 за неслышанное.
   const lastStart = new Map()
+  // Дополнительная пара по key/catalogId: у одного трека соисполнители в журнале
+  // пишутся то «A, B», то «A & B» — trackKey при этом разный, старт зависал в +0.15.
+  const lastStartId = new Map()
+  const idOf = (ev) => {
+    const k = String(ev?.key ?? '').trim()
+    if (k) return k
+    const cid = ev?.catalogId
+    return cid != null && cid !== '' ? 'cat:' + cid : ''
+  }
   const out = list.slice()
+  const forgetStart = (si) => {
+    for (const [mk, mi] of lastStart) if (mi === si) lastStart.delete(mk)
+    for (const [mk, mi] of lastStartId) if (mi === si) lastStartId.delete(mk)
+  }
   for (const i of order) {
     const ev = list[i]
-    if (!ev || ev.preview || ev.technical) continue
-    if (String(ev.type || '') === 'start') {
+    if (!ev) continue
+    const type = String(ev.type || '')
+    if (type === 'start') {
+      if (ev.preview || ev.technical) continue
       const k = trackKey(ev.artist, ev.title)
       if (k !== '|') lastStart.set(k, i)
+      const id = idOf(ev)
+      if (id) lastStartId.set(id, i)
       continue
     }
-    if (ev.type !== 'skip' && ev.type !== 'finish') continue
+    if (type !== 'skip' && type !== 'finish') continue
     const k = trackKey(ev.artist, ev.title)
-    const si = lastStart.get(k)
+    const id = idOf(ev)
+    const si = (id ? lastStartId.get(id) : undefined) ?? (k !== '|' ? lastStart.get(k) : undefined)
     if (si != null) {
       out[si] = { ...out[si], resolvedStart: true }
-      if (ev.type === 'finish' && out[si].selected) out[i] = { ...ev, selected: true }
-      lastStart.delete(k)
+      if (!ev.preview && !ev.technical && type === 'finish' && out[si].selected) out[i] = { ...ev, selected: true }
+      forgetStart(si)
     }
-    if (ev.type === 'finish') continue
+    // preview и технический сбой закрывают висящий start выше, но сами не отказ
+    // от песни: без минуса, без повторов и без накрутки эскалации артиста.
+    if (ev.preview || ev.technical || type === 'finish') continue
+    // Сколько реально сыграло до скипа. pos есть всегда у фронта; ratio — у старых
+    // журналов и тестов. Нет ни того, ни другого — считаем, что слушали.
+    const posSec = Number.isFinite(Number(ev.pos))
+      ? Number(ev.pos)
+      : (Number.isFinite(Number(ev.ratio)) && Number(ev.dur) > 0 ? Number(ev.ratio) * Number(ev.dur) : null)
+    // Скип после половины и так нейтрален (eventWeight = 0) — не пусть он раскачивает
+    // общий штраф артиста и повторы трека для следующего настоящего скипа.
+    const ratio = playedRatio(ev)
+    if ((ratio != null && ratio >= 0.5) || (posSec != null && Number(ev.dur) > 0 && posSec >= Number(ev.dur) / 2)) continue
     // Скип старше окна не усиливает свежий: это уже другое знакомство.
     if ((Number(ev.ts) || 0) < cut) continue
     const a = normStr(firstArtist(ev.artist))
@@ -213,11 +242,6 @@ export function annotateSkips(events = [], now = Date.now(), { windowDays = SKIP
     perTrack.set(k, rep)
     const artistSkips = a ? (perArtist.get(a) || 0) + 1 : 0
     if (a) perArtist.set(a, artistSkips)
-    // Сколько реально сыграло до скипа. pos есть всегда у фронта; ratio — у старых
-    // журналов и тестов. Нет ни того, ни другого — считаем, что слушали.
-    const posSec = Number.isFinite(Number(ev.pos))
-      ? Number(ev.pos)
-      : (Number.isFinite(Number(ev.ratio)) && Number(ev.dur) > 0 ? Number(ev.ratio) * Number(ev.dur) : null)
     const quick = posSec != null && posSec < SKIP_IGNORE_SEC
     out[i] = { ...ev, skipRepeat: rep, artistSkips, ...(quick ? { quickSkip: true } : {}) }
     if (quick && si != null) out[si].quickSkip = true
