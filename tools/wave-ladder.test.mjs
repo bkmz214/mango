@@ -12,21 +12,21 @@ test('waveAttempts: обычная волна идёт от 14 дней к 7, з
   assert.equal(a[a.length - 1].kind, 'local');
 });
 
-test('waveAttempts: own начинается с локальной библиотеки, а не с каталога', () => {
-  const a = waveAttempts('own');
-  assert.equal(a[0].kind, 'local');
-  assert.equal(a[0].label, '');
-  assert.equal(a[1].kind, 'catalog');
-  assert.equal(a[1].scope, 'all');
-  assert.ok(a[1].label.length > 0);
+test('waveAttempts: own ограничен библиотекой', () => {
+  assert.deepEqual(waveAttempts('own').map(x => x.kind), ['local']);
 });
 
-test('waveAttempts: new сначала ничего не повторяет, потом расширяется к знакомому', () => {
-  const a = waveAttempts('new');
-  assert.equal(a[0].onlyNew, true);
-  assert.equal(a[1].onlyNew, false);
-  assert.equal(a[1].scope, 'all');
-  assert.ok(a[1].label.length > 0);
+test('buildWaveLadder: new не возвращает знакомые треки при пустой выдаче', async () => {
+  const heard = { id: 'cat:heard' };
+  const got = await buildWaveLadder({
+    scope: 'new',
+    catalog: ({ scope, heardDays, onlyNew }) => ({
+      results: scope === 'new' && heardDays === null && onlyNew ? [] : [heard],
+    }),
+    local: () => ({ results: [heard] }),
+  });
+  assert.deepEqual(got.results, []);
+  assert.match(got.error, /новых/i);
 });
 
 test('waveAttempts: номера шагов растут, HEARD_STEPS — это и есть лестница', () => {
@@ -97,15 +97,16 @@ test('buildWaveLadder: own сначала спрашивает библиоте�
   assert.equal(got.meta.ready, true);
 });
 
-test('buildWaveLadder: own с пустой библиотекой расширяет пул и помечает шаг', async () => {
+test('buildWaveLadder: own с пустой библиотекой не запрашивает чужой каталог', async () => {
+  let catalogCalls = 0;
   const got = await buildWaveLadder({
     scope: 'own',
-    catalog: () => ({ results: T(2) }),
+    catalog: () => { catalogCalls++; return { results: T(2) } },
     local: () => ({ results: [] }),
   });
-  assert.equal(got.results.length, 2);
-  assert.equal(got.degraded.step, 2);
-  assert.match(got.degraded.label, /фонд/);
+  assert.equal(catalogCalls, 0);
+  assert.deepEqual(got.results, []);
+  assert.match(got.error, /библиотек/);
 });
 
 test('buildWaveLadder: падение шага не ломает лестницу', async () => {

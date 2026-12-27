@@ -60,6 +60,7 @@ import { createListenStore, buildListenEvent } from './listen-store.mjs'
 import { createDebouncedSave } from './debounced-save.mjs'
 import { readTempoCache } from './tempo-scan.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf, heardIdsFromEvents } from './wave-exclude.mjs'
+import { createUnplayableStore } from './unplayable-wave.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto, deferSkipped } from './wave-local.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
@@ -817,7 +818,7 @@ async function handle(req, res) {
     return { db, m, cache, index, size: Object.keys(index).length }
   }
 
-  async function localMix(events, limit) {
+  async function localMix(events, limit, { allowCatalog = true } = {}) {
     const { db, m, cache, index, size } = await localIndex()
     if (!db || !size) return { ready: false, evidence: 0, results: [], source: 'local' }
     // Профиль — из каталога: 84 события матчатся в 4705 треков, а не в 49 локальных.
@@ -838,7 +839,7 @@ async function handle(req, res) {
     })
     let results = mix.results
     // Добор: локальных не хватило — берём каталог, исключая уже выбранное и услышанное.
-    if (results.length < limit && built.vec) {
+    if (allowCatalog && results.length < limit && built.vec) {
       const taken = new Set(results.map((r) => trackKey(r.artist, r.title)))
       try {
         const extra = rankCatalog(db, {
@@ -1595,6 +1596,13 @@ async function ndRestJson(base, auth, q) {
     if (!validTrace(body?.trace) || !['playing', 'progress', 'error'].includes(body.stage)) return json(res, 400, {})
     deliveryEvent(body.stage, {}, body)
     return json(res, 200, {})
+  }
+
+  const unplayableWave = (globalThis.__unplayableWave ||= createUnplayableStore({ file: path.join(DATA_DIR, 'unplayable-wave.json') }))
+  if (url.pathname === '/api/wave/unplayable' && req.method === 'POST') {
+    const body = await readJsonBody(req, 2048).catch(() => null)
+    if (!unplayableWave.add(body?.artist, body?.title)) return json(res, 400, { ok: false })
+    return json(res, 200, { ok: true })
   }
 
   if (url.pathname === '/health') {
@@ -5183,7 +5191,7 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   }
   // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
   const rankOptions = {
-    profile, profiles: multi, prior, limit, visible: opts.visible,
+    profile, profiles: multi, prior, limit, visible: opts.visible, excluded: opts.excluded,
     versionTaste: opts.noProfile ? null : opts.versionTaste,
     playlistBonus: opts.personal && !noProfile && !seedId && !opts.seedVec
       ? discoveryBonus(currentPlaylistTaste(db),matrixFor(db),events) : null,
@@ -5196,7 +5204,7 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     // своя цель, там векторный профиль остаётся единственным учётом скипов.
     skipPenalties: opts.personal && !noProfile ? skipPenalties(events) : null,
     // heardDays: 14 по умолчанию, 7 и null — ступени ослабления фильтра услышанного.
-    // heardIds с days=null фильтр снимает (скип трек не прячет, это уже решено там).
+    // days=null исключает всю историю; days=0 оставляет только дизлайки.
     excludeIds: (() => {
       const heard = heardIds(db, events, opts.onlyNew ? null : (opts.heardDays === undefined ? 14 : opts.heardDays))
       // extraExclude — не «услышано», а «не для этой станции»: край оси у
@@ -5743,30 +5751,29 @@ if (url.pathname === '/wave') {
       versionTaste = buildVersionTaste(events,matrix.meta)
       if (versionTaste.size) addSpeedHints(versionTaste,matrix.meta,tempoMap(),(i,j)=>cosinePair(matrix,i,j))
     }
-    const cleanWave = list => dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded)
+    const cleanWave = list => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
     const ladder = await buildWaveLadder({
       scope,
       // Шаг каталога: свой фильтр услышанного, свой пул и свой профиль.
       catalog: (a) => catalogWave(events, personal ? Math.max(want, limit + Math.ceil(limit / 2)) : want, url.searchParams.get('seed'), {
         backgroundRank: true, personal, visible: limit,
         onlyNew: a.onlyNew, seedVec, genres, novelty, salt, versionTaste,
-        heardDays: a.heardDays, noProfile: a.noProfile,
+        heardDays: a.heardDays, noProfile: a.noProfile, excluded,
       }),
-      // Последняя ступень — локальная библиотека: тот же пул, что у /mix.
+      // Для «Только моё» история влияет на подбор, но каталог не пополняет очередь.
       local: async () => {
-        const mix = await localMix(events, want)
+        const mix = await localMix(events, want, { allowCatalog: scope !== 'own' })
         return { ...mix, results: resolveSongIds(mix.results, navMap) }
       },
       // Ручные дизлайки (data/dislikes.json) отсекаем здесь: rankCatalog про них
       // не знает, и раньше трек с кнопки «дизлайк» спокойно возвращался в волну.
       clean: cleanWave,
     })
-    // Библиотека в общем потоке. scope=own уже целиком локальный — там подмешивать
-    // нечего. Для all/new доля библиотеки отдельная и настраивается: local=0 в
-    // запросе или WAVE_LOCAL_SHARE=0 в окружении возвращают чисто каталоговую волну.
+    // Подмешиваем библиотеку только в общий поток: own уже локальный,
+    // а для new локальный добор обошёл бы фильтр всей истории.
     let waveList = deferSkipped(ladder.results, events, Date.now(), personal)
     let localAdded = 0
-    if (scope !== 'own') {
+    if (scope === 'all') {
       try {
         // Доля считается от видимой части, а не от всей порции: при догрузке
         // ранжировщик отдаёт до limit*2 треков, и размазывать слоты по всем
@@ -5817,7 +5824,7 @@ if (url.pathname === '/wave') {
     scheduleListenBrainzEnrich()
     perf.record('wave', Date.now() - tWave)
     perf.record('wave:' + scope, Date.now() - tWave)
-    let results = applyTrackCovers(waveList.slice(0, limit))
+    let results = applyTrackCovers(unplayableWave.filter(waveList).slice(0, limit))
     // Трек, который уже лежит на диске, должен играть файлом: без songId фронт
     // идёт в YouTube за 7 секунд и падает на 30-секундное превью. Локальный
     // стрим отдаёт 4.8 МБ за 0.05 с — разница видна сразу.

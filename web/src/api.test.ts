@@ -9,6 +9,7 @@ import {
   hubImg,
   featureKey,
   aiKeyOf,
+  unplayableKeyOf,
   aiBaseKeyFromKey,
   normWords,
   simTitle,
@@ -125,6 +126,13 @@ describe('featureKey', () => {
     const b = featureKey('исполнитель', 'когда ты улыбаешься')
     expect(a).toBe(b)
     expect(a).toBe('исполнитель|когда ты улыбаешься')
+  })
+})
+
+describe('unplayableKeyOf', () => {
+  it('сводит & и запятую в исполнителе к одному ключу, но различает версии трека', () => {
+    expect(unplayableKeyOf('Qura & pipenpodol', 'Night Dancer [SUPER SLOWED]')).toBe(unplayableKeyOf('Qura, pipenpodol', 'Night Dancer [SUPER SLOWED]'))
+    expect(unplayableKeyOf('Qura & pipenpodol', 'Night Dancer [SUPER SLOWED]')).not.toBe(unplayableKeyOf('Qura & pipenpodol', 'Night Dancer [SLOWED]'))
   })
 })
 

@@ -113,3 +113,50 @@ it('конец волны без события error (onEnded, тишина 0:0
     expect(screen.queryByText(/Ищу полную версию на YouTube/)).toBeNull()
   }
 })
+
+it('волна уходит с неиграбельного Night Dancer (нет полной версии, 0:00) и помечает его на хабе', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const fetchMock = vi.fn(async (input: unknown, _init?: { body?: unknown }) => {
+    const u = String(input)
+    if (u.includes('prepare=')) return new Response('', { status: 404 })
+    throw new Error('network')
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  vi.spyOn(api, 'hubStreamResolve').mockRejectedValue(Object.assign(new Error('нет точного источника'), { code: 'CAT_NO_SOURCE' }))
+  vi.spyOn(api, 'hubGain').mockResolvedValue({ db: 0, factor: 1, lufs: null })
+  vi.spyOn(api, 'hubYtUrl').mockResolvedValue('')
+  vi.spyOn(api, 'hubHealth').mockResolvedValue(true)
+
+  let first = true
+  vi.spyOn(api, 'hubWaveDetail').mockImplementation(async () => {
+    if (!first) return { results: [], error: 'no more', degraded: null }
+    first = false
+    return {
+      results: [
+        { id: '1', artist: 'Dead Band', title: 'DeadOne' },
+        { id: '6248', artist: 'Qura & pipenpodol', title: 'Night Dancer (Mylancore/Hardstyle) [SUPER SLOWED]' },
+        { id: '3', artist: 'Good Band', title: 'GoodTrack' },
+      ],
+      degraded: null,
+    }
+  })
+
+  await act(async () => { render(<App2 />) })
+  await act(async () => { fireEvent.click(screen.getByText('Включить')) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+  const audio = document.querySelector('audio')!
+  expect(audio.src).toContain('DeadOne')
+
+  for (let i = 0; i < 40 && !audio.src.includes('GoodTrack'); i++) {
+    await act(async () => { fireEvent.error(audio) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  }
+
+  expect(audio.src).toContain('GoodTrack')
+  expect(screen.queryByText('Выключить')).not.toBeNull()
+  const reported = fetchMock.mock.calls.some(([u, init]) => String(u).includes('/api/wave/unplayable') && String(init?.body || '').includes('Night Dancer'))
+  expect(reported).toBe(true)
+})

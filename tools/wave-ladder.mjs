@@ -7,10 +7,9 @@
  * Порядок (док docs/DESIGN-NEXT-CHAT-6.md, часть 2):
  *   1. волна по профилю вкуса (как было);
  *   2. пусто → ослабить фильтр услышанного: 14 → 7 → 0 дней;
- *   3. пусто → расширить пул: own/new → all;
- *   4. пусто → детерминированная выборка каталога без профиля;
- *   5. пусто → локальная библиотека;
- *   6. совсем пусто → сообщение с тем, что делать.
+ *   3. пусто → детерминированная выборка каталога без профиля;
+ *   4. пусто → локальная библиотека;
+ *   5. совсем пусто → сообщение с тем, что делать.
  *
  * Модуль чистый: каталог, локальный микс и фильтры приходят функциями. Так
  * лестница проверяется тестом на заглушках, без живого хаба и сети.
@@ -34,27 +33,15 @@ const HEARD_LABEL = {
 /**
  * Шаги для конкретного `scope`.
  *
- * `own` («только моё») не ходит в каталог: его первичный источник — локальная
- * библиотека, и только потом пул расширяется до «своё + фонд».
- * `new` («только новое») сначала не повторяет ничего из истории; ослаблять там
- * нечего, поэтому расширение пула — это переход к знакомым трекам.
+ * `own` («только моё») ограничен локальной библиотекой.
+ * `new` («только новое») сохраняет фильтр всей истории на каждой ступени.
  */
 export function waveAttempts(scope) {
-  if (scope === 'own') {
-    return [
-      { step: 1, kind: 'local', label: '' },
-      { step: 2, kind: 'catalog', scope: 'all', heardDays: 0, onlyNew: false, label: 'плюс фонд' },
-      { step: 3, kind: 'catalog', scope: 'all', heardDays: 0, onlyNew: false, noProfile: true, label: 'без профиля' },
-    ]
-  }
+  if (scope === 'own') return [{ step: 1, kind: 'local', label: '' }]
   if (scope === 'new') {
     return [
       { step: 1, kind: 'catalog', scope: 'new', heardDays: null, onlyNew: true, label: '' },
-      { step: 2, kind: 'catalog', scope: 'all', heardDays: 14, onlyNew: false, label: 'к знакомому' },
-      { step: 3, kind: 'catalog', scope: 'all', heardDays: 7, onlyNew: false, label: HEARD_LABEL[7] },
-      { step: 4, kind: 'catalog', scope: 'all', heardDays: 0, onlyNew: false, label: HEARD_LABEL[0] },
-      { step: 5, kind: 'catalog', scope: 'all', heardDays: 0, onlyNew: false, noProfile: true, label: 'без профиля' },
-      { step: 6, kind: 'local', label: 'из библиотеки' },
+      { step: 2, kind: 'catalog', scope: 'new', heardDays: null, onlyNew: true, noProfile: true, label: 'без профиля' },
     ]
   }
   return [
@@ -102,5 +89,7 @@ export async function buildWaveLadder({ scope, catalog, local, clean } = {}) {
       error: '',
     }
   }
-  return { results: [], degraded: null, meta: {}, error: EMPTY_HINT }
+  const error = scope === 'own' ? 'В библиотеке нет подходящих треков для волны «Только моё».'
+    : scope === 'new' ? 'Нет подходящих новых треков.' : EMPTY_HINT
+  return { results: [], degraded: null, meta: {}, error }
 }

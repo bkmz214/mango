@@ -6,6 +6,7 @@ import { eventWeight, feedbackEvents, READY_EVIDENCE, buildWhy, MAX_PER_ARTIST, 
 import { decadeOfYear, yearBonus } from './year-signal.mjs'
 import { trackLang, langBonus, langLabel, langPenalty, LANG_BONUS_MAX } from './lang.mjs'
 import { artistKeyOf, affinityMap, AFFINITY_BOOST } from './artist-affinity.mjs'
+import { waveKeyOf } from './wave-exclude.mjs'
 
 const DAY = 86400000;
 
@@ -502,7 +503,7 @@ export function rankMatrix(m, options) {
   return result
 }
 
-function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null }) {
+function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null, excluded = null }) {
   // Приоритетные жанры станции: квота, а не добавка к оценке.
   //
   // Почему квота. Жанры в каталоге крайне неравны: Dance — 849 треков,
@@ -706,7 +707,8 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
         return d <= tempoLimit
       }
     : null
-  const ok = (row) => (!genreOk || genreOk(row)) && (!langOk || langOk(row)) && (!eraOk || eraOk(row)) && (!banOk || banOk(row)) && (!tempoOk || tempoOk(row))
+  const ok = (row) => (!excluded?.size || !excluded.has(waveKeyOf(row.artist, row.title))) &&
+    (!genreOk || genreOk(row)) && (!langOk || langOk(row)) && (!eraOk || eraOk(row)) && (!banOk || banOk(row)) && (!tempoOk || tempoOk(row))
 
   if (!profile) {
     // Без профиля порядка нет: отдаём детерминированную выборку, а не «популярность»,

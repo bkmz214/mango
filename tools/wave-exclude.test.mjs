@@ -74,3 +74,16 @@ test('heardIdsFromEvents: поздний скип не возвращает до
   assert.equal(heardIdsFromEvents([ev('dislike', 40, { catalogId: 5 })], { now, days: 14 }).has(5), true);
   assert.equal(heardIdsFromEvents([ev('start', 1, { catalogId: 6, preview: true })], { now, days: 14 }).has(6), false);
 });
+
+test('вся история: реальные старты и дослушивания не отменяются скипом', () => {
+  const events = [
+    { catalogId: 1, type: 'start', ts: 1 },
+    { catalogId: 1, type: 'skip', ts: 2 },
+    { catalogId: 2, type: 'finish', ts: 1 },
+    { catalogId: 2, type: 'skip', ts: 2 },
+    { catalogId: 3, type: 'start', technical: true, ts: 1 },
+    { catalogId: 4, type: 'start', preview: true, ts: 1 },
+    { catalogId: 5, type: 'skip', ts: 2 },
+  ];
+  assert.deepEqual(heardIdsFromEvents(events, { days: null }), new Set([1, 2]));
+});

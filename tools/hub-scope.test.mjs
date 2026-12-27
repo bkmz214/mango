@@ -12,6 +12,23 @@ import fs from 'node:fs'
 
 const SRC = fs.readFileSync(new URL('./hub-server.mjs', import.meta.url), 'utf8').replace(/\r/g, '')
 
+test('персональная волна подмешивает библиотеку только в общем режиме', async () => {
+  const begin = SRC.indexOf('    let localAdded = 0\n', SRC.indexOf('    const ladder = await buildWaveLadder('))
+  const end = SRC.indexOf('    if (personal && !ladder.degraded)', begin)
+  assert.ok(begin > 0 && end > begin)
+  const run = Object.getPrototypeOf(async function () {}).constructor(
+    'scope', 'waveList', 'mergeLocalIntoWave',
+    `const limit = 24, events = [], navMap = null, excluded = null, url = null;
+     const waveLocalShare = () => 0.25;
+     ${SRC.slice(begin, end)}
+     return waveList;`,
+  )
+  const merge = async (head) => ({ results: [...head, 'library'], added: 1 })
+  assert.deepEqual(await run('all', ['catalog'], merge), ['catalog', 'library'])
+  assert.deepEqual(await run('new', [], merge), [])
+  assert.deepEqual(await run('own', ['own'], merge), ['own'])
+})
+
 /**
  * Границы функции по балансу скобок: { start, end } в номерах строк (1-based).
  * Скобки внутри строк ('{'), шаблонных литералов и комментариев не считаем:

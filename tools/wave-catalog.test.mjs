@@ -19,6 +19,20 @@ function addTrack(db, artist, title, vec, popularity = 0) {
   return id;
 }
 
+test('порция добирается из каталога после исключения уже выданных треков', () => {
+  const db = freshDb('queue-exclude');
+  try {
+    const excluded = new Set();
+    for (let i = 0; i < 60; i++) {
+      addTrack(db, `Artist ${i}`, 'Queued', [1, 0]);
+      excluded.add(`artist ${i}|queued`);
+    }
+    const fresh = addTrack(db, 'Fresh Artist', 'Unheard', [0, 1]);
+    const rows = rankCatalog(db, { limit: 3, profile: { vec: [1, 0] }, excluded });
+    assert.deepEqual(rows.map(row => row.id), [fresh]);
+  } finally { db.close(); }
+});
+
 test('cosine is orthogonal-safe', () => {
   assert.equal(cosine([1, 0], [0, 1]), 0);
   assert.equal(cosine([1, 0], [1, 0]), 1);

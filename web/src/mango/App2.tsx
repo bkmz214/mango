@@ -525,6 +525,7 @@ import {
   deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, removeSongFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubGain, hubWarm, hubYtUrl, hubStreamUrl, hubStreamResolve, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymLogin, ymStatus,
   refreshLibraryConnection,
   hubPlaybackTrace,
+  unplayableKeyOf, hubMarkWaveUnplayable,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
   type SourceProbe, type YmState,
 } from './../api'
@@ -1690,14 +1691,15 @@ export default function App2() {
   const unavailable = useRef(new Map<string, number>())
   const recovering = useRef(false)
   function coolingDown(item: Item) {
-    return (unavailable.current.get(aiKeyOf(item.artist, item.title)) || 0) > Date.now()
+    return (unavailable.current.get(unplayableKeyOf(item.artist, item.title)) || 0) > Date.now()
   }
   function failedTrack() {
     if (!waveQueue || !current || current.songId || waveSeed?.kind === 'playlist') return
     prepared.current.delete(current)
     const now = Date.now()
     for (const [key, until] of unavailable.current) if (until <= now) unavailable.current.delete(key)
-    unavailable.current.set(aiKeyOf(current.artist, current.title), now + 120000)
+    unavailable.current.set(unplayableKeyOf(current.artist, current.title), now + 24 * 3600 * 1000)
+    void hubMarkWaveUnplayable(current.artist, current.title)
   }
   const startRef = useRef<{ key: string; at: number }>({ key: '', at: 0 })
   const retryRef = useRef<{ key: string; n: number }>({ key: '', n: 0 })
@@ -2698,6 +2700,18 @@ export default function App2() {
   async function startWave(seed?: string, scopeArg?: 'all' | 'own' | 'new') {
     if (!requireNetwork()) return
     const request = beginQueueRequest()
+    if (scopeArg && scopeArg !== 'all' && waveScope !== scopeArg && stationModeRef.current) {
+      // Не продолжаем старую волну, даже если строгий режим не дал треков.
+      topUpRef.current = null
+      pendingNextRef.current = false
+      advanceOnWave.current = false
+      clearTimeout(pendingNextTimer.current)
+      sourcePool.current = []
+      setStationMode(false)
+      setPlaying(false)
+      setQueue([])
+      setIdx(0)
+    }
     const cached = firstWave.current
     firstWave.current = null
     setWavePreview(null)
@@ -2720,7 +2734,9 @@ export default function App2() {
       }
       const items = rep.results.map(hubToItem)
       setWaveSeed(null)
-      setQueue(waveItems(items, recentRef.current))
+      const nextItems = waveItems(items, recentRef.current)
+      sourcePool.current = nextItems.slice(-240)
+      setQueue(nextItems)
       waveDeadRef.current = false
       setWaveError('')
       setStationMode(true)
@@ -2855,11 +2871,12 @@ export default function App2() {
         if (!fail) fail = (await hubHealth()) ? '' : 'Хаб не отвечает'
         if (request !== topUpRef.current) return
         if (fail) throw new Error(fail)
+        if (!waveSeed && waveScope === 'new') throw new Error('Нет подходящих новых треков.')
         // Only recycle tracks served by this source, never manual queue additions.
         const pool = sourcePool.current
         const newest = new Set(latest.slice(-Math.min(40,Math.max(0,pool.length-1))).map(x=>x.key))
         if(pool.length===1)newest.clear()
-        const allowed = pool.filter(x=>!newest.has(x.key) && !(hideAi && isAiItem(x)))
+        const allowed = pool.filter(x=>!newest.has(x.key) && !(hideAi && isAiItem(x)) && !coolingDown(x))
         if(!allowed.length)throw new Error('Ждём следующую подборку')
         add.push(...allowed.slice(0,24))
       }
@@ -3117,7 +3134,14 @@ export default function App2() {
     }
     if (fromUser === true && !shuffleOn && queue.length > 1 && ready < 0) selectTrack(queue[(idx+1)%queue.length])
     setIdx((i) => {
-      if (!shuffleOn) return (i + 1) % queue.length
+      if (!shuffleOn) {
+        if (!waveQueue) return (i + 1) % queue.length
+        for (let k = 1; k < queue.length; k++) {
+          const j = (i + k) % queue.length
+          if (!coolingDown(queue[j])) return j
+        }
+        return i
+      }
       if (queue.length < 2) return i
       let j = i
       while (j === i) j = Math.floor(Math.random() * queue.length)
@@ -3330,6 +3354,18 @@ export default function App2() {
     // A failed start is not evidence that every later entry is unavailable.
     // WebView can emit playing while the clock stays at zero. Don't skip another entry.
     if (waveQueue && failCountRef.current > 0 && lastProgress.current <= 0) {
+      // Поток ни разу не открылся (не ложное playing) — пропускаем мёртвый трек волны, а не встаём на нём.
+      if (!manualPick && !startConfirmed.current) {
+        failedTrack()
+        failCountRef.current++
+        clearTimeout(startTimer.current)
+        clearTimeout(stallRef.current)
+        clearTimeout(retryTimer.current)
+        attempt.current++
+        setNote('Трек не запускается — включаю следующий')
+        next()
+        return
+      }
       stopFailedStart(msg)
       return
     }
@@ -5043,6 +5079,7 @@ export default function App2() {
                   {plShown.map((it, i) => (
                     <div
                       key={plRowKeys[i]}
+                      className={'track pl-track' + (current?.key === it.key ? ' current' : '') + (dragKey === it.key ? ' dragging' : '') + (dropKey === it.key ? ' drop-at' : '')}
                       tabIndex={0}
                       aria-label={(it.title || 'Трек') + (it.artist ? ' — ' + it.artist : '')}
                       onClick={() => playItem(plShown, i)}
@@ -5367,7 +5404,13 @@ export default function App2() {
               }
               if (active()) {
                 if (ymUnavailableKey.current && current?.key === ymUnavailableKey.current) {
-                  stopFailedStart('Не удалось открыть: запись снята на Яндексе, точной копии на YouTube не нашлось')
+                  if (waveQueue && !waitingForSelection() && explicitPick.current !== current?.key) {
+                    failedTrack()
+                    if (++failCountRef.current >= 5) {
+                      setPlaying(false)
+                      setNote('Пять треков подряд не запустились — проверьте подключение и нажмите Play')
+                    } else next()
+                  } else stopFailedStart('Не удалось открыть: запись снята на Яндексе, точной копии на YouTube не нашлось')
                   return
                 }
                 attempt.current++

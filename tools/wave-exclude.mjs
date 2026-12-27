@@ -50,15 +50,21 @@ export function waveWant(limit, excluded) {
  * скип НЕ возвращает его в волну — человек его уже получил. Для обычного start
  * без дослушивания прежнее правило сохранено: скип не является прослушиванием,
  * и если последнее событие — скип, трек остаётся в игре. Дизлайк исключает всегда.
+ * Во всей истории (days == null) скип не отменяет ни одного реального старта.
  */
 export function heardIdsFromEvents(events, { now = Date.now(), days = 14, resolveId } = {}) {
   const dayMs = 86400000
   const byId = new Map()
+  const out = new Set()
   for (const ev of events || []) {
     if (!ev || ev.preview || ev.technical) continue
     const id = resolveId ? resolveId(ev) : (Number(ev.catalogId) || 0)
     if (!id) continue
     const type = String(ev.type || ev.kind || '')
+    if (days == null) {
+      if (type !== 'skip') out.add(id)
+      continue
+    }
     const ts = Number(ev.ts) || 0
     if (!byId.has(id)) byId.set(id, { dislike: false, goodTs: 0, last: null })
     const item = byId.get(id)
@@ -68,11 +74,10 @@ export function heardIdsFromEvents(events, { now = Date.now(), days = 14, resolv
       if (ts >= item.goodTs) item.goodTs = ts
     }
   }
-  const out = new Set()
   for (const [id, item] of byId) {
     if (item.dislike) { out.add(id); continue }
-    if (days != null && item.goodTs && now - item.goodTs < days * dayMs) { out.add(id); continue }
-    if (item.last && item.last.type !== 'skip' && (days == null || now - item.last.ts < days * dayMs)) out.add(id)
+    if (item.goodTs && now - item.goodTs < days * dayMs) { out.add(id); continue }
+    if (item.last && item.last.type !== 'skip' && now - item.last.ts < days * dayMs) out.add(id)
   }
   return out
 }

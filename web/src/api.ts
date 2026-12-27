@@ -558,6 +558,12 @@ export function aiKeyOf(artist?: string, title?: string): string {
   return norm(artist) + '|' + norm(title)
 }
 
+/** Ключ неиграбельного трека — как trackKey на хабе: разделители исполнителя (&, ,) не влияют. */
+export function unplayableKeyOf(artist?: string, title?: string): string {
+  const norm = (s?: string) => String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim()
+  return norm(artist) + '|' + norm(title)
+}
+
 /** Название без суффиксов slowed/sped up/reverb — тот же алгоритм, что в tools/ai-marks.mjs. */
 export function cleanAiTitle(title?: string): string {
   return String(title || '').toLowerCase()
@@ -719,6 +725,23 @@ export function hubListen(e: ListenEvent): Promise<boolean> {
         return r.text()
       })
     return Promise.resolve(p).then(() => true, e => { console.warn('listen:', String(e?.message || e)); return false })
+  } catch {
+    return Promise.resolve(false)
+  }
+}
+
+/** Отмечает трек на хабе неиграбельным в волне на сутки (не дизлайк вкуса). */
+export function hubMarkWaveUnplayable(artist: string, title: string): Promise<boolean> {
+  const body = JSON.stringify({ artist, title })
+  try {
+    const t = (window as any).__TAURI__
+    const p = t?.core?.invoke
+      ? t.core.invoke('hub_post', { url: HUB_BASE + '/api/wave/unplayable', body })
+      : fetch(HUB_BASE + '/api/wave/unplayable', { method: 'POST', body }).then((r) => {
+        if (!r.ok) throw new Error('unplayable ' + r.status)
+        return r.text()
+      })
+    return Promise.resolve(p).then(() => true, () => false)
   } catch {
     return Promise.resolve(false)
   }
