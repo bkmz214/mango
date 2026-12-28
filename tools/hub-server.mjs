@@ -4,6 +4,7 @@ import { gpuCleanup, checkCuda } from './gpu-cleanup.mjs'
 import { updateDiscord } from './discord-presence.mjs'
 import { jobs as youtubeJobs, preview as previewYoutube } from './yt-preview.mjs'
 import { catalogOrBackup, exactRelease, firstArtist, verifiedReserve, searchOnce, reserveHealth, unavailableTracks, searchScImport } from './yt-query.mjs'
+import { localReserve } from './local-reserve.mjs'
 // HTTP-обёртка над Hub для приложения. Порт 4540.
 import { spawn } from 'node:child_process'
 import http from 'node:http'
@@ -592,7 +593,7 @@ async function handle(req, res) {
       return playback.run(ctx, () => handle(req, res))
     }
   }
-  if (testListen && url.pathname === '/yt-audio') {
+  if (testListen && !testListen.realAudioRoute && url.pathname === '/yt-audio') {
     if (!ytId || !/^[A-Za-z0-9_-]{11}$/.test(ytId) || url.searchParams.getAll('ytId').length !== 1) return json(res, 400, {})
     const key = 'video.' + Buffer.from(ytId).toString('hex')
     const base = path.join(audioCacheDir(), 'yt', key)
@@ -6298,6 +6299,28 @@ if (url.pathname === '/yt-audio') {
     const previous = resolveCache[resolvedKey]
     const availabilityOnly = url.searchParams.get('prepare') === 'availability'
     const checkingRelease = availabilityOnly || url.searchParams.get('prepare') === 'complete'
+    const scKey = scReleaseKey(artist, title, quality)
+    const diskReserve = localReserve(path.join(audioCacheDir(), 'sc'))
+    // A verified complete reserve outranks an automatic primary with unknown completeness.
+    const local = !ytId && diskReserve.find(scKey)
+    if (url.searchParams.get('prepare') === 'local') {
+      res.writeHead(local && !scDownloading.has(local) ? 204 : 404, {
+        'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store',
+      })
+      return res.end()
+    }
+    if (local && !scDownloading.has(local)) {
+      if (!checkingRelease) {
+        if (url.searchParams.get('prepare') === '1' && req.headers.range) {
+          res.setHeader('X-Mango-Complete', '1')
+          res.setHeader('Access-Control-Expose-Headers', 'Content-Range, X-Mango-Complete')
+        }
+        return streamFile(res, req, local)
+      }
+      res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
+      return res.end()
+    }
+    if (url.searchParams.get('localOnly') === '1') return json(res, 404, { error: 'Локальная копия недоступна' })
     let wrongDuration = false
     if (!ytId && previous?.dur && !ytDownloading.has(key) && !ytWarming.has(key) &&
         (!checkingRelease || releaseRefs.get(scReleaseKey(artist, title, 'metadata'))?.until > Date.now())) {
@@ -6315,7 +6338,6 @@ if (url.pathname === '/yt-audio') {
       }
     }
     // Резерв не подменяет явный ID или файл YouTube. Разрешаем только опубликованный результат.
-    const scKey = scReleaseKey(artist, title, quality)
     const readySc = (reset = false) => {
       if (ytId || fs.existsSync(file)) return null
       const hit = scPickCache.get(scKey)
@@ -6355,6 +6377,7 @@ if (url.pathname === '/yt-audio') {
             const ready = await ensureScFile(target)
             if (cacheFileOk(ready)) {
               hit.published = true
+              diskReserve.publish(scKey, ready)
               if (!res.headersSent && !res.destroyed && !fs.existsSync(file)) publish({ file: ready })
             }
           }).catch(() => {})
@@ -6417,12 +6440,13 @@ if (url.pathname === '/yt-audio') {
   if (!ytBusy && artist && !ytId && !url.searchParams.has('prepare') && !fs.existsSync(file)) {
     let expired = false
     const lookup = async () => {
-      const rows = await ymSearch(artist.replace(/\s*[,&]\s*/g, ' ') + ' ' + title)
+      const query = artist.replace(/\s*[,&]\s*/g, ' ') + ' ' + title
+      const rows = url.searchParams.get('ymMiss') === query ? [] : await ymSearch(query)
       let match = ymAudioMatch(rows, artist, title)
       if (!match && !expired && !res.destroyed) {
         const lead = artist.split(/\s*[,;&]\s*/)[0]
         const altQ = (lead + ' ' + stripEditionSuffix(title)).trim()
-        if (altQ && altQ.toLowerCase() !== (artist + ' ' + title).trim().toLowerCase()) {
+        if (altQ && altQ !== url.searchParams.get('ymMiss') && altQ.toLowerCase() !== (artist + ' ' + title).trim().toLowerCase()) {
           match = ymAudioMatch(await ymSearch(altQ), artist, title)
         }
       }
@@ -6706,6 +6730,7 @@ if (url.pathname === '/yt-audio') {
         const selected = scPickCache.get(scKey)
         if (selected?.url === scUrl && cacheFileOk(scFile)) {
           selected.published = true
+          if (selected.verified) diskReserve.publish(scKey, scFile)
           if (selected.verified && e?.unavailableReason === 'age') selected.ageRejected = true
         }
         return { file: scFile }
@@ -7475,13 +7500,16 @@ const audsetLyricsCache = new Map()
         // а если его нет (например, запись есть только в iTunes/Deezer) — отдаём рабочее превью через /audio.
         const artist = String(row?.artist || url.searchParams.get('artist') || '').trim()
         const title = String(row?.title || url.searchParams.get('title') || '').trim()
+        let ymMiss
         if (artist && title) {
           let timer
           const exact = await Promise.race([
             (async () => {
               try {
-                const rows = await ymSearch((artist + ' ' + title).trim(), 10)
+                const query = (artist + ' ' + title).trim()
+                const rows = await ymSearch(query, 10, { requireSuccess: true })
                 const m = ymAudioMatch(rows, artist, title)
+                if (!m) return { ymMiss: query }
                 const tid = m && String(m.id || '').match(/ym:(\d+)/)?.[1]
                 if (!tid) return null
                 const s = await ymStreamUrl(tid)
@@ -7490,14 +7518,15 @@ const audsetLyricsCache = new Map()
             })(),
             new Promise(resolve => { timer = setTimeout(() => resolve(null), 6500); timer.unref?.() }),
           ]).finally(() => clearTimeout(timer))
-          if (exact) return json(res, 200, exact)
+          if (exact?.url) return json(res, 200, exact)
+          ymMiss = exact?.ymMiss
         }
         if (row?.preview_url) {
           const reqHost = String(req.headers.host || '')
           const host = /^127\.0\.0\.1:\d+$/.test(reqHost) ? reqHost : '127.0.0.1:' + PORT
-          return json(res, 200, { url: 'http://' + host + '/audio?u=' + encodeURIComponent(String(row.preview_url)), preview: true, source: 'preview' })
+          return json(res, 200, { url: 'http://' + host + '/audio?u=' + encodeURIComponent(String(row.preview_url)), preview: true, source: 'preview', ymMiss })
         }
-        return json(res, 200, { error: 'для трека каталога нет доступного источника', code: 'CAT_NO_SOURCE', unavailable: true })
+        return json(res, 200, { error: 'для трека каталога нет доступного источника', code: 'CAT_NO_SOURCE', unavailable: true, ymMiss })
       }
       return json(res, 200, await ymStreamUrl(id))
     } catch (e) {

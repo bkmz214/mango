@@ -1683,7 +1683,7 @@ export default function App2() {
   const recentRef = useRef<string[]>([])
   recentRef.current = recent
   const srcKeyRef = useRef('')
-  const ytLaunch = useRef<{ key: string; trace: string; sent: Set<string>; failed: boolean } | null>(null)
+  const ytLaunch = useRef<{ key: string; trace: string; sent: Set<string>; failed: boolean; ymMiss?: string } | null>(null)
   const manualRetry = useRef('')
   function traceStage(stage: 'playing' | 'progress' | 'error' | 'slow-skip') {
     const launch = ytLaunch.current
@@ -1696,7 +1696,7 @@ export default function App2() {
   function tracedFile(item: Item) {
     const file = hubAudioUrl(item.artist, item.title, quality, videoOf(item))
     const launch = ytLaunch.current
-    return launch?.key === item.key ? file + '&trace=' + launch.trace : file
+    return launch?.key === item.key ? file + '&trace=' + launch.trace + (launch.ymMiss ? '&ymMiss=' + encodeURIComponent(launch.ymMiss) : '') : file
   }
   const failCountRef = useRef(0)
   const unavailable = useRef(new Map<string, number>())
@@ -2092,10 +2092,32 @@ export default function App2() {
   const okStartRef = useRef('')
   const failLatest = useRef(failAudio)
   useLayoutEffect(() => { failLatest.current = failAudio })
+  async function resumeLocalCopy(a: HTMLAudioElement, item: Item): Promise<'switched' | 'miss' | 'stale'> {
+    const at = a.currentTime
+    if (!startConfirmed.current || at <= 0 || offlineRef.current || previewRef.current || item.songId || item.scUrl || item.ymId || videoOf(item) ||
+        new URL(a.src, location.href).searchParams.has('localOnly')) return 'miss'
+    const ticket = ++attempt.current
+    const src = a.src
+    const file = tracedFile(item)
+    const ready = await fetch(file + '&prepare=local', { cache: 'no-store', signal: AbortSignal.timeout(250) })
+      .then(r => r.status === 204).catch(() => false)
+    if (ticket !== attempt.current || audio.current !== a || a.src !== src || srcKeyRef.current !== item.key ||
+        !playbackIntent.current.playing || pendingNextRef.current) return 'stale'
+    if (a.currentTime > at + 0.05 && !a.error) { watchProgress(); return 'stale' }
+    if (!ready) return 'miss'
+    resumeAfterError.current = at
+    stallRef.current = undefined
+    a.src = file + '&localOnly=1'
+    void a.play().catch(() => {})
+    return 'switched'
+  }
+
   function watchProgress() {
     clearTimeout(stallRef.current)
     const request = attempt.current
-    stallRef.current = window.setTimeout(() => {
+    const buffered = audio.current?.buffered
+    lastBuffered.current = buffered?.length ? buffered.end(buffered.length - 1) : 0
+    stallRef.current = window.setTimeout(async () => {
       const a = audio.current
       if (!a || request !== attempt.current || !playbackIntent.current.playing || pendingNextRef.current || a.ended) return
       if (a.currentTime > lastProgress.current) {
@@ -2110,6 +2132,7 @@ export default function App2() {
         watchProgress()
         return
       }
+      if (current && await resumeLocalCopy(a, current) !== 'miss') return
       attempt.current++
       failLatest.current('Поток завис')
     }, 12000)
@@ -2125,13 +2148,27 @@ export default function App2() {
     lastBuffered.current = 0
     clearTimeout(startTimer.current)
     clearTimeout(noStartTimer.current)
-    noStartTimer.current = window.setTimeout(() => {
+    noStartTimer.current = window.setTimeout(async () => {
       // При зависшем старте локальной записи оставляем её выбранной для повтора.
       if (startConfirmed.current || pendingNextRef.current || !playbackIntent.current.playing || recovering.current || previewRef.current) return
       if (lastProgress.current > 0 || (audio.current?.currentTime || 0) > 0 || srcKeyRef.current !== current.key) return
       if (current.songId && !offlineRef.current) { failLatest.current('Не удалось открыть скачанный файл'); return }
       // Ручной выбор онлайна и повтор трека не заменяем готовым соседом.
-      if (waitingForSelection() || explicitPick.current === current.key || repeat === 'one') return
+      if (waitingForSelection() || explicitPick.current === current.key || repeat === 'one') {
+        const a = audio.current
+        if (!a?.src || current.songId || current.scUrl || current.ymId || videoOf(current)) return
+        const request = attempt.current
+        const src = a.src
+        const file = tracedFile(current)
+        const ready = await fetch(file + '&prepare=local', {
+          cache: 'no-store', signal: AbortSignal.timeout(250),
+        }).then(r => r.status === 204).catch(() => false)
+        if (!ready || request !== attempt.current || audio.current !== a || a.src !== src || startConfirmed.current ||
+            a.currentTime > 0 || pendingNextRef.current || !playbackIntent.current.playing || srcKeyRef.current !== current.key) return
+        a.src = file + '&localOnly=1'
+        void a.play().catch(() => {})
+        return
+      }
       if (readyIndex() < 0 && !queue[idx + 1]?.songId) return
       clearTimeout(startTimer.current)
       clearTimeout(stallRef.current)
@@ -2242,6 +2279,7 @@ export default function App2() {
     ;(async () => {
       try {
         let url = ''
+        let ymMiss: string | undefined
         // Поправка громкости: спрашиваем ДО старта, а не после. Ответ локальный
         // и дешёвый (паспорт файла), зато громкость не прыгнет через полсекунды
         // после начала — прыжок слышен хуже, чем 20 мс ожидания.
@@ -2284,6 +2322,13 @@ export default function App2() {
           // а 30-секундное превью не ставим источником: мёртвая ссылка превью раньше
           // вешала плеер на 0:00 («Превью не открылось»), не пробуя YouTube.
           try {
+            const file = tracedFile(current)
+            const ready = !videoOf(current) && await fetch(file + '&prepare=local', {
+              cache: 'no-store', signal: AbortSignal.timeout(250),
+            }).then(r => r.status === 204).catch(() => false)
+            if (cancel) return
+            if (ready) url = file
+            else {
             // Быстрый переход к запасному источнику — только для первого автозапуска нового режима.
             const quickStart = scopeStartItem.current === current
             if (quickStart) scopeStartItem.current = undefined
@@ -2294,9 +2339,14 @@ export default function App2() {
             ]).finally(() => { window.clearTimeout(catTimer) })
             if (cancel) return
             if (resolved.url && !resolved.preview) url = resolved.url
-            else setNote('Ищу полную версию на YouTube…')
-          } catch {
+            else {
+              ymMiss = resolved.ymMiss
+              setNote('Ищу полную версию на YouTube…')
+            }
+            }
+          } catch (error) {
             if (cancel) return
+            if (error instanceof Error && 'ymMiss' in error && typeof error.ymMiss === 'string') ymMiss = error.ymMiss
           }
         }
 
@@ -2312,6 +2362,7 @@ export default function App2() {
             const trace = Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('')
             ytLaunch.current = { key: current.key, trace, sent: new Set(), failed: false }
           }
+          ytLaunch.current.ymMiss = retry ? undefined : ymMiss
           url = tracedFile(current) + (retry ? '&retry=1' : '')
           if (ymUnavailableKey.current === current.key) setNote('Запись снята на Яндексе — ищу точную копию на YouTube…')
           // Дальше — прямой стрим только как запасной путь: он быстрее отдаёт
@@ -5406,7 +5457,7 @@ export default function App2() {
             if (!audio.current || !playing) return
             if (stallRef.current === undefined) watchProgress()
           }}
-          onError={() => {
+          onError={async () => {
             const a = audio.current
             if (!a || !playing || !current || srcKeyRef.current !== current.key) return
             if (offlineRef.current) { failAudio('Файл недоступен'); return }
@@ -5415,6 +5466,7 @@ export default function App2() {
             traceStage('error')
             clearTimeout(stallRef.current)
             if (previewRef.current) { clearTimeout(startTimer.current); failAudio('Превью не открылось'); return }
+            if (await resumeLocalCopy(a, current) !== 'miss') return
             // Смена src сбрасывает позицию. Если резерв не открылся, сохраняем её и для повтора.
             if (waveQueue && startConfirmed.current && a.currentTime > 0) resumeAfterError.current = a.currentTime
             if (waveQueue && !waitingForSelection() && explicitPick.current !== current?.key && readyIndex() >= 0 && !failCountRef.current) {

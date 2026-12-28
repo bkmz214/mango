@@ -1207,7 +1207,7 @@ export function hubScStreamUrl(trackUrl: string): string {
   return HUB_BASE + '/sc-audio?u=' + encodeURIComponent(trackUrl)
 }
 
-export type StreamResolveResult = { url: string; preview?: boolean; source?: string; ymId?: string }
+export type StreamResolveResult = { url: string; preview?: boolean; source?: string; ymId?: string; ymMiss?: string }
 
 export async function hubStreamResolve(id: string, meta?: { artist?: string; title?: string }): Promise<StreamResolveResult> {
   const q = new URLSearchParams({ id })
@@ -1216,11 +1216,12 @@ export async function hubStreamResolve(id: string, meta?: { artist?: string; tit
   const j = JSON.parse(await hubCall('/stream-url?' + q.toString()))
   if (!j.url) {
     const err: any = new Error(j.error || 'нет ссылки на поток')
+    err.ymMiss = typeof j.ymMiss === 'string' ? j.ymMiss : undefined
     err.code = j.code || ''
     err.unavailable = !!j.unavailable
     throw err
   }
-  return { url: String(j.url), preview: j.preview === true, source: j.source, ymId: j.ymId }
+  return { url: String(j.url), preview: j.preview === true, source: j.source, ymId: j.ymId, ...(typeof j.ymMiss === 'string' ? { ymMiss: j.ymMiss } : {}) }
 }
 
 export async function hubStreamUrl(id: string): Promise<string> {

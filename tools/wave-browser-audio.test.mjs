@@ -16,8 +16,8 @@ async function until(fn, label, ms = 8000) {
   throw new Error(`Timed out: ${label}`)
 }
 
-function wav(hz) {
-  const rate = 8000, samples = rate * 12
+function wav(hz, rate = 8000) {
+  const samples = rate * 12
   const b = Buffer.alloc(44 + samples * 2)
   b.write('RIFF'); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8)
   b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22)
@@ -30,10 +30,16 @@ function wav(hz) {
 
 const browser = process.env.MANGO_TEST_BROWSER
 const manualFallback = process.env.MANGO_TEST_MANUAL_FALLBACK === '1'
+const localFirst = manualFallback && process.env.MANGO_TEST_LOCAL_FIRST === '1'
+const resumeMiss = manualFallback && process.env.MANGO_TEST_RESUME_SAME === 'miss'
+const resumeReset = manualFallback && process.env.MANGO_TEST_RESUME_SAME === 'reset'
+const resumeSame = manualFallback && (resumeMiss || resumeReset || process.env.MANGO_TEST_RESUME_SAME === '1')
+const realReserve = process.env.MANGO_TEST_REAL_RESERVE
+if (realReserve && !/^http:\/\/127\.0\.0\.1:\d+$/.test(realReserve)) throw Error('Expected isolated local Hub')
 const webview = process.env.MANGO_TEST_WEBVIEW
 
 const nativeResize = Boolean(webview && process.env.MANGO_TEST_NATIVE_VISUAL === 'resize')
-for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'like queue', 'catalog lookup', 'error recovery', 'failed first track', 'silent first source', 'silent first source with ready replacement', 'local rapid next', 'local delayed refill', 'local cover fallback', 'local cold config', 'local retry', 'local MP3']) test(`Mango: ${scenario}`, { skip: scenario === 'proxy isolation' ? !webview : scenario === 'local MP3' ? !webview || !process.env.MANGO_TEST_LOCAL_MP3 : !browser && !webview, timeout: 35000 }, async t => {
+for (const scenario of (realReserve ? ['catalog lookup'] : ['offline layout', 'proxy isolation', 'theme visuals', 'like queue', 'catalog lookup', 'error recovery', 'failed first track', 'silent first source', 'silent first source with ready replacement', 'local rapid next', 'local delayed refill', 'local cover fallback', 'local cold config', 'local retry', 'local MP3'])) test(`Mango: ${scenario}`, { skip: scenario === 'proxy isolation' ? !webview : scenario === 'local MP3' ? !webview || !process.env.MANGO_TEST_LOCAL_MP3 : !browser && !webview, timeout: 35000 }, async t => {
   const likeQueue = scenario === 'like queue'
   let seedRequests = 0
   const refill = scenario === 'local delayed refill'
@@ -58,12 +64,14 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
   const fixtureDist = controlDist || process.env.MANGO_TEST_DIST
   const dist = fixtureDist ? pathToFileURL(resolve(fixtureDist) + '/') : new URL('../web/dist/', import.meta.url)
   const profile = await mkdtemp(join(webview ? resolve(import.meta.dirname, '../build') : tmpdir(), 'mango-audio-test-'))
-  const tones = { A: wav(220), B: wav(330), C: wav(440), D: wav(550) }
+  const tones = { A: wav(220), B: wav(330, resumeReset ? 48000 : 8000), C: wav(440), D: wav(550) }
   const mp3 = scenario === 'local MP3'
   if (mp3) tones.A = await readFile(process.env.MANGO_TEST_LOCAL_MP3)
   let requestedB = false, repliedB = false, releaseB
   const readyImmediately = manualFallback && process.env.MANGO_TEST_READY_RESERVE === '1'
   let mediaRequests = 0
+  const resumeRequests = []
+  let primarySocket, primaryDropped = false
   const localReset = manualFallback && process.env.MANGO_TEST_LOCAL_RESET === '1'
   let upstreamRequests = 0
   let serveReset
@@ -94,6 +102,17 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
     if (req.url === '/__proxy_probe') { proxyProbeReached = true; res.writeHead(204).end(); return }
     if (req.url === '/__blank') { res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html>'); return }
     const u = new URL(req.url, 'http://localhost')
+    if (resumeReset && u.pathname === '/__partial-wav') {
+      if (primaryDropped) { req.socket.destroy(); return }
+      primarySocket = req.socket
+      const data = tones.B
+      const ranged = req.headers.range === 'bytes=0-'
+      res.writeHead(ranged ? 206 : 200, { 'Content-Type': 'audio/wav', 'Content-Length': data.length,
+        'Accept-Ranges': 'bytes', ...(ranged ? { 'Content-Range': `bytes 0-${data.length - 1}/${data.length}` } : {}),
+        'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
+      res.write(data.subarray(0, data.length - 96000))
+      return
+    }
     if (localReset && u.pathname === '/__reset') { upstreamRequests++; req.socket.destroy(); return }
     if (localReset && u.pathname === '/__reserve') {
       if (repliedB && !readyImmediately) { res.writeHead(200, { 'Content-Type': 'audio/wav', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }).end(tones.B); return }
@@ -208,21 +227,43 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
         await cdp('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'audio/wav' }, { name: 'Access-Control-Allow-Origin', value: '*' }], body: bytes.toString('base64') })
         return
       }
+      const lateSame = process.env.MANGO_TEST_LATE_SAME === '1' && manualFallback
       if (manualFallback && u.pathname === '/yt-audio' && u.searchParams.get('title') === 'Selected') {
         const phase = u.searchParams.get('prepare')
+        if (resumeSame) resumeRequests.push(u.search)
         if (!phase) mediaRequests++
+        if (resumeReset && !phase && !u.searchParams.has('localOnly')) {
+          await cdp('Fetch.continueRequest', { requestId, url: `${origin}/__partial-wav` })
+          return
+        }
+        if (lateSame && mediaRequests === 1 && !phase) return
+        if (realReserve && (!phase || phase === 'local')) {
+          await cdp('Fetch.continueRequest', { requestId, url: realReserve + u.pathname + u.search })
+          return
+        }
         if (localReset && !phase) {
           await cdp('Fetch.continueRequest', { requestId, url: `${origin}/__reserve?request=${mediaRequests}` })
           return
         }
         if (phase === 'complete') requestedB = true
+        if (resumeSame && repliedB && !phase) {
+          const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.Range || request.headers.range || '')
+          const start = range ? Number(range[1]) : 0
+          const end = range?.[2] ? Math.min(Number(range[2]), tones.B.length - 1) : tones.B.length - 1
+          const data = tones.B.subarray(start, end + 1)
+          const headers = { 'Content-Type': 'audio/wav', 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes', 'Content-Length': String(data.length) }
+          if (range) headers['Content-Range'] = `bytes ${start}-${end}/${tones.B.length}`
+          await cdp('Fetch.fulfillRequest', { requestId, responseCode: range ? 206 : 200,
+            responseHeaders: Object.entries(headers).map(([name, value]) => ({ name, value })), body: data.toString('base64') })
+          return
+        }
         const bytes = repliedB && !phase ? tones.B : Buffer.alloc(0)
-        const status = phase === 'availability' ? 204 : phase === 'complete' ? (repliedB ? 204 : 202) : repliedB ? 200 : 502
+        const status = phase === 'local' ? (localFirst || resumeSame && !resumeMiss || lateSame && repliedB ? 204 : 404) : phase === 'availability' ? 204 : phase === 'complete' ? (repliedB ? 204 : 202) : repliedB ? 200 : 502
         await cdp('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: [{ name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Content-Type', value: 'audio/wav' }], body: bytes.toString('base64') })
         return
       }
       let body = { ok: true, results: [] }
-      if (manualFallback && u.pathname === '/history') body.results = [{ artist: 'Fixture', title: 'Selected', duration: 12, preview: 'https://fixture.invalid/preview.wav' }]
+      if (manualFallback && u.pathname === '/history') body.results = [{ artist: 'Fixture', title: 'Selected', ...(localFirst ? { source: 'catalog' } : {}), duration: 12, preview: 'https://fixture.invalid/preview.wav' }]
       if (cold && u.pathname === '/config' && request.method === 'GET') {
         await blockedB
         if (socket.readyState !== WebSocket.OPEN) return
@@ -250,6 +291,7 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
       }
       if (u.pathname === '/stream-url') {
         const title = u.searchParams.get('title')
+        if (localFirst && (title === 'Selected' || u.searchParams.get('id') === 'cat:lookup')) upstreamRequests++
         if (readyReplacement && title === 'B') {
           replacementLookup = true
           await delay(2800)
@@ -271,7 +313,7 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
     socket.onmessage = event => {
       handleMessage(event).catch(error => {
         // Switching sections can cancel in-flight artwork or data requests before CDP fulfills them.
-        if (error.message !== 'Invalid InterceptionId.' || socket.readyState === WebSocket.OPEN && !local && !likeQueue && scenario !== 'theme visuals') interceptionError ??= error
+        if (error.message !== 'Invalid InterceptionId.' || socket.readyState === WebSocket.OPEN && !resumeSame && !localFirst && !local && !likeQueue && scenario !== 'theme visuals') interceptionError ??= error
       })
     }
     const evaluate = async expression => {
@@ -461,7 +503,8 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
       assert.equal(await click(selected), true)
       let readyAt = clickedAt
       if (!readyImmediately) {
-        await until(() => requestedB, 'full audio readiness probe after failed request')
+        if (process.env.MANGO_TEST_LATE_SAME === '1') await until(() => mediaRequests === 1, 'first request hangs')
+        else await until(() => requestedB, 'full audio readiness probe after failed request')
         await delay(800)
         assert.equal((await state()).time, 0)
         repliedB = true
@@ -471,6 +514,32 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
       const progressedAt = performance.now()
       t.diagnostic(`Selection → currentTime > 0.15: ${Math.round(progressedAt - clickedAt)} ms; reserve ready → progress: ${Math.round(progressedAt - readyAt)} ms; media requests: ${mediaRequests}`)
       assert.equal(await evaluate(`document.querySelector('audio').duration`), 12)
+      if (localFirst) {
+        assert.equal(upstreamRequests, 0)
+        assert.equal(mediaRequests, 1)
+      }
+      if (resumeSame) {
+        const probesBeforeError = resumeRequests.filter(query => query.includes('prepare=local')).length
+        if (!resumeReset) await evaluate(`document.querySelector('audio').currentTime = 3`)
+        await until(async () => (await state()).time >= 3, 'original playback reaches resume position')
+        if (resumeReset) {
+          assert.ok(primarySocket && !primarySocket.destroyed, 'primary stream is still open while playing')
+          primaryDropped = true
+          primarySocket.destroy()
+        } else await evaluate(`document.querySelector('audio').dispatchEvent(new Event('error'))`)
+        if (resumeMiss) {
+          await until(() => resumeRequests.filter(query => query.includes('prepare=local')).length > probesBeforeError, 'local miss was checked')
+          await delay(500)
+          assert.equal(resumeRequests.filter(query => query.includes('prepare=local')).length - probesBeforeError, 1)
+          assert.ok(!resumeRequests.some(query => query.includes('localOnly=1')))
+          return
+        }
+        await until(async () => { const s = await state(); return s.src.includes('localOnly=1') && s.time > (resumeReset ? 10.9 : 3.2) && !s.paused }, 'same track resumes from saved position', resumeReset ? 26000 : 3000)
+          .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await state())}; requests=${JSON.stringify(resumeRequests)}`) })
+        assert.equal(resumeRequests.filter(query => query.includes('prepare=local')).length - probesBeforeError, 1)
+        assert.ok(resumeRequests.some(query => query.includes('localOnly=1')))
+      }
+      if (process.env.MANGO_TEST_LATE_SAME === '1') assert.equal(mediaRequests, 2)
       if (localReset) {
         assert.equal(upstreamRequests, 1)
         assert.equal(mediaRequests, readyImmediately ? 1 : 2)

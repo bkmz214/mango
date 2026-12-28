@@ -457,8 +457,9 @@ export async function ymStationTracks(stationId, limit = 20) {
   return picked.map(ymTrack)
 }
 
-export async function ymSearch(q, limit = 10) {
+export async function ymSearch(q, limit = 10, { requireSuccess = false } = {}) {
   const token = ymToken()
+  if (!token && requireSuccess) throw Error('YM_SEARCH_UNAVAILABLE')
   if (!token) return []
   const r = await fetch(YM_API + '/search?text=' + encodeURIComponent(q) + '&type=track&page=0', {
     headers: { Authorization: 'OAuth ' + token, 'User-Agent': 'MangoMusic/0.1' },
@@ -467,8 +468,13 @@ export async function ymSearch(q, limit = 10) {
   ymAuthCheck(r)
   // 401 не бросаем: поиск склеивает несколько источников, и падать из-за
   // одного мёртвого токена незачем. Просто отдаём пусто и запоминаем причину.
+  if (!r.ok && requireSuccess) throw Error('YM_SEARCH_UNAVAILABLE')
   if (!r.ok) return []
   const j = await r.json()
+  // A malformed successful response is not evidence that the recording is absent.
+  if (requireSuccess && (!j?.result || (j.result.tracks != null && !Array.isArray(j.result.tracks.results)))) {
+    throw Error('YM_SEARCH_UNAVAILABLE')
+  }
   const tracks = ((j.result || {}).tracks || {}).results || []
   return tracks.slice(0, limit).map((t) => {
     const album = (t.albums || [])[0] || {}
