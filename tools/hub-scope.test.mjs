@@ -12,6 +12,28 @@ import fs from 'node:fs'
 
 const SRC = fs.readFileSync(new URL('./hub-server.mjs', import.meta.url), 'utf8').replace(/\r/g, '')
 
+test('локальная волна сохраняет точный songId одноимённой записи', () => {
+  const begin = SRC.indexOf('function localItem(')
+  const end = SRC.indexOf('\n}\n', begin) + 2
+  assert.ok(begin >= 0 && end > begin)
+  const run = new Function('ndTitle', `
+    const trackKey = (artist, title) => artist + '|' + title;
+    const normStr = value => value.toLowerCase();
+    const normalizeSongId = value => value || '';
+    const ndCoverUrl = () => '';
+    const findByKey = () => null;
+    const getCatalog = () => [];
+    ${SRC.slice(begin, end)}
+    return localItem;
+  `)(new Map())
+  const row = { artist: 'Fixture', title: 'Same title', songId: 'second-file' }
+  const map = new Map([['Fixture|Same title', { songId: 'first-file' }]])
+  const selected = run(row, map)
+  assert.equal(selected.id, 'second-file')
+  assert.equal(selected.songId, 'second-file')
+  assert.equal(run({ ...row, songId: undefined }, map).songId, 'first-file')
+})
+
 test('персональная волна подмешивает библиотеку только в общем режиме', async () => {
   const begin = SRC.indexOf('    let localAdded = 0\n', SRC.indexOf('    const ladder = await buildWaveLadder('))
   const end = SRC.indexOf('    if (personal && !ladder.degraded)', begin)

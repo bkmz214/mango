@@ -69,8 +69,13 @@ it('первый трек нового режима не ждёт зависши
   }))
 
   await act(async () => { render(<App2 />) })
-  await act(async () => { fireEvent.click(screen.getByText('Только новое')) })
+  await act(async () => { fireEvent.click(screen.getByText('Включить')) })
   const audio = document.querySelector('audio')!
+  expect(audio.src).toContain('PreviousTrack')
+  audio.currentTime = 12
+  await act(async () => { fireEvent.click(screen.getByText('Только новое')) })
+  await act(async () => { fireEvent.timeUpdate(audio) })
+  expect(document.querySelector('.time')?.textContent).toBe('0:00')
   await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
   const earlySrc = audio.src
   expect(earlySrc).toContain('ColdCatalogTrack')

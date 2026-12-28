@@ -3798,7 +3798,8 @@ function localItem(row, map) {
     const a2 = normStr(String(row.artist || '').split(',')[0])
     if (cand && a1 && a1 === a2) hit = { songId: normalizeSongId(cand.id), cover: cand.coverArt || '' }
   }
-  const songId = (hit && hit.songId) || normalizeSongId(row && row.songId) || ''
+  // An explicit Navidrome ID identifies the recording; title matches can collide.
+  const songId = normalizeSongId(row && row.songId) || (hit && hit.songId) || ''
   const item = {
     id: songId || 'local:' + encodeURIComponent(trackKey(row.artist, row.title)),
     artist: row.artist || '',
@@ -3806,7 +3807,7 @@ function localItem(row, map) {
     source: 'local',
   }
   if (songId) item.songId = songId
-  const cover = ndCoverUrl(hit && hit.cover)
+  const cover = ndCoverUrl(hit && hit.songId === songId && hit.cover)
   if (cover) item.cover = cover
   else {
     // Локальный трек без обложки в Navidrome: берём её из каталога по artist+title.

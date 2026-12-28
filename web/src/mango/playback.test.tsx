@@ -319,6 +319,23 @@ it('после двух пропусков граница обновления �
   expect(vi.mocked(api.hubWaveDetail).mock.calls.at(-1)?.[6]).toBe('["Band","Song2"]')
 })
 
+it('ручной скип последнего трека сразу останавливает звук до догрузки волны', async () => {
+  const audio = await wave()
+  let finish!: () => void
+  vi.mocked(api.hubWaveDetail).mockReturnValue(new Promise(resolve => {
+    finish = () => resolve({ results: [{ id: '11', title: 'Song10', artist: 'Band' }], degraded: null })
+  }))
+  for (let i = 0; i < 9; i++) await act(async () => { fireEvent.ended(audio) })
+  expect(audio.src).toContain('Song9')
+  vi.mocked(audio.pause).mockClear()
+  await act(async () => { fireEvent.click(screen.getByLabelText('Следующий трек')) })
+  expect(audio.pause).toHaveBeenCalled()
+  vi.mocked(audio.play).mockClear()
+  await act(async () => { finish() })
+  expect(audio.src).toContain('Song10')
+  expect(audio.play).toHaveBeenCalled()
+})
+
 it('поздняя догрузка не снимает паузу на границе волны', async () => {
   const audio = await wave()
   let finish!: () => void

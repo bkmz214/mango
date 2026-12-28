@@ -3,7 +3,8 @@ import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -26,21 +27,33 @@ function wav(hz) {
 }
 
 const browser = process.env.MANGO_TEST_BROWSER
+const webview = process.env.MANGO_TEST_WEBVIEW
 
-for (const scenario of ['catalog lookup', 'error recovery', 'failed first track', 'silent first source', 'silent first source with ready replacement', 'local rapid next']) test(`Mango: ${scenario}`, { skip: !browser, timeout: 35000 }, async t => {
-  const local = scenario === 'local rapid next'
+for (const scenario of ['proxy isolation', 'catalog lookup', 'error recovery', 'failed first track', 'silent first source', 'silent first source with ready replacement', 'local rapid next', 'local delayed refill']) test(`Mango: ${scenario}`, { skip: scenario === 'proxy isolation' ? !webview : !browser && !webview, timeout: 35000 }, async t => {
+  const refill = scenario === 'local delayed refill'
+  const local = scenario.startsWith('local ')
   let delayedLocalTrack
   const recovery = scenario === 'error recovery'
   const silent = scenario.startsWith('silent first source')
   const readyReplacement = scenario.endsWith('ready replacement')
   let replacementProbed = false
+  let replacementLookup = false
   const failedStart = silent || scenario === 'failed first track'
-  const dist = new URL('../web/dist/', import.meta.url)
-  const profile = await mkdtemp(join(tmpdir(), 'mango-audio-test-'))
+  const controlDist = readyReplacement && process.env.MANGO_TEST_CATALOG_CONTROL_DIST
+  const fixtureDist = controlDist || process.env.MANGO_TEST_DIST
+  const dist = fixtureDist ? pathToFileURL(resolve(fixtureDist) + '/') : new URL('../web/dist/', import.meta.url)
+  const profile = await mkdtemp(join(webview ? resolve(import.meta.dirname, '../build') : tmpdir(), 'mango-audio-test-'))
   const tones = { A: wav(220), B: wav(330), C: wav(440) }
   let requestedB = false, repliedB = false, releaseB
   const blockedB = new Promise(resolve => { releaseB = resolve })
+  let proxyProbeBlocked = false, proxyProbeReached = false
   const server = createServer(async (req, res) => {
+    if (!req.url.startsWith('/')) {
+      if (req.url === `http://localhost:${server.address().port}/__proxy_probe`) proxyProbeBlocked = true
+      res.writeHead(403).end(); return
+    }
+    if (req.url === '/__proxy_probe') { proxyProbeReached = true; res.writeHead(204).end(); return }
+    if (req.url === '/__blank') { res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html>'); return }
     const u = new URL(req.url, 'http://localhost')
     try {
       if (/^\/tone\/[ABC]$/.test(u.pathname)) {
@@ -55,10 +68,17 @@ for (const scenario of ['catalog lookup', 'error recovery', 'failed first track'
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${server.address().port}`
-  const proc = spawn(browser, ['--headless', '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--no-first-run', '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' })
+  const proc = webview
+    ? spawn(webview, [profile, String(server.address().port)], { stdio: 'ignore' })
+    : spawn(browser, ['--headless', '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--no-first-run', '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' })
   let socket
   try {
-    const port = await until(async () => (await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')).split('\n')[0], 'browser debugging port')
+    const port = await until(async () => {
+      for (const dir of webview ? [join(profile, 'EBWebView'), profile] : [profile]) {
+        const text = await readFile(join(dir, 'DevToolsActivePort'), 'utf8').catch(() => '')
+        if (text) return text.split('\n')[0].trim()
+      }
+    }, 'browser debugging port')
     const page = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(target => target.type === 'page' && target.url === 'about:blank'), 'isolated blank tab')
     socket = new WebSocket(page.webSocketDebuggerUrl)
     await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject })
@@ -68,7 +88,8 @@ for (const scenario of ['catalog lookup', 'error recovery', 'failed first track'
     const cdp = (method, params = {}) => new Promise((resolve, reject) => {
       pending.set(++id, { resolve, reject }); socket.send(JSON.stringify({ id, method, params }))
     })
-    socket.onmessage = async ({ data }) => {
+    let interceptionError
+    const handleMessage = async ({ data }) => {
       const m = JSON.parse(data)
       if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text)
       if (m.id) {
@@ -102,7 +123,7 @@ for (const scenario of ['catalog lookup', 'error recovery', 'failed first track'
       }
       if (readyReplacement && u.origin === 'http://127.0.0.1:4540' && u.pathname === '/yt-audio' && u.searchParams.get('title') === 'B' && request.method === 'GET') {
         const prefix = u.searchParams.get('prepare') === '1'
-        if (prefix || u.searchParams.has('probe')) {
+        {
           const range = prefix ? null : /^bytes=(\d+)-(\d*)$/.exec(request.headers.Range || request.headers.range || '')
           const start = range ? Number(range[1]) : 0
           const end = prefix ? 4095 : range?.[2] ? Math.min(Number(range[2]), tones.B.length - 1) : tones.B.length - 1
@@ -122,11 +143,25 @@ for (const scenario of ['catalog lookup', 'error recovery', 'failed first track'
         return
       }
       let body = { ok: true, results: [] }
+      if (refill && u.pathname === '/wave' && u.searchParams.has('exclude') && request.method !== 'OPTIONS') {
+        requestedB = true
+        await blockedB
+        if (socket.readyState !== WebSocket.OPEN) return
+        body.results = [{ id: 'B', songId: 'B', source: 'local', artist: 'Fixture', title: 'Refill WAV', duration: 12 }]
+      }
       if (u.pathname === '/wave' && !u.searchParams.has('exclude')) {
-        body.results = ['A', 'B', 'C'].map((title, i) => ({ id: `cat:${i + 1}`, source: 'catalog', artist: 'Fixture', title, duration: 12, ...(local ? { songId: title } : {}) }))
+        if (refill) body.results = [{ id: 'A', songId: 'A', source: 'local', artist: 'Fixture', title: 'First WAV', duration: 12 }]
+        else body.results = ['A', 'B', 'C'].map((name, i) => local
+          ? { id: name, songId: name, source: 'local', artist: 'Fixture', title: 'Same title', duration: 12 }
+          : { id: `cat:${i + 1}`, source: 'catalog', artist: 'Fixture', title: name, duration: 12 })
       }
       if (u.pathname === '/stream-url') {
         const title = u.searchParams.get('title')
+        if (readyReplacement && title === 'B') {
+          replacementLookup = true
+          await delay(2800)
+          if (socket.readyState !== WebSocket.OPEN) return
+        }
         if (!failedStart && !recovery && title === 'B') { requestedB = true; await blockedB }
         body = { url: `http://127.0.0.1:4540/tone/${title}` }
       }
@@ -140,7 +175,13 @@ for (const scenario of ['catalog lookup', 'error recovery', 'failed first track'
         body: request.method === 'OPTIONS' ? '' : Buffer.from(JSON.stringify(body)).toString('base64') })
       if (u.searchParams.get('title') === 'B' && u.pathname === (recovery ? '/yt-url' : '/stream-url') && request.method !== 'OPTIONS') repliedB = true
     }
+    socket.onmessage = event => {
+      handleMessage(event).catch(error => {
+        if (error.message !== 'Invalid InterceptionId.' || socket.readyState === WebSocket.OPEN && !local) interceptionError ??= error
+      })
+    }
     const evaluate = async expression => {
+      if (interceptionError) throw interceptionError
       const r = await cdp('Runtime.evaluate', { expression, returnByValue: true })
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text)
       return r.result.value
@@ -148,6 +189,15 @@ for (const scenario of ['catalog lookup', 'error recovery', 'failed first track'
     const click = selector => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.click() ?? document.querySelector(${JSON.stringify(selector)}))`)
     const state = () => evaluate(`(() => { const a = document.querySelector('audio'); return a && { src: a.currentSrc, time: a.currentTime, paused: a.paused, error: a.error?.code } })()`)
     await cdp('Runtime.enable')
+    if (scenario === 'proxy isolation') {
+      // With interception still off, only the fixture origin may bypass the proxy.
+      await cdp('Page.navigate', { url: `${origin}/__blank` })
+      await until(() => evaluate('location.pathname === "/__blank" && document.readyState === "complete"'), 'proxy probe page')
+      await evaluate(`void fetch('http://localhost:${server.address().port}/__proxy_probe', { mode: 'no-cors' }).catch(() => {})`)
+      await until(() => proxyProbeBlocked || proxyProbeReached, 'fixture proxy rejects a different loopback origin')
+      assert.equal(proxyProbeReached, false, 'WebView must not bypass the proxy for another loopback origin')
+      return
+    }
     await cdp('Fetch.enable', { patterns: [{ urlPattern: 'http*' }] })
     await cdp('Page.navigate', { url: origin })
     await until(() => evaluate('document.readyState === "complete" && document.querySelector("#root")?.childElementCount > 0'), 'app render').catch(async e => { throw new Error(`${e.message}: ${errors.join('; ').slice(0, 500)}`) })
@@ -165,18 +215,21 @@ for (const scenario of ['catalog lookup', 'error recovery', 'failed first track'
     })()`)
     const label = failedStart ? 'Только новое' : recovery || local ? 'Только моё' : 'Включить'
     const started = await until(() => evaluate(`(() => {const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === ${JSON.stringify(label)} && !x.disabled); if (!b) return false; b.click(); return Date.now()})()`), 'wave button').catch(async e => { throw new Error(`${e.message}: ${await evaluate('document.body.innerText.slice(0, 450)')}`) })
-    const hasTrack = (src, name) => local ? new URL(src || origin).searchParams.get('id') === name : src?.endsWith(`/tone/${name}`)
+    const hasTrack = (src, name) => local ? new URL(src || origin).searchParams.get('id') === name : src?.endsWith(`/tone/${name}`) || (readyReplacement && new URL(src || origin).searchParams.get('title') === name)
     const playing = async name => { const s = await state(); return hasTrack(s?.src, name) && s.time > 0.15 && !s.paused }
     if (failedStart) {
       await until(async () => await playing('B') || await playing('C'), 'next track after failed first source', 25000)
         .catch(async e => { throw new Error(`${e.message}: ${JSON.stringify(await state())}`) })
       if (readyReplacement) {
         assert.equal(replacementProbed, true, 'Mango must probe the prepared replacement WAV')
+        assert.equal(new URL((await state()).src).pathname, controlDist ? '/tone/B' : '/yt-audio')
+        assert.equal(replacementLookup, Boolean(controlDist), 'only the control should request a catalog source')
         const events = await evaluate('window.fixtureProbeEvents')
         const readyAt = events.find(event => event.type === 'canplay')?.at
         assert.ok(readyAt >= started, `the replacement probe must emit canplay: ${JSON.stringify(events)}`)
-        t.diagnostic(`Replacement canplay after ${readyAt - started} ms`)
-        assert.ok(Date.now() - started < 3500, 'a confirmed replacement must start before the catalog lookup timeout')
+        t.diagnostic(`Replacement canplay after ${readyAt - started} ms; progress ${Date.now() - readyAt} ms later`)
+        if (controlDist) assert.ok(Date.now() - readyAt >= 2800, 'control must wait for the delayed catalog response')
+        else assert.ok(Date.now() - started < 3500, 'a confirmed replacement must start before the catalog lookup timeout')
       }
       t.diagnostic(`Progress after ${Date.now() - started} ms`)
       return
@@ -186,10 +239,30 @@ for (const scenario of ['catalog lookup', 'error recovery', 'failed first track'
       return false
     }, 'first local audio progress').catch(async e => { throw new Error(`${e.message}: ${JSON.stringify(await state())}`) }) : 'A'
     if (!local) await until(() => playing('A'), 'first track actual audio progress').catch(async e => { throw new Error(`${e.message}: ${JSON.stringify(await state())}`) })
-    if (local) delayedLocalTrack = '*'
     const next = '[aria-label="Следующий трек"]'
+    if (refill) {
+      assert.equal(firstTrack, 'A')
+      assert.equal(await click(next), true)
+      await until(() => requestedB, 'delayed wave refill')
+      const stopped = await state()
+      assert.equal(stopped.paused, true, 'A must pause before refill is released')
+      await delay(350)
+      const waiting = await state()
+      assert.ok(hasTrack(waiting.src, 'A'))
+      assert.equal(waiting.time, stopped.time, 'A must not advance while waiting for refill')
+      releaseB()
+      await until(() => playing('B'), 'refilled track actual audio progress')
+      t.diagnostic(`A paused at ${stopped.time.toFixed(2)} s; B advanced after refill`)
+      return
+    }
+    if (local) delayedLocalTrack = '*'
     assert.equal(await click(next), true)
     await until(() => requestedB, 'delayed B request')
+    if (local) {
+      const pending = await state()
+      assert.ok(hasTrack(pending.src, delayedLocalTrack), 'pending local request must own the audio element')
+      assert.equal(pending.time, 0, 'pending local track must not inherit previous playback position')
+    }
     if (!recovery && !local) assert.equal((await state()).paused, true, 'A must pause while B is unresolved')
     const thirdTrack = local ? ['A', 'B', 'C'].find(name => name !== firstTrack && name !== delayedLocalTrack) : 'C'
     assert.equal(await click(next), true)
@@ -200,10 +273,15 @@ for (const scenario of ['catalog lookup', 'error recovery', 'failed first track'
     const before = await state()
     await until(async () => { const s = await state(); assert.ok(hasTrack(s.src, thirdTrack), `unexpected source: ${s.src}`); return s.time > before.time + 0.2 }, 'third track still progresses after late reply')
     assert.deepEqual(await evaluate('window.fixtureSourceChanges'), [], 'late reply must not assign any new source, even transiently')
+    if (local) t.diagnostic(`WAV IDs: ${firstTrack} → ${delayedLocalTrack} (delayed) → ${thirdTrack}`)
   } finally {
+    releaseB()
     socket?.close()
     proc.kill()
-    await new Promise(resolve => server.close(resolve))
+    await new Promise(resolve => {
+      server.close(resolve)
+      server.closeAllConnections()
+    })
     await rm(profile, { force: true, recursive: true, maxRetries: 8, retryDelay: 150 }).catch(() => {})
   }
 })

@@ -2262,7 +2262,9 @@ export default function App2() {
           }
           if (cancel) return
         }
-        else if (current.source === 'catalog' || /^cat:\d+$/.test(current.key)) {
+        // An automatic wave transition can use the exact file already verified by preparation.
+        else if ((current.source === 'catalog' || /^cat:\d+$/.test(current.key)) &&
+          !(waveQueue && !waitingForSelection() && explicitPick.current !== current.key && cachedQuality.current.get(current) === quality)) {
           // Каталожный cat:NNN — внутренний id строки каталога, не ID Яндекса.
           // Берём у хаба только полный поток Яндекса. Если его нет (preview/CAT_NO_SOURCE),
           // уходим ниже в полную копию YouTube (/yt-audio с проверкой длительности),
@@ -3118,6 +3120,10 @@ export default function App2() {
       // Обычная очередь (плейлист, поиск) по-прежнему встаёт на последнем треке.
       if (waveQueue && !waveDeadRef.current) {
         pendingNextRef.current = true
+        if (fromUser) {
+          attempt.current++
+          audio.current?.pause()
+        }
         clearTimeout(pendingNextTimer.current)
         const keyAtWait = current?.key
         pendingNextTimer.current = window.setTimeout(() => {
@@ -5287,8 +5293,9 @@ export default function App2() {
           preload="auto"
           onTimeUpdate={(e) => {
             const t = e.currentTarget.currentTime
+            if (!current || srcKeyRef.current !== current.key) return
             showPos(t)
-            if (!playing || srcKeyRef.current !== current?.key || t <= 0) return
+            if (!playing || t <= 0) return
             if (t > lastProgress.current) {
               if (okStartRef.current !== current.key) {
                 okStartRef.current = current.key
