@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, statSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, get } from 'node:http'
 import { runInNewContext } from 'node:vm'
 import { Readable } from 'node:stream'
 import { unavailableTracks } from './yt-query.mjs'
@@ -45,7 +45,7 @@ test('поиск проверенного резерва запускается 
 })
 
 test('проверенный резерв после возрастного отказа не ждёт прогрев YouTube', () => {
-  const start = source.indexOf('    const readySc = () => {')
+  const start = source.indexOf('    const readySc = ')
   const end = source.indexOf('    const preparedSc = readySc()', start)
   const now = Date.now()
   const pick = (hit, { ytId = null, youtube = false, cached = true, busy = true } = {}) => runInNewContext(`${source.slice(start, end)}\nreadySc()`, {
@@ -62,6 +62,47 @@ test('проверенный резерв после возрастного от
   assert.equal(pick(checked, { youtube: true }), null)
   assert.equal(pick(checked, { cached: false }), null)
   assert.equal(pick({ ...checked, at: now - 7 * 3600000 }), null)
+})
+
+test('обрыв до заголовков открывает только проверенный готовый резерв', async () => {
+  const from = source.indexOf('    const readySc = ')
+  const to = source.indexOf('    const preparedSc = readySc()', from)
+  const marker = '          // До заголовков: битый файл убираем и идём обычным путём.'
+  const begin = source.indexOf(marker)
+  const end = source.indexOf('\n        }', begin)
+  const run = ({ verified = true, ytId = null, code = 'ECONNRESET', cached = true, req = {}, res = {}, streamFile = (_res, _req, file) => file } = {}) => runInNewContext(`(() => { ${source.slice(from, to)} ${source.slice(begin, end)} })()`, {
+    ytId, key: 'yt', scKey: 'sc', file: 'primary', fs: { existsSync: () => false, rmSync() {} },
+    ytWarming: new Set(['yt']), ytDownloading: new Set(), scDownloading: new Set(),
+    scPickCache: new Map([['sc', { verified, published: true, at: Date.now(), url: 'fixture' }]]),
+    scCacheFile: () => 'fixture.wav', cacheFileOk: () => cached, fresh: false, console: { log() {} },
+    e: { code }, res, req, url: new URL('http://localhost/'), streamFile,
+  })
+  assert.equal(run(), 'fixture.wav')
+  for (const input of [{ verified: false }, { ytId: 'explicit' }, { code: 'ETIMEDOUT' }, { cached: false }]) assert.equal(run(input), undefined)
+  const streamStart = source.indexOf('function streamFile(res, req, file)')
+  const streamEnd = source.indexOf("\nif (url.pathname === '/sc-audio')", streamStart)
+  const data = Buffer.from('synthetic local data')
+  const streamFile = runInNewContext(`(${source.slice(streamStart, streamEnd).trim()})`, {
+    fs: { statSync: () => ({ size: data.length }), createReadStream: (_file, { start, end }) => Readable.from([data.subarray(start, end + 1)]) },
+  })
+  let upstreamRequests = 0
+  const upstream = createServer(req => { upstreamRequests++; req.socket.destroy() })
+  const client = createServer((req, res) => {
+    get(`http://127.0.0.1:${upstream.address().port}`, () => res.writeHead(502).end())
+      .on('error', ({ code }) => {
+        run({ code, req, res, streamFile })
+        if (!res.headersSent) res.writeHead(502).end()
+      })
+  })
+  await Promise.all([upstream, client].map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))))
+  try {
+    const response = await fetch(`http://127.0.0.1:${client.address().port}`, { headers: { Range: 'bytes=0-8' } })
+    assert.equal(response.status, 206)
+    assert.equal(await response.text(), 'synthetic')
+    assert.equal(upstreamRequests, 1)
+  } finally {
+    await Promise.all([upstream, client].map(server => new Promise(resolve => server.close(resolve))))
+  }
 })
 
 const start = source.indexOf("if (url.searchParams.get('prepare') === 'complete')")

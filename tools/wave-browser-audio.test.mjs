@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, get } from 'node:http'
+import { Readable } from 'node:stream'
+import { runInNewContext } from 'node:vm'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -60,6 +62,28 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
   const mp3 = scenario === 'local MP3'
   if (mp3) tones.A = await readFile(process.env.MANGO_TEST_LOCAL_MP3)
   let requestedB = false, repliedB = false, releaseB
+  const readyImmediately = manualFallback && process.env.MANGO_TEST_READY_RESERVE === '1'
+  let mediaRequests = 0
+  const localReset = manualFallback && process.env.MANGO_TEST_LOCAL_RESET === '1'
+  let upstreamRequests = 0
+  let serveReset
+  if (localReset) {
+    const hub = await readFile(new URL('./hub-server.mjs', import.meta.url), 'utf8')
+    const picker = hub.slice(hub.indexOf('    const readySc = '), hub.indexOf('    const preparedSc = readySc()'))
+    const start = hub.indexOf('function streamFile(res, req, file)')
+    const send = hub.slice(start, hub.indexOf("\nif (url.pathname === '/sc-audio')", start))
+    const recoveryStart = hub.indexOf('          // До заголовков: битый файл убираем')
+    const recover = hub.slice(recoveryStart, hub.indexOf('\n        }', recoveryStart))
+    serveReset = runInNewContext(`(req, res, e) => { ${picker} ${send} ${recover} }`, {
+      fs: { existsSync: () => false, rmSync() {}, statSync: () => ({ size: tones.B.length }),
+        createReadStream: (_, { start, end }) => Readable.from([tones.B.subarray(start, end + 1)]) },
+      file: 'primary', fresh: false, console: { log() {} }, ytId: null, key: 'yt', scKey: 'sc',
+      url: new URL('http://localhost/'), ytWarming: new Set(['yt']), ytDownloading: new Set(), scDownloading: new Set(),
+      scPickCache: new Map([['sc', { url: 'fixture', at: Date.now(), verified: true, published: true }]]),
+      scCacheFile: () => 'fixture', cacheFileOk: () => true,
+    })
+  }
+  if (readyImmediately) repliedB = true
   const blockedB = new Promise(resolve => { releaseB = resolve })
   let proxyProbeBlocked = false, proxyProbeReached = false
   const server = createServer(async (req, res) => {
@@ -70,6 +94,16 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
     if (req.url === '/__proxy_probe') { proxyProbeReached = true; res.writeHead(204).end(); return }
     if (req.url === '/__blank') { res.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html>'); return }
     const u = new URL(req.url, 'http://localhost')
+    if (localReset && u.pathname === '/__reset') { upstreamRequests++; req.socket.destroy(); return }
+    if (localReset && u.pathname === '/__reserve') {
+      if (repliedB && !readyImmediately) { res.writeHead(200, { 'Content-Type': 'audio/wav', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }).end(tones.B); return }
+      await new Promise(resolve => {
+        get(`http://127.0.0.1:${server.address().port}/__reset`, response => { response.resume(); resolve() })
+          .on('error', error => { if (readyImmediately) serveReset(req, res, error); resolve() })
+      })
+      if (!res.headersSent) res.writeHead(502, { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }).end()
+      return
+    }
     try {
       if (/^\/tone\/[ABCD]$/.test(u.pathname)) {
         const data = tones[u.pathname.at(-1)]
@@ -176,6 +210,11 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
       }
       if (manualFallback && u.pathname === '/yt-audio' && u.searchParams.get('title') === 'Selected') {
         const phase = u.searchParams.get('prepare')
+        if (!phase) mediaRequests++
+        if (localReset && !phase) {
+          await cdp('Fetch.continueRequest', { requestId, url: `${origin}/__reserve?request=${mediaRequests}` })
+          return
+        }
         if (phase === 'complete') requestedB = true
         const bytes = repliedB && !phase ? tones.B : Buffer.alloc(0)
         const status = phase === 'availability' ? 204 : phase === 'complete' ? (repliedB ? 204 : 202) : repliedB ? 200 : 502
@@ -420,15 +459,22 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
       await until(() => evaluate(`!!document.querySelector(${JSON.stringify(selected)})`), 'manual history entry')
       const clickedAt = performance.now()
       assert.equal(await click(selected), true)
-      await until(() => requestedB, 'full audio readiness probe after failed request')
-      await delay(800)
-      assert.equal((await state()).time, 0)
-      repliedB = true
-      const readyAt = performance.now()
+      let readyAt = clickedAt
+      if (!readyImmediately) {
+        await until(() => requestedB, 'full audio readiness probe after failed request')
+        await delay(800)
+        assert.equal((await state()).time, 0)
+        repliedB = true
+        readyAt = performance.now()
+      }
       await until(async () => { const s = await state(); return s?.src.includes('title=Selected') && s.time > 0.15 && !s.paused }, 'same full track advances after late fallback')
       const progressedAt = performance.now()
-      t.diagnostic(`Selection → currentTime > 0.15: ${Math.round(progressedAt - clickedAt)} ms; reserve ready → progress: ${Math.round(progressedAt - readyAt)} ms`)
+      t.diagnostic(`Selection → currentTime > 0.15: ${Math.round(progressedAt - clickedAt)} ms; reserve ready → progress: ${Math.round(progressedAt - readyAt)} ms; media requests: ${mediaRequests}`)
       assert.equal(await evaluate(`document.querySelector('audio').duration`), 12)
+      if (localReset) {
+        assert.equal(upstreamRequests, 1)
+        assert.equal(mediaRequests, readyImmediately ? 1 : 2)
+      }
       return
     }
     const label = failedStart ? 'Только новое' : recovery || local ? 'Только моё' : 'Включить'

@@ -6316,11 +6316,12 @@ if (url.pathname === '/yt-audio') {
     }
     // Резерв не подменяет явный ID или файл YouTube. Разрешаем только опубликованный результат.
     const scKey = scReleaseKey(artist, title, quality)
-    const readySc = () => {
+    const readySc = (reset = false) => {
       if (ytId || fs.existsSync(file)) return null
       const hit = scPickCache.get(scKey)
       if (!hit?.published || Date.now() - hit.at >= 6 * 3600 * 1000) return null
-      if (!(hit.verified && hit.ageRejected) && (ytWarming.has(key) || ytDownloading.has(key))) return null
+      if (reset && !hit.verified) return null
+      if (!(hit.verified && (hit.ageRejected || reset)) && (ytWarming.has(key) || ytDownloading.has(key))) return null
       const candidate = scCacheFile(hit.url)
       return !scDownloading.has(candidate) && cacheFileOk(candidate) ? candidate : null
     }
@@ -6587,6 +6588,10 @@ if (url.pathname === '/yt-audio') {
           try { fs.rmSync(file, { force: true }) } catch { /* нет файла */ }
           if (fresh) ytUrlCache.delete(ckey)
           console.log('[yt] прогрессив не вышел:', e.httpStatus || 'stream-failed')
+          if (e?.code === 'ECONNRESET' && !res.destroyed && !url.searchParams.has('prepare')) {
+            const reserve = readySc(true)
+            if (reserve) return streamFile(res, req, reserve)
+          }
         }
       }
     }
