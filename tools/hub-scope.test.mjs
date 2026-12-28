@@ -9,8 +9,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { resolveSongIds, trackKey } from './rank.mjs'
 
 const SRC = fs.readFileSync(new URL('./hub-server.mjs', import.meta.url), 'utf8').replace(/\r/g, '')
+
+test('разрешение локального файла не подменяет точный ID и обложку одноимённой версии', () => {
+  const meta = { artist: 'Fixture', title: 'Same title' }
+  const exact = { ...meta, songId: 'B'.repeat(22), cover: 'cover-b' }
+  const hit = { songId: 'A'.repeat(22), cover: 'cover-a' }
+  const map = new Map([[trackKey(meta.artist, meta.title), hit]])
+  assert.deepEqual(resolveSongIds([exact, meta, { ...meta, songId: hit.songId }], map), [exact, { ...meta, ...hit }, { ...meta, ...hit }])
+})
 
 test('локальная волна сохраняет точный songId одноимённой записи', () => {
   const begin = SRC.indexOf('function localItem(')

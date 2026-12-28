@@ -29,9 +29,18 @@ function wav(hz) {
 const browser = process.env.MANGO_TEST_BROWSER
 const webview = process.env.MANGO_TEST_WEBVIEW
 
-for (const scenario of ['proxy isolation', 'catalog lookup', 'error recovery', 'failed first track', 'silent first source', 'silent first source with ready replacement', 'local rapid next', 'local delayed refill']) test(`Mango: ${scenario}`, { skip: scenario === 'proxy isolation' ? !webview : !browser && !webview, timeout: 35000 }, async t => {
+for (const scenario of ['proxy isolation', 'catalog lookup', 'error recovery', 'failed first track', 'silent first source', 'silent first source with ready replacement', 'local rapid next', 'local delayed refill', 'local cover fallback', 'local cold config', 'local retry', 'local MP3']) test(`Mango: ${scenario}`, { skip: scenario === 'proxy isolation' ? !webview : scenario === 'local MP3' ? !webview || !process.env.MANGO_TEST_LOCAL_MP3 : !browser && !webview, timeout: 35000 }, async t => {
   const refill = scenario === 'local delayed refill'
   const local = scenario.startsWith('local ')
+  const covers = scenario === 'local cover fallback'
+  const cold = scenario === 'local cold config'
+  let earlyStream = false
+  const retry = scenario === 'local retry'
+  let retryPhase = 0
+  let stalledRetry = false
+  let failedTrack
+  const coverTrack = 'A'.repeat(22)
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='
   let delayedLocalTrack
   const recovery = scenario === 'error recovery'
   const silent = scenario.startsWith('silent first source')
@@ -44,6 +53,8 @@ for (const scenario of ['proxy isolation', 'catalog lookup', 'error recovery', '
   const dist = fixtureDist ? pathToFileURL(resolve(fixtureDist) + '/') : new URL('../web/dist/', import.meta.url)
   const profile = await mkdtemp(join(webview ? resolve(import.meta.dirname, '../build') : tmpdir(), 'mango-audio-test-'))
   const tones = { A: wav(220), B: wav(330), C: wav(440) }
+  const mp3 = scenario === 'local MP3'
+  if (mp3) tones.A = await readFile(process.env.MANGO_TEST_LOCAL_MP3)
   let requestedB = false, repliedB = false, releaseB
   const blockedB = new Promise(resolve => { releaseB = resolve })
   let proxyProbeBlocked = false, proxyProbeReached = false
@@ -103,8 +114,24 @@ for (const scenario of ['proxy isolation', 'catalog lookup', 'error recovery', '
       if (silent && request.method !== 'OPTIONS' && u.origin === 'http://127.0.0.1:4540' &&
           ['/stream-url', '/yt-audio', '/yt-url'].includes(u.pathname) && u.searchParams.get('title') === 'A' && !u.searchParams.has('prepare')) return
       if (u.origin === origin) { await cdp('Fetch.continueRequest', { requestId }); return }
+      if (covers && u.origin === 'http://127.0.0.1:4533' && u.pathname === '/rest/getCoverArt') {
+        const found = u.searchParams.get('id') === `mf-${coverTrack}`
+        await cdp('Fetch.fulfillRequest', { requestId, responseCode: found ? 200 : 404, responseHeaders: [{ name: 'Content-Type', value: 'image/png' }, { name: 'Access-Control-Allow-Origin', value: '*' }], body: found ? png : '' })
+        return
+      }
       if (local && u.origin === 'http://127.0.0.1:4533' && u.pathname.startsWith('/rest/stream') && tones[u.searchParams.get('id')]) {
         const track = u.searchParams.get('id')
+        if (retry && retryPhase === 1) { stalledRetry = true; return }
+        if (retry && retryPhase === 0) {
+          failedTrack ??= track
+          await cdp('Fetch.fulfillRequest', { requestId, responseCode: 503, responseHeaders: [{ name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Cache-Control', value: 'no-store' }] })
+          return
+        }
+        if (cold && u.searchParams.get('u') !== 'fixture') {
+          earlyStream = true
+          await cdp('Fetch.fulfillRequest', { requestId, responseCode: 401, responseHeaders: [{ name: 'Access-Control-Allow-Origin', value: '*' }] })
+          return
+        }
         if (delayedLocalTrack === '*') delayedLocalTrack = track
         if (track === delayedLocalTrack) { requestedB = true; await blockedB; if (socket.readyState !== WebSocket.OPEN) return }
         try {
@@ -113,7 +140,7 @@ for (const scenario of ['proxy isolation', 'catalog lookup', 'error recovery', '
           const start = range ? Number(range[1]) : 0
           const end = range?.[2] ? Math.min(Number(range[2]), total - 1) : total - 1
           const bytes = tones[track].subarray(start, end + 1)
-          const headers = { 'Content-Type': 'audio/wav', 'Access-Control-Allow-Origin': '*', 'Content-Length': String(bytes.length), 'Accept-Ranges': 'bytes' }
+          const headers = { 'Content-Type': mp3 && track === 'A' ? 'audio/mpeg' : 'audio/wav', 'Access-Control-Allow-Origin': '*', 'Content-Length': String(bytes.length), 'Accept-Ranges': 'bytes' }
           if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`
           await cdp('Fetch.fulfillRequest', { requestId, responseCode: range ? 206 : 200,
             responseHeaders: Object.entries(headers).map(([name, value]) => ({ name, value })), body: bytes.toString('base64') })
@@ -143,6 +170,11 @@ for (const scenario of ['proxy isolation', 'catalog lookup', 'error recovery', '
         return
       }
       let body = { ok: true, results: [] }
+      if (cold && u.pathname === '/config' && request.method === 'GET') {
+        await blockedB
+        if (socket.readyState !== WebSocket.OPEN) return
+        body = { navidrome: { user: 'fixture' } }
+      }
       if (refill && u.pathname === '/wave' && u.searchParams.has('exclude') && request.method !== 'OPTIONS') {
         requestedB = true
         await blockedB
@@ -150,7 +182,11 @@ for (const scenario of ['proxy isolation', 'catalog lookup', 'error recovery', '
         body.results = [{ id: 'B', songId: 'B', source: 'local', artist: 'Fixture', title: 'Refill WAV', duration: 12 }]
       }
       if (u.pathname === '/wave' && !u.searchParams.has('exclude')) {
-        if (refill) body.results = [{ id: 'A', songId: 'A', source: 'local', artist: 'Fixture', title: 'First WAV', duration: 12 }]
+        if (covers) body.results = [
+          { songId: coverTrack, cover: 'al-fixture', artist: 'Fixture', title: 'With art' },
+          { songId: 'B'.repeat(22), cover: 'al-missing', artist: 'Fixture', title: 'Without art' },
+        ]
+        else if (refill) body.results = [{ id: 'A', songId: 'A', source: 'local', artist: 'Fixture', title: 'First WAV', duration: 12 }]
         else body.results = ['A', 'B', 'C'].map((name, i) => local
            ? { songId: name, source: 'local', artist: 'Fixture', title: `Local ${name}`, duration: 12 }
           : { id: `cat:${i + 1}`, source: 'catalog', artist: 'Fixture', title: name, duration: 12 })
@@ -215,8 +251,42 @@ for (const scenario of ['proxy isolation', 'catalog lookup', 'error recovery', '
     })()`)
     const label = failedStart ? 'Только новое' : recovery || local ? 'Только моё' : 'Включить'
     const started = await until(() => evaluate(`(() => {const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === ${JSON.stringify(label)} && !x.disabled); if (!b) return false; b.click(); return Date.now()})()`), 'wave button').catch(async e => { throw new Error(`${e.message}: ${await evaluate('document.body.innerText.slice(0, 450)')}`) })
+    if (covers) {
+      const visibleArt = selector => evaluate(`(() => { const img = document.querySelector(${JSON.stringify(selector)}); return !!(img?.complete && img.naturalWidth && img.getClientRects().length) })()`)
+      await until(async () => await visibleArt('.landscape-art img') && await visibleArt('.now-cover img'), 'decoded fallback artwork in hero and mini-player')
+      assert.equal(await click('[aria-label="Следующий трек"]'), true)
+      await until(() => evaluate(`document.body.innerText.includes('Without art') && !document.querySelector('.landscape-art img, .now-cover img')`), 'placeholder after switching to a track without artwork')
+      return
+    }
+    if (cold) {
+      await until(() => evaluate(`document.body.innerText.includes('Local A')`), 'local wave selection before config')
+      await delay(250)
+      assert.equal(earlyStream, false, 'no stream request before configuration is ready')
+      releaseB()
+      await until(async () => (await state())?.time > 0.15, 'local audio progress after config')
+      return
+    }
     const hasTrack = (src, name) => local ? new URL(src || origin).searchParams.get('id') === name : src?.endsWith(`/tone/${name}`) || (readyReplacement && new URL(src || origin).searchParams.get('title') === name)
     const playing = async name => { const s = await state(); return hasTrack(s?.src, name) && s.time > 0.15 && !s.paused }
+    if (mp3) {
+      await until(() => playing('A'), 'locally provided MP3 decoded and playing')
+      t.diagnostic(`Local MP3 reached 0.15 s in ${Date.now() - started} ms from click`)
+      return
+    }
+    if (retry) {
+      await until(() => evaluate(`document.body.innerText.includes('Не удалось открыть скачанный файл')`), 'local file error after 503')
+      assert.ok(failedTrack && hasTrack((await state()).src, failedTrack), 'failure must retain the exact file')
+      const play = '.play-btn[aria-label="Играть"]'
+      retryPhase = 1
+      assert.equal(await click(play), true)
+      await until(() => stalledRetry, 'second request to local stream')
+      await until(() => evaluate(`!!document.querySelector(${JSON.stringify(play)}) && document.body.innerText.includes('Не удалось открыть скачанный файл')`), 'manual retry stops on timeout', 8000)
+      assert.ok(hasTrack((await state()).src, failedTrack), 'timeout must retain the exact file')
+      retryPhase = 2
+      assert.equal(await click(play), true)
+      await until(() => playing(failedTrack), 'same local file playing after retry')
+      return
+    }
     if (failedStart) {
       await until(async () => await playing('B') || await playing('C'), 'next track after failed first source', 25000)
         .catch(async e => { throw new Error(`${e.message}: ${JSON.stringify(await state())}`) })

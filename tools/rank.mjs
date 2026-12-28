@@ -113,6 +113,12 @@ export function resolveSongIds(results = [], map) {
   return results.map((r) => {
     const v = map.get(trackKey(r.artist, r.title))
     if (!v) return r
+    const exactId = normalizeSongId(r.songId)
+    if (exactId) {
+      return typeof v !== 'string' && v.songId === exactId && !r.cover && v.cover
+        ? { ...r, cover: v.cover }
+        : r
+    }
     if (typeof v === 'string') return { ...r, songId: v }
     const out = { ...r, songId: v.songId || '' }
     if (v.cover) out.cover = v.cover

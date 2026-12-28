@@ -4,7 +4,7 @@ import { TasteSummary } from './TasteSummary'
 import { DiscordSettings, useDiscord } from './Discord'
 import { parseTheme, type Theme } from './profileSettings'
 import { ytIdFromPath } from './ytCover'
-
+import { loadConfig } from '../api'
 import { WaveLandscape, waveTones } from './WaveLandscape'
 import { alternatives, matchesQuery, matchingArtists, rankSearch, songsOnly } from './smartSearch'
 import { phraseResults } from './phraseSearch'
@@ -2113,13 +2113,12 @@ export default function App2() {
     clearTimeout(startTimer.current)
     clearTimeout(noStartTimer.current)
     noStartTimer.current = window.setTimeout(() => {
-      // Старт не начался за ~5.5 с (нет первого байта/прогресса и не пришло playing):
-      // переключаемся на уже готовый трек (кэш/подготовленный или локальный songId).
-      // Если готового рядом нет — не срываем штатную цепочку резерва: она дожимает
-      // трек в фоне (свой 15–20 с бюджет), а slowStart не блокирует интерфейс.
-      if (startConfirmed.current || pendingNextRef.current || !playbackIntent.current.playing || recovering.current || waitingForSelection() || explicitPick.current === current.key || previewRef.current) return
-      if (lastProgress.current > 0 || (audio.current?.currentTime || 0) > 0) return
-      if (srcKeyRef.current !== current.key || repeat === 'one') return
+      // При зависшем старте локальной записи оставляем её выбранной для повтора.
+      if (startConfirmed.current || pendingNextRef.current || !playbackIntent.current.playing || recovering.current || previewRef.current) return
+      if (lastProgress.current > 0 || (audio.current?.currentTime || 0) > 0 || srcKeyRef.current !== current.key) return
+      if (current.songId && !offlineRef.current) { failLatest.current('Не удалось открыть скачанный файл'); return }
+      // Ручной выбор онлайна и повтор трека не заменяем готовым соседом.
+      if (waitingForSelection() || explicitPick.current === current.key || repeat === 'one') return
       if (readyIndex() < 0 && !queue[idx + 1]?.songId) return
       clearTimeout(startTimer.current)
       clearTimeout(stallRef.current)
@@ -2244,8 +2243,8 @@ export default function App2() {
           }
         }
         if (current.songId) {
-          // Let the play/pause effect finish before publishing this new source.
-          await Promise.resolve()
+          // Build the stream URL only after the shared Navidrome configuration resolves.
+          await loadConfig()
           if (cancel) return
           url = streamUrl(current.songId)
         } else if (current.scUrl) {
@@ -3359,6 +3358,7 @@ export default function App2() {
       return
     }
     if (recovering.current) return
+    if (current?.songId) { stopFailedStart('Не удалось открыть скачанный файл'); return }
     const manualPick = waitingForSelection() || (!!current && explicitPick.current === current.key)
     buffering.current = true
     traceStage('error')
@@ -5360,6 +5360,7 @@ export default function App2() {
             const a = audio.current
             if (!a || !playing || !current || srcKeyRef.current !== current.key) return
             if (offlineRef.current) { failAudio('Файл недоступен'); return }
+            if (current.songId) { failAudio('Не удалось открыть скачанный файл'); return }
             buffering.current = true
             traceStage('error')
             clearTimeout(stallRef.current)

@@ -1114,6 +1114,32 @@ it('после возврата запоздалый playing не отменяе
   expect(audio.src).toContain('retry=1')
 })
 
+it.each(['error', 'timeout'])('ошибка локального файла не подменяет запись: %s', async (mode) => {
+  vi.useFakeTimers()
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('fixture only')))
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  const local = 'A'.repeat(22)
+  vi.spyOn(api, 'hubWaveDetail').mockResolvedValue({ results: [
+    { id: local, songId: local, artist: 'Fixture', title: 'Exact local' },
+    { id: 'B'.repeat(22), songId: 'B'.repeat(22), artist: 'Fixture', title: 'Different local' },
+  ], degraded: null })
+  const online = vi.spyOn(api, 'hubYtUrl').mockResolvedValue('https://example.invalid/wrong')
+  await act(async () => { render(<App2 />) })
+  await act(async () => { fireEvent.click(screen.getByText('Только моё')) })
+  const audio = document.querySelector('audio')!
+  const exact = audio.src
+  expect(exact).toContain(local)
+  await act(async () => {
+    if (mode === 'error') fireEvent.error(audio)
+    else await vi.advanceTimersByTimeAsync(5600)
+  })
+  expect(online).not.toHaveBeenCalled()
+  expect(audio.src).toBe(exact)
+  expect(screen.getAllByText(/Не удалось открыть скачанный файл/).length).toBeGreaterThan(0)
+})
+
 it('зависший старт без playing переключается на готовый локальный трек и шлёт один тех. скип', async () => {
   vi.useFakeTimers()
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
