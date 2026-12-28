@@ -27,6 +27,7 @@ function wav(hz) {
 }
 
 const browser = process.env.MANGO_TEST_BROWSER
+const manualFallback = process.env.MANGO_TEST_MANUAL_FALLBACK === '1'
 const webview = process.env.MANGO_TEST_WEBVIEW
 
 const nativeResize = Boolean(webview && process.env.MANGO_TEST_NATIVE_VISUAL === 'resize')
@@ -173,7 +174,16 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
         await cdp('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'audio/wav' }, { name: 'Access-Control-Allow-Origin', value: '*' }], body: bytes.toString('base64') })
         return
       }
+      if (manualFallback && u.pathname === '/yt-audio' && u.searchParams.get('title') === 'Selected') {
+        const phase = u.searchParams.get('prepare')
+        if (phase === 'complete') requestedB = true
+        const bytes = repliedB && !phase ? tones.B : Buffer.alloc(0)
+        const status = phase === 'availability' ? 204 : phase === 'complete' ? (repliedB ? 204 : 202) : repliedB ? 200 : 502
+        await cdp('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: [{ name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Content-Type', value: 'audio/wav' }], body: bytes.toString('base64') })
+        return
+      }
       let body = { ok: true, results: [] }
+      if (manualFallback && u.pathname === '/history') body.results = [{ artist: 'Fixture', title: 'Selected', duration: 12, preview: 'https://fixture.invalid/preview.wav' }]
       if (cold && u.pathname === '/config' && request.method === 'GET') {
         await blockedB
         if (socket.readyState !== WebSocket.OPEN) return
@@ -405,6 +415,16 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
         return el;
       };
     })()`)
+    if (manualFallback) {
+      await until(() => click('[aria-label="Selected — Fixture"]'), 'manual history selection')
+      await until(() => requestedB, 'full audio readiness probe after failed request')
+      await delay(800)
+      assert.equal((await state()).time, 0)
+      repliedB = true
+      await until(async () => { const s = await state(); return s?.src.includes('title=Selected') && s.time > 0.15 && !s.paused }, 'same full track advances after late fallback')
+      assert.equal(await evaluate(`document.querySelector('audio').duration`), 12)
+      return
+    }
     const label = failedStart ? 'Только новое' : recovery || local ? 'Только моё' : 'Включить'
     const started = await until(() => evaluate(`(() => {const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === ${JSON.stringify(label)} && !x.disabled); if (!b) return false; b.click(); return Date.now()})()`), 'wave button').catch(async e => { throw new Error(`${e.message}: ${await evaluate('document.body.innerText.slice(0, 450)')}`) })
     if (covers) {

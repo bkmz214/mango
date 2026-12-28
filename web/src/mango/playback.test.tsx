@@ -1016,6 +1016,21 @@ it.each(['error','empty','switch'])('история: поздний файл п�
   }
 })
 
+it('ручной выбор без полной записи не запускает превью автоматически', async () => {
+  const preview = 'https://fixture.invalid/preview.m4a'
+  vi.spyOn(api, 'hubHistory').mockResolvedValue([{ artist: 'Test', title: 'Blocked', preview }])
+  const audio = await wave()
+  await act(async () => { fireEvent.click(screen.getByLabelText('Blocked — Test')) })
+  expect(audio.src).toContain('Blocked')
+  vi.spyOn(api, 'hubYtUrl').mockResolvedValue('')
+  vi.mocked(fetch).mockImplementation(async () => new Response(null, { status: 404 }))
+  for (let i = 0; i < 5; i++) {
+    await act(async () => { fireEvent.error(audio); await vi.advanceTimersByTimeAsync(900) })
+  }
+  expect(audio.src).not.toContain('preview.m4a')
+  expect(screen.queryByText('Поток не открылся — играю превью')).toBeNull()
+})
+
 it('история: зависший старт ограничен 20 с, повтор сохраняет выбор', async () => {
   vi.spyOn(api, 'hubHistory').mockResolvedValue([
     { artist: 'Test', title: 'Blocked' }, { artist: 'Test', title: 'NextSong' },

@@ -2319,7 +2319,7 @@ export default function App2() {
           streamFallbackRef.current = current.key
         }
         // Превью в волне/станциях не играем вообще; вне их — только если недоступны и artist, и YouTube.
-        if (!url && current.preview && !stationModeRef.current && !waveQueue) {
+        if (!url && current.preview && !stationModeRef.current && !waveQueue && !waitingForSelection() && explicitPick.current !== current.key) {
           url = current.preview
           previewRef.current = true
           setNote('Полный трек не нашёлся — играю превью')
@@ -5552,7 +5552,14 @@ export default function App2() {
             }
             // Станция: превью не играем, трек пропускается. failAudio ниже
             // сделает одну попытку (хаб мог быть занят), потом next().
-            if (stationModeRef.current || waveQueue) { failAudio('Не удалось открыть поток'); return }
+            if (!startConfirmed.current && waitingForSelection() && waveDeadline.current) {
+              void recoverSelected()
+              return
+            }
+            if (stationModeRef.current || waveQueue || waitingForSelection() || explicitPick.current === current.key) {
+              failAudio('Не удалось открыть поток')
+              return
+            }
             if (!videoOf(current) && current.preview && !previewRef.current) {
               watchAudioStart()
               a.src = 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(current.preview)
