@@ -139,64 +139,57 @@ it('слушает онлайн кандидата по превью через 
   } finally { vi.unstubAllGlobals() }
 })
 
-it('Яндекс переносится как YouTube: превью треков, галочки совпадений и добавление в плейлист без диалога онлайн/скачать',async()=>{
-  vi.mocked(hubSearch).mockReset()
-  vi.mocked(hubSearch).mockImplementation(async q=>q.includes('D')?[{id:'cat:2',artist:'C',title:'D',duration:120}]:[{id:'cat:1',artist:'A',title:'B',duration:100}])
-  vi.mocked(searchSongs).mockResolvedValue([])
-  vi.mocked(hubCall).mockReset()
-  vi.mocked(hubCall).mockImplementation(async (path:string)=>{
-    if(path==='/ym-import-preview') return JSON.stringify({
-      title:'YM Mix',sourceId:'ym:777',count:2,missing:[],
-      tracks:[{id:'11',artist:'A',title:'B',duration:100,cover:'https://img/1.jpg'},{id:'12',artist:'C',title:'D',duration:120,cover:'https://img/1.jpg'}],
-    })
-    if(path==='/catalog-playlists') return JSON.stringify({playlists:[]})
-    if(path==='/catalog-playlists/new/tracks' || path.endsWith('/tracks')) return JSON.stringify({ok:true})
-    return JSON.stringify({ok:true})
-  })
-  vi.mocked(createPlaylist).mockReset()
+it('Яндекс: два поля, без текста, перенос исходных ID по порядку без поиска замен',async()=>{
+  const tracks=Array.from({length:1501},(_,i)=>({id:String(i+1),artist:'A',title:`T${i}`}))
+  vi.mocked(hubCall).mockReset().mockImplementation(async path=>JSON.stringify(path==='/ym-import-preview'?{title:'YM Mix',sourceId:'ym:777',count:tracks.length,tracks}:path==='/catalog-playlists'?{playlists:[]}: {ok:true,status:'idle'}))
   vi.mocked(createPlaylist).mockResolvedValue({playlist:{id:'new1'}} as any)
-  const view=render(<YouTubeImport playlists={[{id:'cat:p9',name:'Цель',songCount:0} as any]} onRefresh={vi.fn()} visible />)
+  render(<YouTubeImport playlists={[]} onRefresh={vi.fn()} visible />)
+  expect(screen.queryByText('Текст')).toBeNull()
   fireEvent.click(screen.getByRole('button',{name:'Яндекс'}))
-  const input=screen.getByRole('textbox',{name:'Ссылка Яндекса'})
-  fireEvent.change(input,{target:{value:'https://music.yandex.ru/users/u/playlists/1001'}})
-  fireEvent.click(screen.getByText('Анализировать'))
-
-  expect(await screen.findByText('Импортировать · 2')).toBeTruthy()
-  expect(screen.getByText('Выбрано 2 из 2')).toBeTruthy()
-  expect(screen.getAllByText('Точное совпадение').length).toBe(2)
-  expect(screen.queryByRole('dialog')).toBeNull()
-  expect(screen.queryByText('Как перенести плейлист?')).toBeNull()
-  expect(vi.mocked(hubCall).mock.calls.some(([p])=>p==='/youtube-import/preview')).toBe(false)
-
-  fireEvent.click(screen.getByText('Импортировать · 2'))
-  await screen.findByText(/Добавлено: 2|Импортировано: 2|Готово/)
-  expect(vi.mocked(hubCall).mock.calls.some(([p])=>String(p).includes('/tracks'))).toBe(true)
-  view.unmount()
+  expect(screen.getByLabelText('Ссылка на песню Яндекс Музыки')).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('Ссылка на плейлист Яндекс Музыки'),{target:{value:'https://music.yandex.ru/users/u/playlists/1001'}})
+  fireEvent.click(screen.getByText('Импортировать'))
+  await screen.findByRole('dialog')
+  fireEvent.click(screen.getAllByText('Импортировать').at(-1)!)
+  await screen.findByText('Плейлист добавлен в Mango')
+  const sent=vi.mocked(hubCall).mock.calls.find(([p])=>p==='/catalog-playlists/yandex')
+  expect(JSON.parse(sent![1]!).tracks).toEqual(tracks)
 })
 
-it('локальный текстовый треклист можно загрузить из .txt файла в режим «Текст» и подтвердить импорт',async()=>{
-  vi.mocked(hubCall).mockReset()
-  vi.mocked(hubCall).mockImplementation(async (path:string, body?:string)=>{
-    if(path==='/youtube-import/preview') {
-      const parsed=JSON.parse(body||'{}')
-      expect(parsed.scope).toBe('text')
-      return '{"id":"txt-1"}'
+it('Яндекс: отдельные песни попадают в один список, повтор не считается новой записью', async()=>{
+  const saved = new Set<string>()
+  const create = vi.mocked(createPlaylist).mockReset().mockResolvedValue({playlist:{id:'songs'}} as any)
+  vi.mocked(hubCall).mockReset().mockImplementation(async (path,body)=>{
+    if (path==='/ym-import-preview') {
+      const {url,kind}=JSON.parse(body!)
+      expect(kind).toBe('song')
+      const id=url.split('/').at(-1)
+      return JSON.stringify({title:`T${id}`,sourceId:`ym:/tracks/${id}`,count:1,tracks:[{id,artist:'A',title:`T${id}`}]})
     }
-    if(path.includes('/youtube-import/status')) {
-      return JSON.stringify({state:'done',result:{title:'Мой плейлист',rows:[{index:0,label:'A — B'},{index:1,label:'C — D'}]}})
+    if (path==='/catalog-playlists') return JSON.stringify({playlists:saved.size ? [{id:'songs',ymSource:'ym:individual-songs'}] : []})
+    if (path==='/catalog-playlists/yandex') {
+      const {id,sourceId,tracks}=JSON.parse(body!)
+      expect([id,sourceId,tracks.length]).toEqual(['songs','ym:individual-songs',1])
+      const before=saved.size
+      saved.add(tracks[0].id)
+      return JSON.stringify({ok:true,added:saved.size-before})
     }
-    return JSON.stringify({ok:true})
+    return JSON.stringify({status:'idle'})
   })
-  vi.mocked(hubSearch).mockImplementation(async q=>q.includes('D')?[{id:'cat:2',artist:'C',title:'D'}]:[{id:'cat:1',artist:'A',title:'B'}])
-  vi.mocked(searchSongs).mockResolvedValue([])
-  render(<YouTubeImport playlists={[]} onRefresh={vi.fn()} visible />)
-  fireEvent.click(screen.getByRole('button',{name:'Текст'}))
-  const fileInput=screen.getByLabelText('Текстовый треклист из файла') as HTMLInputElement
-  const file=new File(['A — B\nC — D'],'my-list.txt',{type:'text/plain'})
-  fireEvent.change(fileInput,{target:{files:[file]}})
-  await waitFor(()=>expect((screen.getByRole('textbox',{name:'Треклист'}) as HTMLTextAreaElement).value.replace(/\r\n/g,'\n')).toBe('A — B\nC — D'))
-  fireEvent.click(screen.getByText('Анализировать'))
-  expect(await screen.findByText('Импортировать · 2')).toBeTruthy()
+  const refresh=vi.fn()
+  render(<YouTubeImport playlists={[]} onRefresh={refresh} visible />)
+  fireEvent.click(screen.getByRole('button',{name:'Яндекс'}))
+  for (const [index,id] of ['12','13','12'].entries()) {
+    fireEvent.change(screen.getByLabelText(/Ссылка на песню/),{target:{value:`https://music.yandex.ru/track/${id}`}})
+    fireEvent.click(screen.getByText('Проверить песню'))
+    await screen.findByText(`A — T${id}`)
+    expect(screen.queryByText('Добавить и скачать')).toBeNull()
+    fireEvent.click(screen.getAllByText('Импортировать').at(-1)!)
+    await waitFor(()=>expect(refresh).toHaveBeenCalledTimes(index+1))
+  }
+  expect(await screen.findByText('Песня уже есть в Mango')).toBeTruthy()
+  expect(create).toHaveBeenCalledTimes(1)
+  expect([...saved]).toEqual(['12','13'])
 })
 
 it('очищает поисковую строку ручного поиска и не затирает кандидатов пустым ответом',async()=>{

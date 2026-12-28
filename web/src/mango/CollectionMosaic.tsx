@@ -22,6 +22,6 @@ export function CollectionMosaic({covers,online=false,children}:{covers:string[]
   return <span className={'collection-art'+(grid?' grid4':'')}>
     {filled.length ? filled.map((s,i)=><span className={online?'collection-art-cell':'collection-art-cell cover'} key={s+':'+i}
       onErrorCapture={online ? ()=>setFailed(prev=>prev.includes(s)?prev:[...prev,s]) : undefined}>
-      {s && children(s,i)}</span>) : <span className="collection-art-empty" aria-hidden="true">♫</span>}
+      {children(s,i)}</span>) : <span className="collection-art-empty" aria-hidden="true">♫</span>}
   </span>
 }

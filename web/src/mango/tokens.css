@@ -124,7 +124,7 @@ button:focus:not(:focus-visible) { outline: none; }
   border: 1px solid rgba(var(--wl,255,255,255),.20);
   border-radius: 12px;
   position: relative;
-  transition: border-color var(--dur-2) var(--ease), background var(--dur-2) var(--ease);
+  transition: border-color var(--dur-2) var(--ease);
 }
 .searchbox:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: rgba(var(--wl,255,255,255),.07); }
 .searchbox input { flex: 1; background: none; border: 0; outline: none; color: var(--txt); font-size: 15px; }
@@ -874,6 +874,25 @@ button:focus:not(:focus-visible) { outline: none; }
 .src-line { font-size: 11.5px; color: var(--txt-3); margin: 0 0 10px; }
 
 /* Пустая библиотека и лежащий Navidrome выглядели одинаково: «Альбомы 0». */
+.offline-status {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 9px;
+  margin: 10px 16px 0; padding: 9px 13px; flex: none;
+  border-radius: var(--r-md); background: var(--card); color: var(--txt);
+  border: 1px solid var(--line); font-size: 13px; line-height: 1.4;
+}
+.offline-status svg, .offline-wave svg { color: var(--accent); }
+.offline-status span, .offline-wave span, .offline-wave p { color: var(--txt-2); }
+.offline-status .network-hint { display: none; }
+.shell:has(.nav-btn[aria-disabled=true]:is(:hover,:focus)) .offline-status span { display: none; }
+.shell:has(.nav-btn[aria-disabled=true]:is(:hover,:focus)) .offline-status .network-hint { display: block; }
+.nav-btn[aria-disabled=true] { opacity: .55; cursor: not-allowed; }
+.offline-wave { display: grid; justify-items: center; gap: 12px; text-align: center; padding: clamp(20px,8vh,80px) 12px; }
+.offline-wave h1, .offline-wave p { margin: 0; }
+.offline-wave .btn { margin-top: 10px; }
+@media (max-width: 540px) {
+  .offline-status { margin: 6px 8px 0; padding: 6px 10px; font-size: 12px; }
+  .offline-status span { flex-basis: 100%; }
+}
 .offline-note {
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   margin: 0 0 20px; padding: 14px 16px;
@@ -1780,7 +1799,7 @@ body:has(.big) .update-pill,body:has(.onb) .update-pill { display:none; }
 [data-theme="white"] .settings-panel input[role=switch] { background: rgba(28,22,14,.3); color: #ffffff; }
 [data-theme="white"] .settings-panel input[role=switch]::before { box-shadow: 0 1px 3px rgba(0,0,0,.28); }
 [data-theme="white"] .settings-panel input[role=switch]:checked { background: var(--accent); color: var(--accent-ink,#141317); }
-[data-theme="white"] .searchbox input::placeholder { color: #8d857b; }
+[data-theme="white"] .searchbox input::placeholder { color: var(--txt-2); opacity: 1; }
 [data-theme="white"] .update-pill { background: rgba(255,255,255,.95); }
 [data-theme="white"] .wave-scope { background: #ffffff; border-color: var(--line-2); }
 [data-theme="white"] .shell .nav-btn.on { color: color-mix(in srgb, var(--wave-tone, var(--accent)) 36%, #1d1915); background: color-mix(in srgb, var(--wave-tone, var(--accent)) 12%, #ffffff); }
@@ -1790,8 +1809,8 @@ body:has(.big) .update-pill,body:has(.onb) .update-pill { display:none; }
 /* ── Тема «Стеклянная»: аврора-градиенты и матовые стеклянные панели (glassmorphism) ── */
 :root[data-theme="glass"] {
   color-scheme: dark;
-  /* Непрозрачный для CSS холст (alpha > 0), но сквозной для окна: WebView2 показывает рабочий стол сквозь эту вуаль. */
-  background-color: rgba(16, 14, 28, .45);
+  /* Полупрозрачная основа сохраняет видимость рабочего стола через нативное окно. */
+  background-color: rgba(16, 14, 28, 0.72);
   --bg: #191630; --bg-2: rgba(38,32,68,.5); --bg-3: rgba(56,48,96,.58);
   --card: rgba(38,32,68,.48); --card-hi: rgba(62,52,104,.56);
   --line: rgba(255,255,255,.13); --line-2: rgba(255,255,255,.22);
@@ -1812,11 +1831,20 @@ body:has(.big) .update-pill,body:has(.onb) .update-pill { display:none; }
   background-attachment: fixed;
 }
 [data-theme="glass"] .shell { --paper: #f8f5ff; --card: rgba(38,32,68,.48); --card-hi: rgba(62,52,104,.56); --txt-2: #d2cbe8; --txt-3: #a59cc2; --rule: rgba(255,255,255,.14); background: transparent; }
+/* На стекле свечение должно затухать до границ слоя обложки. */
+[data-theme="glass"] .landscape-art {
+  background-image: radial-gradient(ellipse 37% 50% at 62% 50%, color-mix(in srgb,var(--wave-glow) 74%,transparent), transparent);
+}
+[data-theme="glass"] .landscape-art:has(.landscape-sleeve img.real-cover) {
+  background-image: radial-gradient(ellipse 34% 50% at 62% 50%, color-mix(in srgb,var(--cover-glow, transparent) 12%,transparent), transparent);
+}
 [data-theme="glass"] .shell .side, [data-theme="glass"] .shell .player {
   background: linear-gradient(160deg, rgba(255,255,255,.07), rgba(255,255,255,.02)), rgba(18,16,32,.44);
   backdrop-filter: blur(30px) saturate(175%); -webkit-backdrop-filter: blur(30px) saturate(175%);
 }
 [data-theme="glass"] .shell .searchbox, [data-theme="glass"] .shell .field { background: rgba(16,14,28,.34); backdrop-filter: blur(20px) saturate(150%); -webkit-backdrop-filter: blur(20px) saturate(150%); }
+[data-theme="glass"] .shell .searchbox { background-color: rgba(16,14,28,.72); }
+[data-theme="glass"] .searchbox input::placeholder { color: var(--txt-2); opacity: 1; }
 [data-theme="glass"] :is(.settings-panel,.src-panel,.eq-panel,.dl-panel,.ctx-menu,.why-panel,.sugg,.setup-card,.queue-panel,.pick-menu) {
   background: linear-gradient(150deg, rgba(255,255,255,.09), rgba(255,255,255,.025)), rgba(25,20,46,.84);
   backdrop-filter: blur(34px) saturate(185%); -webkit-backdrop-filter: blur(34px) saturate(185%);

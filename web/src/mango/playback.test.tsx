@@ -27,6 +27,7 @@ async function wave(manual = false) {
   await act(async () => { fireEvent.click(screen.getByText('Включить')) })
   if (manual) await act(async () => { fireEvent.click(screen.getByText('Song0')) })
   const audio = document.querySelector('audio')!
+  Object.defineProperty(audio, 'played', { configurable: true, get: () => ({ length: audio.currentTime > 0 ? 1 : 0, start: () => 0, end: () => audio.currentTime }) })
   expect(api.hubWaveDetail).toHaveBeenCalled()
   expect(api.hubGain).toHaveBeenCalled()
   expect(audio.src).toContain('Song0')
@@ -42,7 +43,10 @@ it('запуск без сети: доступны библиотека и по�
   const waveRequest = vi.spyOn(api, 'hubWaveDetail')
   await act(async () => { render(<App2 />) })
   expect(screen.getByLabelText('Библиотека').getAttribute('aria-current')).toBe('page')
-  expect(screen.getByLabelText('Импорт').hasAttribute('disabled')).toBe(true)
+  expect(screen.getByLabelText('Импорт').getAttribute('aria-disabled')).toBe('true')
+  expect(screen.getByText('Не в сети')).toBeTruthy()
+  await act(async () => { fireEvent.click(screen.getByLabelText('Моя волна')) })
+  expect(screen.getByText('Из скачанных')).toBeTruthy()
   expect(screen.getByTitle('Моя волна из скачанных').hasAttribute('disabled')).toBe(true)
   await act(async () => { fireEvent.click(screen.getByLabelText('Поиск')) })
   expect(screen.getByText('Поиск по скачанным трекам')).toBeTruthy()
@@ -66,7 +70,7 @@ it('офлайн-волна запускает только уникальные
   vi.spyOn(api, 'hubGain').mockReturnValue(new Promise(() => {}))
   const request = vi.spyOn(api, 'hubWaveDetail')
   await act(async () => { render(<App2 />) })
-  expect(screen.getByLabelText('Моя волна').hasAttribute('disabled')).toBe(true)
+  await act(async () => { fireEvent.click(screen.getByLabelText('Моя волна')) })
   await act(async () => { fireEvent.click(screen.getByTitle('Моя волна из скачанных')) })
   expect(screen.getByLabelText('Очередь: 1 из 3')).toBeTruthy()
   const source = () => document.querySelector('audio')!.src
@@ -90,7 +94,7 @@ it('обрыв сети: пропускает онлайн-записи, вос�
   expect(screen.getByLabelText('Очередь: 1 из 1')).toBeTruthy()
   const localSource = new URL(audio.src)
   expect(localSource.href).toBe(api.streamUrl('saved'))
-  expect(screen.getByLabelText('Популярное').hasAttribute('disabled')).toBe(true)
+  expect(screen.getByLabelText('Популярное').getAttribute('aria-disabled')).toBe('true')
   audio.currentTime = 37
   vi.stubGlobal('fetch',vi.fn(async (_url,init)=>{if(init?.method==='HEAD') return new Response(); throw new Error('stub')}))
   await act(async()=>{window.dispatchEvent(new Event('online'))})
@@ -149,10 +153,10 @@ it('без локальных песен сбрасывает поток, пов
   await act(async()=>{window.dispatchEvent(new Event('offline'))})
   expect(audio.getAttribute('src')).toBeNull()
   expect(screen.getByLabelText('Очередь пуста')).toBeTruthy()
-  expect(screen.getByText(/Нет сети · только скачанное/)).toBeTruthy()
+  expect(screen.getByText('Не в сети')).toBeTruthy()
   vi.stubGlobal('fetch',vi.fn(async (_url,init)=>{if(init?.method==='HEAD') return new Response(); throw new Error('stub')}))
   await act(async()=>{await vi.advanceTimersByTimeAsync(5000)})
-  expect(screen.queryByText(/Нет сети · только скачанное/)).toBeNull()
+  expect(screen.queryByText('Не в сети')).toBeNull()
 })
 
 it('плейлист → моя волна сохраняет текущий трек и заменяет продолжение', async () => {
@@ -235,6 +239,16 @@ it('перемотка к концу не считается дослушива�
   audio.currentTime=100
   await act(async()=>{fireEvent.ended(audio)})
   expect(log).not.toHaveBeenCalledWith(expect.objectContaining({type:'finish'}))
+})
+it('пустой played после перемотки не даёт плюса за трек', async () => {
+  const log = vi.spyOn(api, 'hubListen').mockResolvedValue(true)
+  const audio = await wave()
+  Object.defineProperty(audio, 'duration', { value: 100 })
+  Object.defineProperty(audio, 'played', { value: { length: 0 } })
+  fireEvent.playing(audio)
+  audio.currentTime = 95
+  await act(async () => { fireEvent.click(screen.getByLabelText('Следующий трек')) })
+  expect(log.mock.calls.some(([e]) => e.type === 'finish' || e.type === 'skip')).toBe(false)
 })
 it('ручной skip превью не меняет вкус', () => {
   expect(shouldRecordSkip(4, 30, true)).toBe(false)
@@ -1481,6 +1495,23 @@ it('лайк онлайн-трека отправляет событие like в
   await act(async () => { fireEvent.click(await screen.findByLabelText('Нравится')); await Promise.resolve() })
   expect(log.mock.calls.filter(([e]) => (e as { type?: string }).type === 'dislike')).toHaveLength(0)
   expect(log.mock.calls.filter(([e]) => (e as { type?: string }).type === 'like')).toHaveLength(1)
+})
+
+it('лайк добавляет только один похожий трек третьим следующим, не меняя текущий', async () => {
+  vi.spyOn(api, 'hubListen').mockResolvedValue(true)
+  const seed = vi.spyOn(api, 'hubWaveSeed').mockResolvedValue([
+    { id: 'duplicate', artist: 'Band', title: 'Song1' },
+    { id: 'probe', artist: 'Other', title: 'Probe' },
+    { id: 'extra', artist: 'Other', title: 'Extra' },
+  ])
+  const audio = await wave()
+  await act(async () => { fireEvent.click(screen.getByLabelText('Нравится')) })
+  expect(seed).toHaveBeenCalledTimes(1)
+  expect(audio.src).toContain('Song0')
+  for (const title of ['Song1', 'Song2', 'Probe', 'Song3']) {
+    await act(async () => { fireEvent.click(screen.getByLabelText('Следующий трек')) })
+    expect(audio.src).toContain(title)
+  }
 })
 
 it('контекстное «Играть» в плейлисте сохраняет очередь плейлиста, а не заменяет её одним треком', async () => {

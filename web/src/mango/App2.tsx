@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { VolumeX } from 'lucide-react'
+import { VolumeX, WifiOff } from 'lucide-react'
 import { TasteSummary } from './TasteSummary'
 import { DiscordSettings, useDiscord } from './Discord'
 import { parseTheme, type Theme } from './profileSettings'
@@ -1071,7 +1071,18 @@ function useDismiss(open: boolean, onClose: () => void, ref: { current: HTMLElem
     const opener = trigger ?? document.activeElement as HTMLElement | null
     const node = ref.current
     if (focusFirst && node) (node.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? node).focus({ preventScroll: true })
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cb.current() } }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cb.current(); return }
+      if (e.key !== 'Tab' || e.defaultPrevented || node?.getAttribute('aria-modal') !== 'true') return
+      const stops = Array.from(node.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], summary, [tabindex]'))
+        .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length && getComputedStyle(el).visibility === 'visible')
+      const active = document.activeElement
+      const atBoundary = active === (e.shiftKey ? stops[0] : stops.at(-1))
+      if (atBoundary || !stops.some(el => el === active)) {
+        e.preventDefault()
+        ;((e.shiftKey ? stops.at(-1) : stops[0]) ?? node).focus()
+      }
+    }
     const onScroll = (e: Event) => {
       const t = e.target
       if (node && t instanceof Node && node.contains(t)) return
@@ -1182,7 +1193,7 @@ function Rail({ title, count, open, onToggle, children, compact, hint, unit }: {
 // TimeRanges excludes seek gaps and counts overlapping passages only once.
 function heardSeconds(a: HTMLAudioElement) {
   const ranges = a.played
-  if (!ranges?.length) return a.currentTime
+  if (!ranges?.length) return 0
   let heard = 0
   for (let i=0; i<ranges.length; i++) heard += ranges.end(i) - ranges.start(i)
   return heard
@@ -3990,6 +4001,33 @@ export default function App2() {
     setOnlineLikes(rows)
   }
   const likeSentRef = useRef(new Map<string, number>())
+  const likeProbe = useRef<Item | null>(null)
+  const likeProbePending = useRef(false)
+  async function suggestAfterLike(s: Song, saved: Promise<boolean>) {
+    const before = queueRef.current
+    const source = before[idx]
+    if (!source || !waveQueue || offlineRef.current || shuffleOn || repeat !== 'off' || topUpRef.current ||
+      aiKeyOf(s.artist, s.title) !== aiKeyOf(source.artist, source.title) ||
+      !canRefresh(before, idx, stationItems.current, waveScope, !!waveSeed) || before.length <= idx + 2 ||
+      likeProbePending.current || (likeProbe.current && before.indexOf(likeProbe.current) >= idx)) return
+    const generation = stationRequest.current
+    const epoch = tailEpoch.current
+    const stillCurrent = () => generation === stationRequest.current && epoch === tailEpoch.current &&
+      queueRef.current === before && !offlineRef.current && !topUpRef.current
+    likeProbePending.current = true
+    try {
+      if (!await saved || !stillCurrent()) return
+      const exclude = before.slice(-200).map(x => (x.artist || '') + '|' + (x.title || ''))
+      const rows = await hubWaveSeed(source.artist || '', source.title || '', 6, 'all', novelty, source.scUrl, exclude, waveSaltRef.current)
+      if (!stillCurrent()) return
+      const probe = rows.map(hubToItem).find(x => !coolingDown(x) && !(hideAi && isAiItem(x)) &&
+        !before.some(y => y.key === x.key || aiKeyOf(y.artist, y.title) === aiKeyOf(x.artist, x.title)))
+      if (!probe) return
+      likeProbe.current = probe
+      stationItems.current.add(probe)
+      setQueue(q => q === before ? [...q.slice(0, idx + 3), probe, ...q.slice(idx + 3)] : q)
+    } finally { likeProbePending.current = false }
+  }
   function notifyTasteLike(s: Song, v: boolean) {
     if (!v) return
     const k = ((s.artist || '') + '|' + (s.title || '')).trim().toLowerCase()
@@ -3998,7 +4036,7 @@ export default function App2() {
     if (now - last < 10 * 60 * 1000) return
     likeSentRef.current.set(k, now)
     const key = s.ytId ? 'yt:' + s.ytId : (s.id.startsWith('online:') ? k : s.id)
-    void hubListen({
+    const saved = hubListen({
       type: 'like',
       key,
       ...(s.id.startsWith('online:') ? {} : { songId: s.id }),
@@ -4006,7 +4044,8 @@ export default function App2() {
       title: s.title,
       pos: 0,
       dur: s.duration || 0,
-    }).catch(() => {})
+    }).catch(() => false)
+    void suggestAfterLike(s, saved).catch(() => {})
   }
   async function toggleStar(s: Song) {
     const v = !stars[s.id]
@@ -4400,7 +4439,7 @@ export default function App2() {
   const currentStar = starSong(current ?? undefined)
   const liked = !!currentStar && !!stars[currentStar.id]
 
-  const waveHome = tab === 'wave' && !songOpen
+  const waveHome = tab === 'wave' && !songOpen && !offline
   const featured = current || (!waveSeed && !offline ? wavePreview : null)
   const tone = waveTones[Math.max(0, idx) % waveTones.length]
   const SourceIcon = queueSource || waveSeed?.kind === 'playlist' ? ListMusic : waveSeed?.kind === 'station' ? Radio : waveSeed ? Music : Waves
@@ -4447,10 +4486,9 @@ export default function App2() {
             <div className="brand-sub">music</div>
           </div>
         </div>
-        {offline && <div className="offline-note" role="status">Нет сети · только скачанное</div>}
         <nav className="nav" aria-label="Разделы">
           {NAV.map((n) => (
-            <button key={n.id} disabled={offline && ['wave','charts','import'].includes(n.id)} aria-label={n.label} aria-current={tab === n.id ? 'page' : undefined} className={'nav-btn' + (tab === n.id ? ' on' : '')} onClick={() => { setTab(n.id); closeSuggestions(); setSongOpen(null) }}>
+            <button key={n.id} aria-disabled={offline && ['charts','import'].includes(n.id)} title={offline && ['charts','import'].includes(n.id) ? 'Нужно подключение к интернету' : undefined} aria-label={n.label} aria-current={tab === n.id ? 'page' : undefined} className={'nav-btn' + (tab === n.id ? ' on' : '')} onClick={() => { if (offline && ['charts','import'].includes(n.id)) return; setTab(n.id); closeSuggestions(); setSongOpen(null) }}>
               <n.icon size={18} strokeWidth={STROKE} /> <span>{n.label}</span>
             </button>
           ))}
@@ -4483,8 +4521,8 @@ export default function App2() {
       </aside>
 
       <main className="main">
-        <UpgradeBanner />
-        {ymState === 'expired' && tab !== 'import' && (
+        {offline ? <div className="offline-status" role="status"><WifiOff size={17} aria-hidden="true" /><strong>Не в сети</strong><span>Играют только скачанные треки</span><span className="network-hint">Нужно подключение к интернету</span></div> : <UpgradeBanner />}
+        {!offline && ymState === 'expired' && tab !== 'import' && (
           <div className="ym-expired-bar" role="status">
             <span>Сессия Яндекса истекла: прямые ссылки и импорт недоступны, плеер ищет копии на YouTube.</span>
             <button className="btn" onClick={() => setTab('import')}>Войти заново</button>
@@ -4494,6 +4532,7 @@ export default function App2() {
           <div className="searchbox" ref={searchBox} onKeyDown={e => { if (e.key === 'Escape') closeSuggestions() }}>
             <Search size={18} strokeWidth={STROKE} />
             <input
+              aria-label="Поиск музыки"
               value={searchValue}
               placeholder="Трек, исполнитель, настроение…"
               onChange={(e) => { setQuery(e.target.value); setSugg([]); setSuggOpen(true) }}
@@ -4611,7 +4650,13 @@ export default function App2() {
           ) : (
           <>
 
-          {tab === 'wave' && (
+          {tab === 'wave' && offline && <section className="offline-wave">
+            <AudioWaveform size={40} aria-hidden="true" />
+            <h1>Моя волна</h1><span>Из скачанных</span>
+            <button className="btn btn-primary" title="Моя волна из скачанных" disabled={!libItems.some(it => it.songId)} onClick={startOfflineWave}>Включить</button>
+            {!libItems.some(it => it.songId) && <p>Скачай треки, когда появится интернет.</p>}
+          </section>}
+          {tab === 'wave' && !offline && (
             <>
               <div className="landscape-brand"><strong>mango</strong><small>{greetFor()}</small></div>
               {/* Hero делает одну работу: личность волны и «играть».
@@ -4982,7 +5027,7 @@ export default function App2() {
               {libItems.map((it, i) => (
                 <div key={it.key} className={'track' + (current?.key === it.key ? ' current' : '')} {...rowKeys(() => playItem(libItems, i))} onClick={() => playItem(libItems, i)} onContextMenu={(e) => openCtx(e, it)}>
                   <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
-                  <button className="cover cover-btn" data-ai={isAiItem(it) ? '1' : undefined} aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }}><Cover src={it.cover} /></button>
+                  <button className="cover cover-btn" data-ai={isAiItem(it) ? '1' : undefined} aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }}><Cover src={it.cover} songId={it.songId} /></button>
                   <div className="track-main">
                     <div className="track-title">{it.title}{isAiItem(it) && <span className="ai-mark" data-tip="Сгенерировано ИИ — по тегам файла">ИИ</span>}</div>
                     <div className="track-sub">{it.artist}</div>
@@ -5021,7 +5066,7 @@ export default function App2() {
                   {likedList.map((s, i) => (
                     <div key={s.id} className={'track' + (current?.key === likedItem(s).key ? ' current' : '')} {...rowKeys(() => playItem(likedList.map(likedItem), i, {label:"Любимые треки"}))} onClick={() => playItem(likedList.map(likedItem), i, {label:"Любимые треки"})} onContextMenu={e=>openCtx(e,likedItem(s))}>
                       <div className="track-num">{i + 1}</div>
-                       <button className="cover cover-btn" aria-label={'Все версии: ' + s.title} data-tip="Все версии трека" onClick={(e) => { e.stopPropagation(); void openSong(s.artist || '', s.title || '', s.coverArt ? coverUrl(s.coverArt) : undefined, likedItem(s).songId) }}><Cover src={s.coverArt ? coverUrl(s.coverArt) : undefined} /></button>
+                       <button className="cover cover-btn" aria-label={'Все версии: ' + s.title} data-tip="Все версии трека" onClick={(e) => { e.stopPropagation(); void openSong(s.artist || '', s.title || '', s.coverArt ? coverUrl(s.coverArt) : undefined, likedItem(s).songId) }}><Cover src={s.coverArt ? coverUrl(s.coverArt) : undefined} songId={likedItem(s).songId} /></button>
                       <div className="track-main">
                         <div className="track-title">{s.title}</div>
                         <div className="track-sub">{s.artist}</div>
@@ -5109,7 +5154,7 @@ export default function App2() {
                       </span>
                       )}
                       <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
-                       <button className="cover cover-btn" aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }}><Cover src={it.cover} /></button>
+                       <button className="cover cover-btn" aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }}><Cover src={it.cover} songId={it.songId} /></button>
                       <div className="track-main">
                         <div className="track-title">{it.title}</div>
                         <div className="track-sub">{it.artist}</div>
@@ -5507,20 +5552,20 @@ export default function App2() {
         <div className="eq-panel">
           <div className="eq-head">
             <span>Эквалайзер</span>
-            <div className={'switch' + (eqOn ? ' on' : '')} onClick={() => setEqOn((v) => !v)}><i /></div>
+            <button type="button" role="switch" aria-label="Эквалайзер" aria-checked={eqOn} className={'switch' + (eqOn ? ' on' : '')} onClick={() => setEqOn((v) => !v)}><i /></button>
           </div>
           <div className="eq-body">
             <div className="eq-axis"><span>+12</span><span>0</span><span>−12</span></div>
             <div className="eq-bands">
               <div className="eq-band pre">
                 <b>{Math.round(pre * 100)}%</b>
-                <input type="range" min={0.2} max={2} step={0.05} value={pre} onChange={(e) => setPre(Number(e.target.value))} />
+                <input type="range" aria-label="Уровень предусиления" aria-valuetext={`${Math.round(pre * 100)}%`} min={0.2} max={2} step={0.05} value={pre} onChange={(e) => setPre(Number(e.target.value))} />
                 <span>уровень</span>
               </div>
               {EQ_BANDS.map((f, i) => (
                 <div key={f} className="eq-band">
                   <b>{eq[i] > 0 ? '+' + eq[i] : eq[i]}</b>
-                  <input type="range" min={-12} max={12} step={1} value={eq[i]} onChange={(e) => { const v = [...eq]; v[i] = Number(e.target.value); setEq(v) }} />
+                  <input type="range" aria-label={`${f} Гц`} aria-valuetext={`${eq[i]} дБ`} min={-12} max={12} step={1} value={eq[i]} onChange={(e) => { const v = [...eq]; v[i] = Number(e.target.value); setEq(v) }} />
                   <span>{f >= 1000 ? f / 1000 + 'k' : f}</span>
                 </div>
               ))}

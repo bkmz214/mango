@@ -105,12 +105,14 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   const [query, setQuery] = useState('');
   const [picks, setPicks] = useState<Track[]>([]);
   const [link, setLink] = useState('');
+  const [songLink, setSongLink] = useState('');
+  const [pending, setPending] = useState<{url:string; list:Awaited<ReturnType<typeof previewYandex>>} | null>(null);
   const [lists, setLists] = useState<{title:string;url:string;liked:boolean}[]>([]);
   const [likedIds, setLikedIds] = useState<number[]>([]);
   const [playlistIds, setPlaylistIds] = useState<number[]>([]);
   const [login, setLogin] = useState<Awaited<ReturnType<typeof ymStatus>>>({ authed: false });
   const [stage, setStage] = useState('');
-  const [imported, setImported] = useState<string[]>([]);
+  const [imported, setImported] = useState<{title:string; result:string}[]>([]);
   const preview = useRef<HTMLAudioElement | null>(null);
   const alive = useRef(true);
   const touched = useRef(false);
@@ -233,24 +235,36 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
     return () => { active = false };
   }, [step, login.authed, login.state]);
 
-  async function importList() {
+  async function importList(kind: 'playlist'|'song' = 'playlist') {
+    if (busy) return;
+    const url = pending?.url ?? (kind === 'song' ? songLink : link).trim();
     touched.current = true;
-    setBusy(true); setError(null); setStage('Проверяем плейлист…');
+    setBusy(true); setError(null); setStage(pending ? 'Добавляем в Mango…' : kind === 'song' ? 'Проверяем песню…' : 'Проверяем плейлист…');
     try {
-      const list = await previewYandex(link.trim(), true);
+      if (!pending) {
+        const list = await previewYandex(url, true, kind);
+        if (alive.current) setPending({url, list});
+        return;
+      }
+      const {list} = pending;
+      const added = await transferYandex(url, list, 'online', false);
       if (!alive.current) return;
-      await transferYandex(link.trim(), list, 'online', false);
+      setPending(null);
       refresh();
       const rows = list.tracks as { artist?: string; title: string }[];
       const names = [...new Set(rows.map(t => t.artist?.trim()).filter((s): s is string => !!s))].slice(0, 10);
-      const add = lists.some(l => l.url === link.trim() && l.liked) ? setLikedIds : setPlaylistIds;
+      const add = lists.some(l => l.url === url && l.liked) ? setLikedIds : setPlaylistIds;
       const ids = (list.matched || []).map(t => t.id);
       add(prev => [...new Set([...prev, ...ids])].slice(0,100));
       if (!ids.length) setArtists(prev => [...new Set([...prev, ...names])].slice(0, 20));
-      setImported(prev => [...new Set([...prev, list.title])]);
-      setLink('');
-      if (!ids.length) setError(names.length ? 'Точных записей нет в каталоге. Учтём исполнителей.' : 'Плейлист добавлен. Уточните вкус вручную: исполнители не найдены.');
-    } catch { setError('Не удалось обработать плейлист. Проверьте ссылку или выберите музыку вручную.') }
+      const missed = (list.omitted || 0) + (list.missing?.length || 0);
+      const title = list.kind === 'song' ? `${rows[0].artist} — ${rows[0].title}` : list.title;
+      const repeated = list.count - (added ?? list.count);
+      const result = `Добавлено: ${added ?? list.count}${missed ? ` · Пропущено: ${missed}` : ''}${repeated ? ` · Уже в списке: ${repeated}` : ''}`;
+      setImported(prev => [...prev, {title, result}]);
+      if (list.kind === 'song') setSongLink(''); else setLink('');
+      if (!ids.length) setError(names.length ? 'Точных записей нет в каталоге. Учтём исполнителей.' : 'Уточните вкус вручную: исполнители не найдены.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Не удалось обработать ссылку Яндекса.') }
     finally { setBusy(false); setStage('') }
   }
 
@@ -370,7 +384,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
     return clusters.filter((c) => c.label.toLowerCase().includes(q) || (c.tag || '').toLowerCase().includes(q));
   }, [clusters, tileQuery]);
 
-  function go(next: typeof step) { preview.current?.pause(); setError(null); setStep(next) }
+  function go(next: typeof step) { preview.current?.pause(); setPending(null); setError(null); setStep(next) }
   function submitChoice() {
     if (firstRun && hardware === 'pending') {
       preview.current?.pause();
@@ -404,13 +418,21 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
             <div>
               <p className="onb-kicker">Перенос коллекции</p>
               <h1 id="onb-title" className="onb-title">Яндекс Музыка</h1>
-              <p className="onb-sub">Выбери плейлист или вставь ссылку. Добавим без скачивания. Уже добавленные списки не заменяем.</p>
+              <p className="onb-sub">Выбери плейлист или вставь ссылку на плейлист или песню. Добавим без скачивания.</p>
             </div>
             <span className="onb-ym-mark" aria-hidden="true"><Disc3 size={22} strokeWidth={1.6} /></span>
           </header>
           {login.authed && login.state !== 'expired' ? (
             <div className="onb-ym">
               <div className="onb-ym-card">
+                {pending ? <>
+                  <strong>{pending.list.kind === 'song' ? `${pending.list.tracks[0].artist} — ${pending.list.tracks[0].title}` : pending.list.title}</strong>
+                  <p>К переносу: {pending.list.count} · Пропущено: {(pending.list.omitted ?? 0) + (pending.list.missing?.length ?? 0)}</p>
+                  <div className="onb-ym-actions">
+                    <button type="button" className="onb-btn onb-btn-primary" onClick={() => void importList()}>Подтвердить перенос</button>
+                    <button type="button" className="onb-btn" onClick={() => {setPending(null); setError(null)}}>Отмена</button>
+                  </div>
+                </> : <>
                 {lists.length > 0 && (
                   <div className="onb-field-group">
                     <span className="onb-label">Плейлист из коллекции</span>
@@ -437,16 +459,22 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                   {link && <button type="button" className="onb-url-clear" aria-label="Очистить ссылку" onClick={() => setLink('')}><X size={14} strokeWidth={2} /></button>}
                 </div>
                 <div className="onb-ym-actions">
-                  <button type="button" className="onb-btn onb-btn-primary" disabled={!link.trim()} onClick={importList}><Plus size={17} strokeWidth={2.2} />Добавить плейлист</button>
+                  <button type="button" className="onb-btn onb-btn-primary" disabled={!link.trim()} onClick={() => void importList()}><Plus size={17} strokeWidth={2.2} />Добавить плейлист</button>
                   <button type="button" className="onb-btn onb-btn-ghost" onClick={() => go(1)}>Уточнить вручную</button>
                 </div>
+                <div className="onb-url-box">
+                  <Link2 size={17} className="onb-url-icon" aria-hidden="true" />
+                  <input aria-label="Ссылка на песню" placeholder="Ссылка на песню" value={songLink} onChange={e => setSongLink(e.target.value)} />
+                </div>
+                <button type="button" className="onb-btn onb-btn-primary" disabled={!songLink.trim()} onClick={() => void importList('song')}>Добавить песню</button>
+                </>}
                 {imported.length > 0 && (
-                  <ul className="onb-imported" aria-label="Добавленные плейлисты">
-                    {imported.map(title => (
-                      <li key={title} className="onb-imported-item">
+                  <ul className="onb-imported" aria-label="Добавленная музыка">
+                    {imported.map(({title, result}, i) => (
+                      <li key={i} className="onb-imported-item">
                         <CheckCircle2 size={18} strokeWidth={2} className="onb-imported-ic" aria-hidden="true" />
                         <span>{title}</span>
-                        <em>Добавлено</em>
+                        <em>{result}</em>
                       </li>
                     ))}
                   </ul>
@@ -454,7 +482,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
               </div>
               <footer className="onb-foot">
                 <p className="onb-counter">{hasChoice ? 'Коллекция выбрана — можно собрать волну.' : 'Можно перенести несколько плейлистов подряд.'}</p>
-                {hasChoice && (
+                {!pending && hasChoice && (
                   <div className="onb-row">
                     <button type="button" className="onb-btn onb-btn-primary" onClick={submitChoice}>Собрать волну<ArrowRight size={16} strokeWidth={2} /></button>
                   </div>

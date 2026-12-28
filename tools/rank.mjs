@@ -98,6 +98,7 @@ export function normalizeYmId(v) {
 export function buildSongIdMap(songs = []) {
   const map = new Map()
   for (const s of songs) {
+    if (s?.size === 0) continue
     const id = normalizeSongId(s && s.id)
     if (!id) continue
     const k = trackKey(s.artist, s.title)
@@ -455,6 +456,7 @@ export function buildFeatureIndex(features) {
       artist: row.artist || '',
       title: row.title || '',
       file: row.file || '',
+      songId: normalizeSongId(row.songId),
       v: vec,
     }
     const nk = trackKey(item.artist, item.title)
@@ -793,7 +795,7 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
     const item = { artist: best.row.artist, title: best.row.title }
     // songId из индекса важнее истории: у трека на диске он есть всегда,
     // а в событиях его может не быть (трек ни разу не играл).
-    const songId = (id && id.songId) || best.row.songId || ''
+    const songId = normalizeSongId(best.row.songId) || id.songId || ''
     if (songId) item.songId = songId
     if (id.ymId) item.ymId = id.ymId
     if (best.row.file) item.file = best.row.file

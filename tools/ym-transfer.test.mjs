@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createTransfer, parsePlaylist, playlistPath, sameRecording, selectTracks } from './ym-transfer.mjs'
+import { createTransfer, parsePlaylist, playlistPath, parseSong, songPath, sameRecording, selectTracks } from './ym-transfer.mjs'
 
 const rows = Array.from({ length: 1500 }, (_, i) => ({ track: { id: i + 1, artists: [{ name: 'Исполнитель' }, { name: 'Гость' }], title: 'Трек ' + i, durationMs: 105300, version: i ? '' : 'Remix', albums: [{ title: 'Альбом' }] } }))
 const playlist = () => parsePlaylist({ title: 'Микс', uid: 12, kind: 77, tracks: rows, trackCount: 1500 }, '/users/foo/playlists/77')
@@ -17,7 +17,7 @@ test('preview keeps 1500 entries in order, versions, artist credits and stable s
   assert.equal(p.tracks[0].artist, 'Исполнитель, Гость')
   assert.equal(p.tracks[0].duration, 105)
   assert.equal(p.tracks[0].album, 'Альбом')
-  assert.throws(() => parsePlaylist({ trackCount: 1501, tracks: rows }, 'p'))
+  assert.equal(parsePlaylist({ trackCount: 1501, tracks: rows }, 'p').omitted, 1)
   assert.throws(() => parsePlaylist({ tracks: [] }, 'p'), /пуст/)
   assert.throws(() => selectTracks(selectTracks(p, { limit: 14 }), { mode: 'download', limit: 15 }), /14 треков/)
   assert.throws(() => parsePlaylist({ tracks: [{ id: 1 }] }, 'p'))
@@ -37,17 +37,36 @@ test('missing #27 cannot abort the other 1499 or pull #28 into the first 27', ()
   assert.throws(()=>selectTracks(parsePlaylist({tracks:rows},'p'),body),/изменился/)
 })
 
-test('retry only incomplete numeric IDs, match by ID not response order, keep unavailable metadata', async () => {
+test('retry only incomplete numeric IDs, match by ID and report unavailable tracks', async () => {
   const { recoverPlaylist } = await import('./ym-transfer.mjs')
   const pl = {tracks:[{id:1},null,{id:3},rows[3]]}
   const p = await recoverPlaylist(pl,'p',async ids=>{
     assert.deepEqual(ids,['1','3'])
     return [{...rows[2].track,available:false},rows[1].track]
   })
-  assert.deepEqual(p.missing,[1,2])
-  assert.deepEqual(p.tracks.map(t=>t.id),['3','4'])
+  assert.deepEqual(p.missing,[1,2,3])
+  assert.deepEqual(p.tracks.map(t=>t.id),['4'])
   const partial=await recoverPlaylist(pl,'p',async()=>{throw Error('offline')})
   assert.deepEqual(partial.missing,[1,2,3])
+})
+
+test('song preview validates host, path, exact ID and availability', () => {
+  const path = songPath('https://music.yandex.ru/album/42/track/1?utm_source=test')
+  assert.equal(path, '/tracks/1')
+  assert.equal(parseSong([rows[0].track], path).count, 1)
+  assert.throws(() => songPath('https://music.yandex.ru.invalid/track/1'))
+  assert.throws(() => songPath('https://music.yandex.ru/users/foo/playlists/1'))
+  assert.throws(() => parseSong([rows[1].track], path), /недоступна/)
+  assert.throws(() => parseSong([{...rows[0].track, available:false}], path), /недоступна/)
+  assert.throws(() => parseSong([], path), /недоступна/)
+})
+
+test('full transfer preserves playlist order beyond 1500', () => {
+  const tracks = [...rows, { track: { id: 1501, title: 'Last', artists: [{ name: 'Artist' }] } }]
+  const p = parsePlaylist({ tracks, trackCount: tracks.length }, '/users/foo/playlists/77')
+  const result = selectTracks(p, { mode: 'download', limit: p.count, sourceId: p.sourceId, trackIds: p.tracks.map(t => t.id) })
+  assert.equal(result.count, 1501)
+  assert.equal(result.tracks.at(-1).id, '1501')
 })
 
 test('strict count, source and order; skipped positions do not extend selection', async t => {

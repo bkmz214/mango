@@ -9,6 +9,7 @@ import { readYmToken, verifyBySound } from './track-verify.mjs'
 import { checkDownloaded } from './import-gate.mjs'
 import { scSearchDirect, getScClientId } from './sc-direct.mjs'
 import { nodeJsRuntimeArgs } from './node-runtime.mjs'
+import { publishTagged } from './import-art.mjs'
 
 const run = promisify(execFile)
 // Пути и бинари — из настроек: data/config.json, env или автопоиск (tools/config.mjs).
@@ -26,7 +27,7 @@ const PY = C.paths.python || 'python'
 // JS challenges using node», без него — «No supported JavaScript runtime».
 const JS_RUNTIME = nodeJsRuntimeArgs()
 const YM_TOKEN_FILE = C.paths.ymToken
-import { recoverPlaylist, playlistPath, sameRecording, transferSuffix } from './ym-transfer.mjs'
+import { recoverPlaylist, playlistPath, songPath, parseSong, sameRecording, transferSuffix } from './ym-transfer.mjs'
 const YM_API = 'https://api.music.yandex.net'
 
 // недавно сыгранное: повторный запуск волны/станции не должен начинать с того же трека
@@ -594,12 +595,11 @@ async function fetchCover(url, base) {
   return null
 }
 
-async function embedCover(mp3, coverFile, meta) {
-  if (!coverFile) return mp3
+export async function embedCover(mp3, coverFile, meta) {
+  if (!coverFile) return false
   const isMp4 = /\.(m4a|mp4|aac)$/i.test(mp3)
   const tmp = mp3.replace(/(\.[a-z0-9]+)$/i, '-tagged$1')
   const cleanT = String(meta.title || '').replace(/^\s*Topic\s*-\s*/i, '').trim()
-  const cleanA = cleanArtist(meta.artist)
   try {
     const args = [
       '-y', '-v', 'error',
@@ -622,13 +622,12 @@ async function embedCover(mp3, coverFile, meta) {
     )
     await run(FF, args, { timeout: 120000 })
     if (fs.existsSync(tmp) && fs.statSync(tmp).size > 1024) {
-      fs.rmSync(mp3, { force: true })
       fs.renameSync(tmp, mp3)
+      return true
     }
   } catch { /* без обложки тоже играет */ }
   fs.rmSync(tmp, { force: true })
-  fs.rmSync(coverFile, { force: true })
-  return mp3
+  return false
 }
 
 export function downloadTrack(meta, onLog = () => {}, onProgress = () => {}) {
@@ -776,7 +775,7 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
   }
 
   const final = path.join(LIBRARY, base + '.mp3')
-  const tagged = meta.ymImportId ? path.join(STAGING, stag + '.tagged.mp3') : final
+  const tagged = path.join(STAGING, stag + '.tagged.mp3')
   await run(FF, [
     '-y', '-v', 'error', '-i', raw, '-c', 'copy',
     '-metadata', 'title=' + cleanT,
@@ -787,13 +786,7 @@ async function downloadTrackInner(meta, onLog = () => {}, onProgress = () => {})
   ], { timeout: 120000 })
   fs.rmSync(raw, { force: true })
   const coverFile = await fetchCover(meta.cover, stag)
-  await embedCover(tagged, coverFile, meta)
-  if (tagged !== final) {
-    const pending = final + '.partial'
-    fs.copyFileSync(tagged, pending)
-    fs.renameSync(pending, final)
-    fs.rmSync(tagged, { force: true })
-  }
+  await publishTagged(tagged, final, coverFile, (file, art) => embedCover(file, art, meta))
   onProgress(100)
   onLog('готово: ' + base)
   return final
@@ -975,11 +968,12 @@ async function ymDownloadInner(meta, onLog = () => {}, onProgress = () => {}) {
     '-metadata', 'album=' + (meta.album || cleanT || 'Импорт'),
     '-metadata', 'album_artist=' + meta.artist]
   if (ext === 'mp3') tagArgs.push('-id3v2_version', '3')
-  tagArgs.push(final)
+  const tagged = path.join(STAGING, stag + '.tagged' + path.extname(final))
+  tagArgs.push(tagged)
   await run(FF, tagArgs, { timeout: 120000 })
   fs.rmSync(raw, { force: true })
   const coverFile = await fetchCover(meta.cover, stag)
-  if (coverFile) await embedCover(final, coverFile, meta)
+  await publishTagged(tagged, final, coverFile, (file, art) => embedCover(file, art, meta))
   onLog('готово: ' + base)
   return final
 }
@@ -1046,17 +1040,17 @@ export async function ymTasteLists() {
   }))
 }
 
-export async function ymPlaylistTracks(url) {
+export async function ymPlaylistTracks(url, kind = 'playlist') {
   if (!ymToken()) throw new Error('нет токена Яндекса — нужен вход')
-  const apiPath = playlistPath(url)
+  const apiPath = kind === 'song' ? songPath(url) : playlistPath(url)
   const r = await fetch(YM_API + apiPath, { headers: YM_HEADERS(), signal: AbortSignal.timeout(20000) })
   ymAuthCheck(r)
-  if (!r.ok) throw new Error(`Яндекс: не удалось открыть плейлист (${r.status})`)
-  const deadline = AbortSignal.timeout(8000)
+  if (!r.ok) throw new Error(`Яндекс: ссылка недоступна (${r.status})`)
+  if (kind === 'song') return parseSong((await r.json()).result, apiPath)
   return recoverPlaylist((await r.json()).result, apiPath, async ids => {
     const response = await fetch(YM_API + '/tracks', {
       method: 'POST', headers: { ...YM_HEADERS(), 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ 'track-ids': ids.join(',') }), signal: deadline,
+      body: new URLSearchParams({ 'track-ids': ids.join(',') }), signal: AbortSignal.timeout(8000),
     })
     if (!response.ok) return null
     return (await response.json()).result

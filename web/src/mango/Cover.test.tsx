@@ -12,6 +12,17 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('после отказа Navidrome показывает сохранённый JPG по ID трека', async () => {
+  const songId = 'A'.repeat(22)
+  const fetch = vi.fn().mockResolvedValue({ok:false})
+  vi.stubGlobal('fetch', fetch)
+  const {container} = render(<Cover songId={songId} src={api.coverUrl('album')} fallback={<span>Нет обложки</span>} />)
+  await waitFor(() => expect(container.querySelector('img')?.src).toBe(`${api.HUB_BASE}/import-art?id=${songId}`))
+  expect(fetch.mock.calls.map(call=>call[0])).toEqual([api.coverUrl('album'),api.coverUrl('mf-'+songId)])
+  fireEvent.error(container.querySelector('img')!)
+  expect(container.textContent).toBe('Нет обложки')
+})
+
 it('увеличивает только крупную обложку из истории и откатывается к исходной', () => {
   const medium = 'https://cdn-images.dzcdn.net/images/cover/abc/250x250-000000-80-0-0.jpg'
   const src = api.hubImg(medium)
@@ -67,6 +78,7 @@ it('оставляет ноты на местах заглушки Navidrome, п
   await waitFor(() => expect(images()).toEqual([null, 'a.jpg', null, 'c.jpg']))
   fireEvent.error(container.querySelector('img')!)
   expect(images()).toEqual([null, null, null, 'c.jpg'])
+  expect(Array.from(container.querySelectorAll('.collection-art-cell'), cell => !!cell.querySelector('.cover-fallback svg'))).toEqual([true, true, true, false])
 })
 
 it('учитывает порядок лайков и не показывает устаревший кэш после удаления треков', () => {

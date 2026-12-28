@@ -112,6 +112,21 @@ function features(rows) {
   return out;
 }
 
+test('local wave ignores empty files and uses current ID and artwork', async () => {
+  const {buildSongIdMap, resolveSongIds} = await import('./rank.mjs')
+  const row = {artist:'A', title:'B', id:'B'.repeat(22), size:500, coverArt:'art'}
+  const key = trackKey(row.artist,row.title)
+  const empty = {...row,id:'A'.repeat(22),size:0}
+  assert.equal(buildSongIdMap([empty]).size,0)
+  const map = buildSongIdMap([empty,row])
+  const events = [{...row,songId:empty.id}]
+  const mix = songId => rankMix({events,features:{[key]:{...row,key,songId,v:[1,0],vec:[1,0]}}}).results
+  assert.equal(map.get(key).songId,row.id)
+  assert.equal(resolveSongIds(mix(row.id),map)[0].cover,'art')
+  assert.equal(mix(row.id)[0].songId,row.id)
+  assert.equal(mix('')[0].songId,empty.id)
+})
+
 test('rankMix: дизлайк трека не вырезает остальные треки артиста', () => {
   const feats = features([
     ['A', 'bad', [1, 0, 0]],

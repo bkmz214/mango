@@ -2,6 +2,19 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 
+export function songPath(link) {
+  const url = new URL(String(link).trim().replace(/^music\./, 'https://music.'))
+  const track = url.pathname.match(/^\/(?:album\/\d+\/)?track\/(\d+)\/?$/)
+  if (track && /^https?:$/.test(url.protocol) && /^music\.yandex\.(ru|com|by|kz|uz|ua|com\.tr)$/.test(url.hostname)) return '/tracks/' + track[1]
+  throw new Error('Не понял ссылку на песню Яндекс Музыки')
+}
+
+export function parseSong(result, apiPath) {
+  const track = Array.isArray(result) ? result[0] : result
+  if (trackId(track) !== apiPath.split('/').at(-1) || track?.available === false) throw new Error('Песня недоступна в Яндекс Музыке')
+  return parsePlaylist({ title: track.title, tracks: [track], trackCount: 1 }, apiPath)
+}
+
 export function playlistPath(link) {
   const url = new URL(String(link).trim().replace(/^music\./, 'https://music.'))
   if (/^https?:$/.test(url.protocol) && /^music\.yandex\.(ru|com|by|kz|uz|ua|com\.tr)$/.test(url.hostname)) {
@@ -40,7 +53,7 @@ function credits(tr) {
 }
 
 export async function recoverPlaylist(pl, apiPath, lookup) {
-  if (!Array.isArray(pl?.tracks) || pl.trackCount > pl.tracks.length) return parsePlaylist(pl, apiPath)
+  if (!Array.isArray(pl?.tracks)) return parsePlaylist(pl, apiPath)
   const ids = new Set()
   for (const row of pl.tracks) {
     const tr = row?.track || row
@@ -63,16 +76,15 @@ export async function recoverPlaylist(pl, apiPath, lookup) {
 
 export function parsePlaylist(pl, apiPath, recovered = new Map()) {
   if (!Array.isArray(pl?.tracks) || !pl.tracks.length) throw new Error('Плейлист пуст или недоступен')
-  if (pl.trackCount > pl.tracks.length) throw new Error(`Яндекс вернул только ${pl.tracks.length} из ${pl.trackCount} треков. Повтори импорт позже`)
   const uid = pl.uid || pl.owner?.uid
   const sourceId = 'ym:' + (pl.playlistUuid || (uid && pl.kind != null ? `${uid}:${pl.kind}` : apiPath))
   const tracks = [], missing = []
   for (const [i, row] of pl.tracks.entries()) {
     const id = trackId(row)
     let tr = row?.track || row
-    if (!tr?.title?.trim() || !credits(tr)) tr = recovered.get(id)
+    if (tr?.available !== false && (!tr?.title?.trim() || !credits(tr))) tr = recovered.get(id)
     const artist = credits(tr)
-    if (!id || !tr?.title?.trim() || !artist) { missing.push(i + 1); continue }
+    if (!id || !tr?.title?.trim() || !artist || tr.available === false) { missing.push(i + 1); continue }
     const album = tr.albums?.[0]
     const cover = tr.coverUri || album?.coverUri || ''
     const version = String(tr.version || '').trim()
@@ -87,7 +99,7 @@ export function parsePlaylist(pl, apiPath, recovered = new Map()) {
       year })
   }
   if (!tracks.length) throw new Error(`Яндекс не вернул данные ни одного трека из ${missing.length}`)
-  return { title: pl.title || 'Яндекс', sourceId, count: tracks.length, tracks, missing }
+  return { title: pl.title || 'Яндекс', sourceId, count: tracks.length, tracks, missing, ...(pl.trackCount > pl.tracks.length ? { omitted: pl.trackCount - pl.tracks.length } : {}) }
 }
 
 export function selectTracks(pl, body) {
@@ -95,7 +107,7 @@ export function selectTracks(pl, body) {
   const missing = new Set(pl.missing || [])
   const total = pl.count + missing.size
   if (mode !== undefined) {
-    if (mode !== 'download' || !Number.isInteger(limit) || limit < 1 || limit > 1500) throw new Error('Выбери от 1 до 1500 треков')
+    if (mode !== 'download' || !Number.isInteger(limit) || limit < 1) throw new Error('Выбери хотя бы один трек')
     if (limit > total) throw new Error(`В плейлисте только ${total} треков. Уменьши количество`)
     let next = 0
     if (sourceId !== pl.sourceId || !Array.isArray(trackIds) || trackIds.length !== limit ||

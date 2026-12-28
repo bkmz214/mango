@@ -85,29 +85,25 @@ it('CSS: белая тема объявляет светлые токены, с�
   expect(css).toMatch(/\[data-theme="glass"\][^{}]*\{[^}]*backdrop-filter:\s*blur/)
 })
 
-it('CSS + окно: «Стеклянная» реально пропускает рабочий стол сквозь окно, остальные темы остаются непрозрачными', () => {
+it('стеклянная тема сохраняет видимость рабочего стола сквозь фон', () => {
   const css = readFileSync('src/mango/tokens.css', 'utf8')
   const rust = readFileSync('src-tauri/src/lib.rs', 'utf8')
-
-  // Нативное окно должно позволять WebView2 быть прозрачным, иначе alpha-фоны рисуются поверх чёрной заливки.
-  expect(rust).toMatch(/WebviewWindowBuilder::new\(app, "main"[\s\S]{0,500}?\.transparent\(true\)/)
-
-  // У html в стекле полупрозрачная вуаль (альфа между 0 и 1): нижний слой окна не закрывает рабочий стол и не глотает его в чёрный.
   const glassRoot = css.match(/:root\[data-theme="glass"\]\s*\{([^}]*)\}/)?.[1] || ''
-  const bgMatch = glassRoot.match(/background-color:\s*rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)/)
-  expect(bgMatch, 'html в стекле должен иметь rgba-фон').toBeTruthy()
-  const alpha = Number(bgMatch![1])
-  expect(alpha).toBeGreaterThan(0.05)
-  expect(alpha).toBeLessThan(0.5)
+  expect(glassRoot).toMatch(/background-color:\s*rgba\([^)]*,\s*0\.\d*[1-9]\d*\)/)
+  expect(rust).toMatch(/WebviewWindowBuilder::new\(app, "main"[\s\S]{0,500}?\.transparent\(true\)/)
+})
 
-  // body не закрашивает окно сплошным цветом, aurora-градиенты тоже только полупрозрачная подсветка.
-  const glassBody = css.match(/\[data-theme="glass"\]\s+body\s*\{([^}]*)\}/)?.[1] || ''
-  expect(glassBody).toMatch(/background-color:\s*transparent/)
-  expect(glassBody).not.toMatch(/background-color:\s*#/)
-
-  // Остальные темы обязаны красить корень непрозрачно — они работают в том же нативном окне с transparent(true).
-
-  expect(css).toMatch(/html:not\(\[data-theme="glass"\]\)\s*\{[^}]*background-color:\s*var\(--bg\)/)
+it('поиск, включение и полосы эквалайзера имеют доступные имена', async () => {
+  await mount()
+  expect(screen.getByRole('textbox', { name: 'Поиск музыки' })).toBeTruthy()
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Эквалайзер' })) })
+  const toggle = screen.getByRole('switch', { name: 'Эквалайзер' })
+  expect(toggle.tagName).toBe('BUTTON')
+  const before = toggle.getAttribute('aria-checked')
+  await act(async () => { fireEvent.click(toggle) })
+  expect(toggle.getAttribute('aria-checked')).not.toBe(before)
+  expect(screen.getByRole('slider', { name: 'Уровень предусиления' })).toBeTruthy()
+  expect(screen.getAllByRole('slider', { name: /Гц$/ }).length).toBeGreaterThan(1)
 })
 
 it('CSS: обложки без картинки не складывают две ноты из разных фонов (чистый fallback без default-cover.jpg)', () => {

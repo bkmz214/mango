@@ -17,7 +17,7 @@ async function click(name: string, scope = screen as Pick<typeof screen, 'getByR
   await act(async () => { fireEvent.click(scope.getByRole('button', { name })) })
 }
 async function open() {
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: ` ${url} ` } })
+  fireEvent.change(screen.getByRole('textbox', {name: /Ссылка на плейлист/}), { target: { value: ` ${url} ` } })
   await click('Импортировать')
 }
 beforeEach(() => {
@@ -27,6 +27,16 @@ beforeEach(() => {
   vi.mocked(api.controlYandex).mockResolvedValue(undefined)
 })
 afterEach(() => { cleanup(); localStorage.clear(); vi.resetAllMocks() })
+
+it('недоступная песня не записывается и не открывает подтверждение', async () => {
+  await mount()
+  vi.mocked(api.previewYandex).mockRejectedValueOnce(new Error('Песня недоступна'))
+  fireEvent.change(screen.getByLabelText(/Ссылка на песню/), {target:{value:'https://music.yandex.ru/track/42'}})
+  await click('Проверить песню')
+  expect(screen.getByRole('alert').textContent).toContain('Песня недоступна')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(api.transferYandex).not.toHaveBeenCalled()
+})
 
 it('показывает пропуски по исходным позициям', async () => {
   vi.mocked(api.previewYandex).mockResolvedValue({...preview, missing:[27,50]})

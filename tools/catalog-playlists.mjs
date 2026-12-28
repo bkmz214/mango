@@ -158,6 +158,7 @@ export function mergeYandex({id, sourceId, name, tracks, copy}, file) {
     store.playlists.push(pl)
   }
   const known = new Set(pl.tracks.map(t => t.id))
+  const before = pl.tracks.length
   let firstNew
   for (const t of tracks) {
     if (!/^\d+$/.test(t?.id) || !t.title) throw new Error('Неполные данные трека')
@@ -170,7 +171,7 @@ export function mergeYandex({id, sourceId, name, tracks, copy}, file) {
   if (firstNew) pl.autoCoverId = firstNew
   pl.updatedAt = Date.now()
   writeStore(store, file)
-  return pl
+  return {...pl, added: pl.tracks.length - before}
 }
 
 /** Сводка для списка плейлистов: без самих треков. */

@@ -29,8 +29,13 @@ it('copies all entries but queues only the chosen prefix',async()=>{
   expect(JSON.parse(calls[0][1]!)).toMatchObject({id:'copy',copy:true})
   expect(JSON.parse(calls[1][1]!)).toMatchObject({playlistId:'copy',limit:2,trackIds:['1','2']})
 })
+it('queues the full 1501-track playlist without truncation',async()=>{
+  await transferYandex('url',preview,'download',false,1501)
+  const sent=JSON.parse(vi.mocked(hubCall).mock.calls[1][1]!)
+  expect(sent.trackIds).toEqual(preview.tracks.map(t=>t.id))
+})
 it('rejects empty lists, partial responses, invalid limits and limits above the actual size before writing',async()=>{
-  for(const n of [0,-1,1.5,NaN,1501,undefined]) await expect(transferYandex('url',preview,'download',false,n)).rejects.toThrow()
+  for(const n of [0,-1,1.5,NaN,1502,undefined]) await expect(transferYandex('url',preview,'download',false,n)).rejects.toThrow()
   for(const count of [0,1,2]) await expect(transferYandex('url',{...preview,count,tracks:preview.tracks.slice(0,Math.min(1,count))},'download',false,2)).rejects.toThrow()
   expect(createPlaylist).not.toHaveBeenCalled(); expect(hubCall).not.toHaveBeenCalled()
 })

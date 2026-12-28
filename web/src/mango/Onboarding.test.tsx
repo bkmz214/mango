@@ -55,6 +55,7 @@ it('импортирует лайки как онлайн-плейлист и п
   fireEvent.click(await screen.findByLabelText('Коллекция Яндекс Музыки'))
   fireEvent.click(await screen.findByRole('option',{name:/Мне нравится/}))
   fireEvent.click(screen.getByText('Добавить плейлист'))
+  fireEvent.click(await screen.findByText('Подтвердить перенос'))
   fireEvent.click(await screen.findByText('Собрать волну'))
   await waitFor(()=>expect(done).toHaveBeenCalledWith(expect.objectContaining({likedIds:[41],playlistIds:[]})),{timeout:2500})
   expect(vi.mocked(hubCall).mock.calls.map(c=>c[0])).not.toContain('/ym-import')
@@ -96,6 +97,7 @@ it('после переноса Яндекса тоже ждёт выбора о
   fireEvent.click(await screen.findByLabelText('Коллекция Яндекс Музыки'))
   fireEvent.click(await screen.findByRole('option',{name:/Мне нравится/}))
   fireEvent.click(screen.getByText('Добавить плейлист'))
+  fireEvent.click(await screen.findByText('Подтвердить перенос'))
   fireEvent.click(await screen.findByText('Собрать волну'))
   fireEvent.click(screen.getByText('Продолжить на процессоре'))
   await waitFor(()=>expect(done).toHaveBeenCalledWith(expect.objectContaining({likedIds:[41]})),{timeout:2500})
@@ -116,9 +118,34 @@ it('повторное добавление того же плейлиста Я�
   const target = input || (screen.getAllByRole('textbox')[0] as HTMLInputElement)
   fireEvent.change(target, { target: { value: 'https://music.yandex.ru/users/1/playlists/3' } })
   fireEvent.click(screen.getByText('Добавить плейлист'))
+  fireEvent.click(await screen.findByText('Подтвердить перенос'))
   await waitFor(() => {
     expect(vi.mocked(hubCall).mock.calls.some(([p, body]) => p === '/catalog-playlists/yandex' && JSON.parse(String(body)).id === 'pl-existing')).toBe(true)
   }, { timeout: 3000 })
+})
+
+it('первый запуск: проверка песни до записи и перенос всего доступного списка',async()=>{
+  setup(true,true)
+  const tracks=Array.from({length:1501},(_,i)=>({id:String(i+1),artist:'A',title:`T${i}`}))
+  const call=vi.mocked(hubCall), original=call.getMockImplementation()!
+  call.mockImplementation(async (path,body)=>path==='/ym-import-preview' && !JSON.parse(body!).kind
+    ? JSON.stringify({title:'Микс',sourceId:'ym:2:1',count:tracks.length,tracks,missing:[1],omitted:2}) : original(path,body))
+  fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
+  const song=await screen.findByLabelText('Ссылка на песню')
+  fireEvent.change(song,{target:{value:'https://music.yandex.ru/track/72'}})
+  fireEvent.click(screen.getByText('Добавить песню'))
+  await screen.findByText('A — Song (Nightcore)')
+  const sent=()=>call.mock.calls.filter(([p])=>p==='/catalog-playlists/yandex').map(([,body])=>JSON.parse(body!))
+  expect(sent()).toHaveLength(0)
+  fireEvent.click(screen.getByText('Подтвердить перенос'))
+  await screen.findByText('Добавлено: 1')
+  expect(sent()[0].sourceId).toBe('ym:individual-songs')
+  fireEvent.change(screen.getByLabelText('Ссылка на плейлист'),{target:{value:'https://music.yandex.ru/users/u/playlists/1'}})
+  fireEvent.click(screen.getByText('Добавить плейлист'))
+  await screen.findByText(/К переносу: 1501 · Пропущено: 3/)
+  fireEvent.click(screen.getByText('Подтвердить перенос'))
+  await screen.findByText('Добавлено: 1501 · Пропущено: 3')
+  expect(sent()[1].tracks).toEqual(tracks)
 })
 
 it('повторная настройка (firstRun=false) предзаполняет кластеры, треки, артистов и лайки из /onboarding/status', async () => {

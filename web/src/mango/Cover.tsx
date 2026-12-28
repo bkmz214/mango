@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { coverUrl, hubImg, playlistSongs, type Song } from '../api'
+import { HUB_BASE, coverUrl, hubImg, playlistSongs, type Song } from '../api'
 import { trackYtId, ytCoverUrl, ytHasMaxres } from './ytCover'
 // Navidrome 0.63.2 отдаёт resources/{album,artist}-placeholder.webp с HTTP 200
 // без изменения размера. Сравниваем именно файл, а не цвет или размеры обложки.
@@ -85,7 +85,8 @@ export function Cover({ src, songId, large, songs, alternatives, fallback, onWav
     : []
   const preview = large ? alternatives?.find(s => !!s && s !== url) || url : ''
   const fileArt = songId && /^[A-Za-z0-9_-]{16,}$/.test(songId) ? coverUrl('mf-' + songId) : ''
-  return <Images urls={[...ytSources, ...(large ? largeSources(url) : []), url, ...alternatives || [], fileArt]} preview={preview} fallback={fb} onWaveLoad={onWaveLoad} />
+  const saved = fileArt ? HUB_BASE + '/import-art?id=' + songId : ''
+  return <Images urls={[...ytSources, ...(large ? largeSources(url) : []), url, ...alternatives || [], fileArt, saved]} preview={preview} fallback={fb} onWaveLoad={onWaveLoad} />
 }
 
 function PlaylistCover({ src, songs, fallback, onWaveLoad }: Props & { src: string }) {

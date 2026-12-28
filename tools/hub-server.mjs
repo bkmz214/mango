@@ -66,6 +66,7 @@ import { parseLocalShare, pickLocalCandidates, mergeLocalInto, deferSkipped } fr
 import { itunesTracksFor } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
 import { buildWaveLadder } from './wave-ladder.mjs'
+import { savedArtwork } from './import-art.mjs'
 import { rankWaveAsync } from './wave-rank-client.mjs'
 import { ymTasteLists } from './hub.mjs'
 import { matchTasteTracks } from './onboarding.mjs'
@@ -1257,6 +1258,15 @@ async function handle(req, res) {
   }
 
   // Отдать файл своей обложки.
+  if (url.pathname === '/import-art' && req.method === 'GET') {
+    const id = normalizeSongId(url.searchParams.get('id'))
+    if (id && !ndCache.songs) await navidromeSongMap()
+    const buf = id && savedArtwork(C.paths.staging, ndCache.songs, id)
+    const type = sniffImage(buf)
+    if (!type) return json(res, 404, {error:'нет обложки'})
+    res.writeHead(200, {'Content-Type':type, 'Cache-Control':'private, max-age=60'})
+    return res.end(buf)
+  }
   if (url.pathname.startsWith('/track-cover/')) {
     const name = path.basename(url.pathname.slice('/track-cover/'.length))
     try {
@@ -1401,7 +1411,7 @@ async function ndRestJson(base, auth, q) {
     try {
       const pl = mergeYandex(await readJsonBody(req, 8 * 1024 * 1024))
       globalThis.plCoverCache?.delete(pl.id)
-      return json(res, 200, {ok:true, playlist:catalogPlaylistSummary(pl)})
+      return json(res, 200, {ok:true, added:pl.added, playlist:catalogPlaylistSummary(pl)})
     } catch (e) { return json(res, 400, {error:e.message}) }
   }
   if (profileActions.has(url.pathname)) {
@@ -2047,12 +2057,13 @@ if (url.pathname.startsWith('/youtube-import/')) {
 }
 if (['/ym-import', '/ym-import-preview', '/ym-import-control'].includes(url.pathname) && req.method === 'POST') {
   try {
-    const body = await readJsonBody(req, 65536)
+    const body = await readJsonBody(req, url.pathname === '/ym-import' ? 8 * 1024 * 1024 : 65536)
     if (url.pathname === '/ym-import-control') {
       if (body.playlistId && getTransfer().status().playlistId !== body.playlistId) throw new Error('Очередь загрузки изменилась')
       return json(res, 200, getTransfer().control(body.action))
     }
-    const playlist = await ymPlaylistTracks(body.url)
+    if (body.kind !== undefined && !['playlist', 'song'].includes(body.kind)) throw new Error('Неизвестный тип ссылки')
+    const playlist = await ymPlaylistTracks(body.url, body.kind)
     if (url.pathname === '/ym-import-preview') {
       const db = body.taste && getCatalog()
       return json(res, 200, db ? { ...playlist, matched: matchTasteTracks(matrixFor(db).meta, playlist.tracks) } : playlist)
@@ -3701,7 +3712,7 @@ async function fetchNavidromeSongs() {
       if (!j['subsonic-response']?.album) complete = false
       for (const s of list) {
         if (s.size === 0 && s.id) badLocal.add(s.id)
-        songs.push({ id: s.id, artist: s.artist || '', title: s.title || '', coverArt: s.coverArt || '', size: s.size })
+        songs.push({ id: s.id, path: s.path, artist: s.artist || '', title: s.title || '', coverArt: s.coverArt || '', size: s.size })
       }
     }
   }
@@ -3710,6 +3721,7 @@ async function fetchNavidromeSongs() {
   ndCache.songs = complete ? songs : undefined
   ndTitle.clear()
   for (const s of songs) {
+    if (s.size === 0) continue
     const t = normStr(s.title)
     if (t && !ndTitle.has(t)) ndTitle.set(t, s)
   }
