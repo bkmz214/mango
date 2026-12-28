@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+async function until(fn, label, ms = 8000) {
+  const deadline = Date.now() + ms
+  do { const value = await fn(); if (value) return value; await delay(50) } while (Date.now() < deadline)
+  throw new Error(`Timed out: ${label}`)
+}
+
+function wav(hz) {
+  const rate = 8000, samples = rate * 12
+  const b = Buffer.alloc(44 + samples * 2)
+  b.write('RIFF'); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8)
+  b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22)
+  b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28)
+  b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34)
+  b.write('data', 36); b.writeUInt32LE(samples * 2, 40)
+  for (let i = 0; i < samples; i++) b.writeInt16LE(Math.round(2000 * Math.sin(2 * Math.PI * hz * i / rate)), 44 + i * 2)
+  return b
+}
+
+const browser = process.env.MANGO_TEST_BROWSER
+
+for (const scenario of ['catalog lookup', 'error recovery', 'failed first track', 'silent first source', 'silent first source with ready replacement', 'local rapid next']) test(`Mango: ${scenario}`, { skip: !browser, timeout: 35000 }, async t => {
+  const local = scenario === 'local rapid next'
+  let delayedLocalTrack
+  const recovery = scenario === 'error recovery'
+  const silent = scenario.startsWith('silent first source')
+  const readyReplacement = scenario.endsWith('ready replacement')
+  let replacementProbed = false
+  const failedStart = silent || scenario === 'failed first track'
+  const dist = new URL('../web/dist/', import.meta.url)
+  const profile = await mkdtemp(join(tmpdir(), 'mango-audio-test-'))
+  const tones = { A: wav(220), B: wav(330), C: wav(440) }
+  let requestedB = false, repliedB = false, releaseB
+  const blockedB = new Promise(resolve => { releaseB = resolve })
+  const server = createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://localhost')
+    try {
+      if (/^\/tone\/[ABC]$/.test(u.pathname)) {
+        const data = tones[u.pathname.at(-1)]
+        res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': data.length }); res.end(data); return
+      }
+      const file = u.pathname === '/' ? 'index.html' : u.pathname.slice(1)
+      if (!/^(index\.html|assets\/[\w.-]+)$/.test(file)) { res.writeHead(404).end(); return }
+      const content = await readFile(new URL(file, dist))
+      res.writeHead(200, { 'Content-Type': file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html' }).end(content)
+    } catch { res.writeHead(404).end() }
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const origin = `http://127.0.0.1:${server.address().port}`
+  const proc = spawn(browser, ['--headless', '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--no-first-run', '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' })
+  let socket
+  try {
+    const port = await until(async () => (await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '')).split('\n')[0], 'browser debugging port')
+    const page = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(target => target.type === 'page' && target.url === 'about:blank'), 'isolated blank tab')
+    socket = new WebSocket(page.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject })
+    const errors = []
+    const pending = new Map()
+    let id = 0
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      pending.set(++id, { resolve, reject }); socket.send(JSON.stringify({ id, method, params }))
+    })
+    socket.onmessage = async ({ data }) => {
+      const m = JSON.parse(data)
+      if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text)
+      if (m.id) {
+        const callback = pending.get(m.id); pending.delete(m.id)
+        if (m.error) callback?.reject(new Error(m.error.message)); else callback?.resolve(m.result)
+      }
+      if (m.method !== 'Fetch.requestPaused') return
+      const { requestId, request } = m.params
+      const u = new URL(request.url)
+      // Leave only A's playback requests pending until the browser closes the test tab.
+      if (silent && request.method !== 'OPTIONS' && u.origin === 'http://127.0.0.1:4540' &&
+          ['/stream-url', '/yt-audio', '/yt-url'].includes(u.pathname) && u.searchParams.get('title') === 'A' && !u.searchParams.has('prepare')) return
+      if (u.origin === origin) { await cdp('Fetch.continueRequest', { requestId }); return }
+      if (local && u.origin === 'http://127.0.0.1:4533' && u.pathname.startsWith('/rest/stream') && tones[u.searchParams.get('id')]) {
+        const track = u.searchParams.get('id')
+        if (delayedLocalTrack === '*') delayedLocalTrack = track
+        if (track === delayedLocalTrack) { requestedB = true; await blockedB; if (socket.readyState !== WebSocket.OPEN) return }
+        try {
+          const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.Range || request.headers.range || '')
+          const total = tones[track].length
+          const start = range ? Number(range[1]) : 0
+          const end = range?.[2] ? Math.min(Number(range[2]), total - 1) : total - 1
+          const bytes = tones[track].subarray(start, end + 1)
+          const headers = { 'Content-Type': 'audio/wav', 'Access-Control-Allow-Origin': '*', 'Content-Length': String(bytes.length), 'Accept-Ranges': 'bytes' }
+          if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`
+          await cdp('Fetch.fulfillRequest', { requestId, responseCode: range ? 206 : 200,
+            responseHeaders: Object.entries(headers).map(([name, value]) => ({ name, value })), body: bytes.toString('base64') })
+        } catch (error) { if (track !== delayedLocalTrack) throw error }
+        if (track === delayedLocalTrack) repliedB = true
+        return
+      }
+      if (readyReplacement && u.origin === 'http://127.0.0.1:4540' && u.pathname === '/yt-audio' && u.searchParams.get('title') === 'B' && request.method === 'GET') {
+        const prefix = u.searchParams.get('prepare') === '1'
+        if (prefix || u.searchParams.has('probe')) {
+          const range = prefix ? null : /^bytes=(\d+)-(\d*)$/.exec(request.headers.Range || request.headers.range || '')
+          const start = range ? Number(range[1]) : 0
+          const end = prefix ? 4095 : range?.[2] ? Math.min(Number(range[2]), tones.B.length - 1) : tones.B.length - 1
+          const data = tones.B.subarray(start, end + 1)
+          const headers = { 'Content-Type': 'audio/wav', 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'Content-Range, X-Mango-Complete', 'X-Mango-Complete': '1', 'Accept-Ranges': 'bytes', 'Content-Length': String(data.length) }
+          if (prefix || range) headers['Content-Range'] = `bytes ${start}-${end}/${tones.B.length}`
+          await cdp('Fetch.fulfillRequest', { requestId, responseCode: prefix || range ? 206 : 200,
+            responseHeaders: Object.entries(headers).map(([name, value]) => ({ name, value })), body: data.toString('base64') })
+          if (!prefix) replacementProbed = true
+          return
+        }
+      }
+      const recovered = u.pathname === '/audio' && u.searchParams.get('u') === 'http://fixture.invalid/recovered-B'
+      if (u.origin === 'http://127.0.0.1:4540' && (recovered || /^\/tone\/[ABC]$/.test(u.pathname))) {
+        const bytes = recovered ? tones.B : (recovery && u.pathname.endsWith('/B')) || (failedStart && u.pathname.endsWith('/A')) ? Buffer.from('invalid WAV') : tones[u.pathname.at(-1)]
+        await cdp('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'audio/wav' }, { name: 'Access-Control-Allow-Origin', value: '*' }], body: bytes.toString('base64') })
+        return
+      }
+      let body = { ok: true, results: [] }
+      if (u.pathname === '/wave' && !u.searchParams.has('exclude')) {
+        body.results = ['A', 'B', 'C'].map((title, i) => ({ id: `cat:${i + 1}`, source: 'catalog', artist: 'Fixture', title, duration: 12, ...(local ? { songId: title } : {}) }))
+      }
+      if (u.pathname === '/stream-url') {
+        const title = u.searchParams.get('title')
+        if (!failedStart && !recovery && title === 'B') { requestedB = true; await blockedB }
+        body = { url: `http://127.0.0.1:4540/tone/${title}` }
+      }
+      if (recovery && u.pathname === '/yt-url' && u.searchParams.get('title') === 'B') {
+        requestedB = true
+        await blockedB
+        body = { url: 'http://fixture.invalid/recovered-B' }
+      }
+      await cdp('Fetch.fulfillRequest', { requestId, responseCode: request.method === 'OPTIONS' ? 204 : failedStart && u.pathname === '/yt-audio' ? 404 : 200,
+        responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'Access-Control-Allow-Origin', value: '*' }, { name: 'Access-Control-Allow-Headers', value: '*' }, { name: 'Access-Control-Allow-Methods', value: 'GET, POST, OPTIONS' }],
+        body: request.method === 'OPTIONS' ? '' : Buffer.from(JSON.stringify(body)).toString('base64') })
+      if (u.searchParams.get('title') === 'B' && u.pathname === (recovery ? '/yt-url' : '/stream-url') && request.method !== 'OPTIONS') repliedB = true
+    }
+    const evaluate = async expression => {
+      const r = await cdp('Runtime.evaluate', { expression, returnByValue: true })
+      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text)
+      return r.result.value
+    }
+    const click = selector => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)})?.click() ?? document.querySelector(${JSON.stringify(selector)}))`)
+    const state = () => evaluate(`(() => { const a = document.querySelector('audio'); return a && { src: a.currentSrc, time: a.currentTime, paused: a.paused, error: a.error?.code } })()`)
+    await cdp('Runtime.enable')
+    await cdp('Fetch.enable', { patterns: [{ urlPattern: 'http*' }] })
+    await cdp('Page.navigate', { url: origin })
+    await until(() => evaluate('document.readyState === "complete" && document.querySelector("#root")?.childElementCount > 0'), 'app render').catch(async e => { throw new Error(`${e.message}: ${errors.join('; ').slice(0, 500)}`) })
+    if (readyReplacement) await evaluate(`(() => {
+      window.fixtureProbeEvents = [];
+      const create = document.createElement.bind(document);
+      document.createElement = function (name, ...args) {
+        const el = create(name, ...args);
+        if (name === 'audio') for (const type of ['loadedmetadata', 'loadeddata', 'canplay', 'error', 'abort', 'stalled', 'suspend']) el.addEventListener(type, () => {
+          const url = new URL(el.currentSrc || el.src || location.href);
+          if (url.searchParams.has('probe') && url.searchParams.get('title') === 'B') window.fixtureProbeEvents.push({ type, at: Date.now(), error: el.error?.message });
+        });
+        return el;
+      };
+    })()`)
+    const label = failedStart ? 'Только новое' : recovery || local ? 'Только моё' : 'Включить'
+    const started = await until(() => evaluate(`(() => {const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === ${JSON.stringify(label)} && !x.disabled); if (!b) return false; b.click(); return Date.now()})()`), 'wave button').catch(async e => { throw new Error(`${e.message}: ${await evaluate('document.body.innerText.slice(0, 450)')}`) })
+    const hasTrack = (src, name) => local ? new URL(src || origin).searchParams.get('id') === name : src?.endsWith(`/tone/${name}`)
+    const playing = async name => { const s = await state(); return hasTrack(s?.src, name) && s.time > 0.15 && !s.paused }
+    if (failedStart) {
+      await until(async () => await playing('B') || await playing('C'), 'next track after failed first source', 25000)
+        .catch(async e => { throw new Error(`${e.message}: ${JSON.stringify(await state())}`) })
+      if (readyReplacement) {
+        assert.equal(replacementProbed, true, 'Mango must probe the prepared replacement WAV')
+        const events = await evaluate('window.fixtureProbeEvents')
+        const readyAt = events.find(event => event.type === 'canplay')?.at
+        assert.ok(readyAt >= started, `the replacement probe must emit canplay: ${JSON.stringify(events)}`)
+        t.diagnostic(`Replacement canplay after ${readyAt - started} ms`)
+        assert.ok(Date.now() - started < 3500, 'a confirmed replacement must start before the catalog lookup timeout')
+      }
+      t.diagnostic(`Progress after ${Date.now() - started} ms`)
+      return
+    }
+    const firstTrack = local ? await until(async () => {
+      for (const name of ['A', 'B', 'C']) if (await playing(name)) return name
+      return false
+    }, 'first local audio progress').catch(async e => { throw new Error(`${e.message}: ${JSON.stringify(await state())}`) }) : 'A'
+    if (!local) await until(() => playing('A'), 'first track actual audio progress').catch(async e => { throw new Error(`${e.message}: ${JSON.stringify(await state())}`) })
+    if (local) delayedLocalTrack = '*'
+    const next = '[aria-label="Следующий трек"]'
+    assert.equal(await click(next), true)
+    await until(() => requestedB, 'delayed B request')
+    if (!recovery && !local) assert.equal((await state()).paused, true, 'A must pause while B is unresolved')
+    const thirdTrack = local ? ['A', 'B', 'C'].find(name => name !== firstTrack && name !== delayedLocalTrack) : 'C'
+    assert.equal(await click(next), true)
+    await until(() => playing(thirdTrack), 'third track actual audio progress')
+    await evaluate(`(() => { const audio = document.querySelector('audio'); window.fixtureSourceChanges = []; new MutationObserver(records => { for (const record of records) window.fixtureSourceChanges.push(record.oldValue, audio.getAttribute('src')) }).observe(audio, { attributes: true, attributeFilter: ['src'], attributeOldValue: true }); return true })()`)
+    releaseB()
+    await until(() => repliedB, 'late B reply')
+    const before = await state()
+    await until(async () => { const s = await state(); assert.ok(hasTrack(s.src, thirdTrack), `unexpected source: ${s.src}`); return s.time > before.time + 0.2 }, 'third track still progresses after late reply')
+    assert.deepEqual(await evaluate('window.fixtureSourceChanges'), [], 'late reply must not assign any new source, even transiently')
+  } finally {
+    socket?.close()
+    proc.kill()
+    await new Promise(resolve => server.close(resolve))
+    await rm(profile, { force: true, recursive: true, maxRetries: 8, retryDelay: 150 }).catch(() => {})
+  }
+})

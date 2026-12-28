@@ -48,3 +48,32 @@ it('пустая догрузка «Только новое» не повтор�
   expect(wave.mock.calls.some(call => call[2] === 'new' && call[4]?.includes('Fixture|NewTrack'))).toBe(true)
   expect(screen.getAllByText('Нет подходящих новых треков.').length).toBeGreaterThan(0)
 })
+
+it('первый трек нового режима не ждёт зависший каталог девять секунд', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('fixture only')))
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  vi.spyOn(api, 'hubHealth').mockResolvedValue(true)
+  vi.spyOn(api, 'hubGain').mockResolvedValue({ db: 0, factor: 1, lufs: null })
+  vi.spyOn(api, 'hubStreamResolve').mockImplementation(() => new Promise(resolve => {
+    setTimeout(() => resolve({ url: 'http://fixture.invalid/late-catalog' }), 5000)
+  }))
+  vi.spyOn(api, 'hubYtUrl').mockResolvedValue('')
+  vi.spyOn(api, 'hubWaveDetail').mockImplementation(async (_limit, _seed, scope, _novelty, exclude) => ({
+    results: exclude?.length ? [] : scope === 'new'
+      ? [{ id: 'cat:42', artist: 'Fixture', title: 'ColdCatalogTrack', source: 'catalog' }]
+      : [{ id: '41', artist: 'Fixture', title: 'PreviousTrack' }],
+    degraded: null,
+  }))
+
+  await act(async () => { render(<App2 />) })
+  await act(async () => { fireEvent.click(screen.getByText('Только новое')) })
+  const audio = document.querySelector('audio')!
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+  const earlySrc = audio.src
+  expect(earlySrc).toContain('ColdCatalogTrack')
+  await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+  expect(audio.src).toBe(earlySrc)
+})

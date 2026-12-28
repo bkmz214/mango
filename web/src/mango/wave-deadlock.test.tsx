@@ -131,7 +131,13 @@ it('волна уходит с неиграбельного Night Dancer (нет
   vi.spyOn(api, 'hubHealth').mockResolvedValue(true)
 
   let first = true
-  vi.spyOn(api, 'hubWaveDetail').mockImplementation(async () => {
+  vi.spyOn(api, 'hubWaveDetail').mockImplementation(async (_limit, _seed, scope) => {
+    if (scope === 'new') return {
+      results: [
+        { id: '6248', artist: 'Qura, pipenpodol', title: 'Night Dancer (Mylancore/Hardstyle) [SUPER SLOWED]' },
+        { id: '6249', artist: 'Qura & pipenpodol', title: 'Night Dancer (Mylancore/Hardstyle) [ULTRA SLOWED]' },
+      ], degraded: null,
+    }
     if (!first) return { results: [], error: 'no more', degraded: null }
     first = false
     return {
@@ -159,4 +165,7 @@ it('волна уходит с неиграбельного Night Dancer (нет
   expect(screen.queryByText('Выключить')).not.toBeNull()
   const reported = fetchMock.mock.calls.some(([u, init]) => String(u).includes('/api/wave/unplayable') && String(init?.body || '').includes('Night Dancer'))
   expect(reported).toBe(true)
+  await act(async () => { fireEvent.click(screen.getByText('Только новое')) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+  expect(decodeURIComponent(audio.src)).toContain('[ULTRA SLOWED]')
 })

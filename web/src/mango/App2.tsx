@@ -1701,6 +1701,7 @@ export default function App2() {
     unavailable.current.set(unplayableKeyOf(current.artist, current.title), now + 24 * 3600 * 1000)
     void hubMarkWaveUnplayable(current.artist, current.title)
   }
+  const scopeStartItem = useRef<Item | undefined>(undefined)
   const startRef = useRef<{ key: string; at: number }>({ key: '', at: 0 })
   const retryRef = useRef<{ key: string; n: number }>({ key: '', n: 0 })
   /** Сейчас играет 30-секундное превью, а не полный трек. */
@@ -2268,10 +2269,13 @@ export default function App2() {
           // а 30-секундное превью не ставим источником: мёртвая ссылка превью раньше
           // вешала плеер на 0:00 («Превью не открылось»), не пробуя YouTube.
           try {
+            // Быстрый переход к запасному источнику — только для первого автозапуска нового режима.
+            const quickStart = scopeStartItem.current === current
+            if (quickStart) scopeStartItem.current = undefined
             let catTimer: number | undefined
             const resolved = await Promise.race([
               hubStreamResolve(current.key.startsWith('cat:') ? current.key : 'cat:lookup', { artist: current.artist, title: current.title }),
-              new Promise<never>((_, rej) => { catTimer = window.setTimeout(() => rej(new Error('cat-stream-timeout')), 9000) }),
+              new Promise<never>((_, rej) => { catTimer = window.setTimeout(() => rej(new Error('cat-stream-timeout')), quickStart ? 4000 : 9000) }),
             ]).finally(() => { window.clearTimeout(catTimer) })
             if (cancel) return
             if (resolved.url && !resolved.preview) url = resolved.url
@@ -2423,8 +2427,9 @@ export default function App2() {
     const timer = window.setTimeout(() => {
       const check = () => {
         if (startConfirmed.current || !playbackIntent.current.playing || pendingNextRef.current ||
-            explicitPick.current === current.key ||
-            srcKeyRef.current !== current.key || (audio.current?.currentTime || 0) > 0 || readyIndex() < 0) return
+            explicitPick.current === current.key || readyIndex() < 0) return
+        // Пока адрес первого потока ищется, время на audio может относиться к прошлому треку.
+        if (srcKeyRef.current === current.key && (audio.current?.currentTime || 0) > 0) return
         replaceSlow.current = null
         failLatest.current('Медленный старт — включаю готовый трек')
       }
@@ -2725,16 +2730,17 @@ export default function App2() {
       if (request !== stationRequest.current) return
       // Шаг деградации показываем только когда он был: обычная волна молчит.
       setWaveDegraded(rep.degraded)
-      if (!rep.results.length) {
+      const items = rep.results.map(hubToItem).filter(item => item.songId || !coolingDown(item))
+      if (!items.length) {
         // Сбой и пустота — разные вещи: при сбое волна не «закончилась», её надо повторить.
         setWaveError(rep.error || '')
         // Хаб сам скажет, что делать, если пусто по-настоящему (каталог и библиотека пусты).
-        setNote(rep.error || (scopeArg === 'new' || waveScope === 'new' ? 'Новых треков не осталось — всё уже слушал' : 'Волна пуста — нет треков с векторами'))
+        setNote(rep.error || (rep.results.length ? 'В этой подборке нет доступных треков. Попробуйте снова' : scopeArg === 'new' || waveScope === 'new' ? 'Новых треков не осталось — всё уже слушал' : 'Волна пуста — нет треков с векторами'))
         return
       }
-      const items = rep.results.map(hubToItem)
       setWaveSeed(null)
       const nextItems = waveItems(items, recentRef.current)
+      scopeStartItem.current = scopeArg && scopeArg !== waveScope ? nextItems[0] : undefined
       sourcePool.current = nextItems.slice(-240)
       setQueue(nextItems)
       waveDeadRef.current = false
