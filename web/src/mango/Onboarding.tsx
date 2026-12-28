@@ -500,7 +500,18 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                 {login.code && (
                   <div className="onb-ym-code">
                     <code>{login.code}</code>
-                    {login.url && <a href={login.url} target="_blank" rel="noreferrer">Войти в Яндекс<ExternalLink size={14} strokeWidth={1.8} /></a>}
+                    {login.url && <a href={login.url} target="_blank" rel="noreferrer" onClick={async event => {
+                      if (!('__TAURI_INTERNALS__' in window)) return;
+                      event.preventDefault();
+                      const url = event.currentTarget.href;
+                      setError(null);
+                      try {
+                        const tauri = window.__TAURI_INTERNALS__ as { invoke: (cmd: string, args: { url: string }) => Promise<void> };
+                        await tauri.invoke('open_yandex_login', { url });
+                      } catch {
+                        setError('Не удалось открыть браузер. Откройте https://ya.ru/device вручную и введите код.');
+                      }
+                    }}>Войти в Яндекс<ExternalLink size={14} strokeWidth={1.8} /></a>}
                   </div>
                 )}
               </div>

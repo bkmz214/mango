@@ -2245,7 +2245,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(SelectedProfile::default())
         .manage(MangoUpdates::default())
-        .invoke_handler(tauri::generate_handler![nd_get, hub_get, hub_post, save_audio, pick_folder, artist_catalog, get_analysis_mode, set_analysis_mode, installed_build,
+        .invoke_handler(tauri::generate_handler![open_yandex_login, nd_get, hub_get, hub_post, save_audio, pick_folder, artist_catalog, get_analysis_mode, set_analysis_mode, installed_build,
             check_mango_update, prepare_mango_update, discard_mango_update, snapshot_mango_update, install_mango_update,
             rollback_mango_update, remove_mango_rollback, confirm_mango_update,
             inspect_profile_archive, measure_profile_audio, export_profile_archive, prepare_profile_restore, retry_embedder_model])
@@ -2460,4 +2460,22 @@ mod startup_tests {
         }
         eprintln!("all probes: {:?}", now.elapsed());
     }
+}
+#[tauri::command]
+fn open_yandex_login(url: String) -> Result<(), String> {
+    // Accept only known device-login pages, without credentials or extra URL parameters.
+    if !matches!(url.as_str(), "https://ya.ru/device" | "https://yandex.ru/device" | "https://www.yandex.ru/device") {
+        return Err("Unsupported Yandex login address".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
+        let result = unsafe { ShellExecuteW(null_mut(), null(), url.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+        if result as isize > 32 {
+            return Ok(());
+        }
+    }
+    Err("Could not open the default browser".into())
 }

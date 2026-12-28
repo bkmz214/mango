@@ -1,9 +1,9 @@
 import { fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react'
 import { it, expect, vi, afterEach } from 'vitest'
 import Onboarding from './Onboarding'
-import { hubCall } from '../api'
+import { hubCall, ymLogin, ymStatus } from '../api'
 
-vi.mock('../api', () => ({hubCall: vi.fn(), ymStatus: async () => ({authed:true,state:'ok'}), ymLogin:vi.fn(), createPlaylist:async () => ({playlist:{id:'new'}})}))
+vi.mock('../api', () => ({hubCall: vi.fn(), ymStatus: vi.fn(async () => ({authed:true,state:'ok'})), ymLogin:vi.fn(), createPlaylist:async () => ({playlist:{id:'new'}})}))
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 vi.mock('./FirstRunHardware',()=>({default:({onContinue}:{onContinue:()=>void})=><button onClick={onContinue}>Продолжить на процессоре</button>}))
@@ -49,6 +49,27 @@ it('один жанр и конкретная запись готовят пер
   await waitFor(()=>expect(done).toHaveBeenCalledWith(expect.objectContaining({clusterIds:[5],trackIds:[41]})),{timeout:2500})
   expect(prepare).toHaveBeenCalledOnce()
 })
+it.each(['desktop', 'failure', 'web'])('открывает страницу входа: %s', async mode => {
+  const url = 'https://ya.ru/device'
+  vi.mocked(ymStatus).mockResolvedValueOnce({authed:false})
+  vi.mocked(ymLogin).mockResolvedValueOnce({code:'TEST', url})
+  const invoke = vi.fn(async () => { if (mode === 'failure') throw new Error('open failed') })
+  if (mode !== 'web') vi.stubGlobal('__TAURI_INTERNALS__', {invoke})
+  setup()
+  fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
+  fireEvent.click(await screen.findByText('Получить код'))
+  const link = await screen.findByRole('link', {name:'Войти в Яндекс'})
+  if (mode === 'web') {
+    expect(link.getAttribute('href')).toBe(url)
+    expect(link.getAttribute('target')).toBe('_blank')
+    return
+  }
+  expect(fireEvent.click(link)).toBe(false)
+  expect(invoke.mock.calls).toEqual([['open_yandex_login', {url}]])
+  if (mode === 'failure') expect(await screen.findByRole('alert')).toHaveTextContent(url)
+  expect(screen.getByText('TEST')).toBeTruthy()
+})
+
 it('импортирует лайки как онлайн-плейлист и передаёт точный ID каталога',async()=>{
   const {done}=setup()
   fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
