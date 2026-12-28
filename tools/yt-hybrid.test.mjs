@@ -14,7 +14,7 @@ const src = fs.readFileSync(file, 'utf8')
 const section = (a, b) => src.slice(src.indexOf(a), src.indexOf(b, src.indexOf(a)))
 const pick = section('function ytmCandidates(', 'function ytWatch(')
 const warm = section('function followWarm(', '  return job') + '  return job\n}'
-const route = section('  if (ytBusy || !cacheFileOk(file))', '\n  return sendPublishedAudio(')
+const route = section('  const foreground = req.method', '  const ytBusy =') + section('  if (ytBusy || !cacheFileOk(file))', '\n  return sendPublishedAudio(')
 const rows = [
   {id:'original', title:'Song', channel:'Artist - Topic', duration:182},
   {id:'wrong', title:'Song', channel:'Someone - Topic', duration:182},
@@ -105,16 +105,46 @@ test('hybrid: one extractor slot serves consecutive pairs of cold prepare reques
     assert.equal(ctx.ytWarming.size,0)
   } finally {clearTimeout(hold)}
 })
+test('Play повышает приоритет уже ожидающего трека без повторного запуска, probe его не повышает', async () => {
+  const ctx = context()
+  const gate = Promise.withResolvers()
+  const calls = []
+  const warmLane = ctx.ytWarmLimiter = createLimiter({parallel:1})
+  ctx.ytPlayLimiter = createLimiter({parallel:1})
+  const blocker = warmLane.run(() => gate.promise)
+  const limiter = section('const ytLimiter = {', '\n}') + '\n}'
+  const run = vm.runInContext(`${limiter}\n${warm}\nfunction ytDownload(a,b,c,d,prio) {
+    return ytLimiter.run(() => record(), prio)
+  }
+  (get) => {
+    const job = warmFile('key',artist,title,file,quality)
+    return [job, pendingYtFile('key',get), job.warm.priority]
+  }`, Object.assign(ctx, {record: () => calls.push('selected')}))
+  try {
+    const [job, probe, before] = run(false)
+    assert.equal(before,ctx.YT_PRIO_WARM)
+    assert.equal(job,probe)
+    assert.equal(warmLane.stats.queued,1)
+    const [same, play, after] = run(true)
+    assert.equal(same,job)
+    assert.equal(play,job)
+    assert.equal(after,ctx.YT_PRIO_PLAY)
+    assert.equal(warmLane.stats.queued,0)
+    await play
+    assert.deepEqual(calls,['selected'])
+  } finally { gate.resolve(); await blocker }
+})
+
 test('Play после истечения прогрева: один повтор того же ID для двух слушателей', async () => {
   const ctx = context(), calls = []
   const id = 'yhLEPbWvOJE'
   ctx.url = new URL('http://localhost/yt-audio?ytId=' + id)
   ctx.process.env.YT_PROGRESSIVE = '0'
   const gate = Promise.withResolvers()
-  const pending = Object.assign(gate.promise, { warm: {} })
+  const pending = Object.assign(gate.promise, { warm: {promote() {}} })
   ctx.ytWarming.set(id, pending)
   ctx.ytDownload = async (...args) => { calls.push([args[4], args[7]]); return ctx.file }
-  const play = vm.runInContext(`(async (key,res)=>{${route}\nreturn 'ready'})`, ctx)
+  const play = vm.runInContext(`${warm}\n(async (key,res)=>{${route}\nreturn 'ready'})`, ctx)
   const listeners = [play(id, {}), play(id, {})]
   ctx.ytWarming.delete(id)
   gate.reject(Object.assign(Error('timeout'), { code: 'YT_QUEUE_EXPIRED' }))

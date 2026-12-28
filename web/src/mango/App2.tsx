@@ -1685,10 +1685,10 @@ export default function App2() {
   const srcKeyRef = useRef('')
   const ytLaunch = useRef<{ key: string; trace: string; sent: Set<string>; failed: boolean } | null>(null)
   const manualRetry = useRef('')
-  function traceStage(stage: 'playing' | 'progress' | 'error') {
+  function traceStage(stage: 'playing' | 'progress' | 'error' | 'slow-skip') {
     const launch = ytLaunch.current
     if (!launch || launch.key !== current?.key || previewRef.current) return
-    launch.failed = stage === 'error'
+    launch.failed = stage === 'error' || stage === 'slow-skip'
     if (launch.sent.has(stage)) return
     launch.sent.add(stage)
     void hubPlaybackTrace(launch.trace, stage)
@@ -1704,9 +1704,11 @@ export default function App2() {
   function coolingDown(item: Item) {
     return (unavailable.current.get(unplayableKeyOf(item.artist, item.title)) || 0) > Date.now()
   }
-  function failedTrack() {
+  function failedTrack(slowStart = false) {
     if (!waveQueue || !current || current.songId || waveSeed?.kind === 'playlist') return
     prepared.current.delete(current)
+    // Таймаут запуска говорит о задержке, а не о недоступности записи.
+    if (slowStart) { traceStage('slow-skip'); return }
     const now = Date.now()
     for (const [key, until] of unavailable.current) if (until <= now) unavailable.current.delete(key)
     unavailable.current.set(unplayableKeyOf(current.artist, current.title), now + 24 * 3600 * 1000)
@@ -2138,12 +2140,13 @@ export default function App2() {
         if (stallSkipSent.current.size > 200) stallSkipSent.current.delete(stallSkipSent.current.values().next().value as string)
         void listen(current, 'skip', 0, dur || current.duration, true)
       }
+      traceStage('slow-skip')
       next(false)
     }, 5500)
     startTimer.current = window.setTimeout(() => {
       if (pendingNextRef.current || !playbackIntent.current.playing) return
       attempt.current++
-      failLatest.current('Трек не запустился')
+      failLatest.current('Трек не запустился', true)
     }, waveDeadline.current ? Math.min(15000, Math.max(0, waveDeadline.current - Date.now())) : 15000)
   }
   const [slowStart, setSlowStart] = useState(false)
@@ -2443,7 +2446,7 @@ export default function App2() {
         // Пока адрес первого потока ищется, время на audio может относиться к прошлому треку.
         if (srcKeyRef.current === current.key && (audio.current?.currentTime || 0) > 0) return
         replaceSlow.current = null
-        failLatest.current('Медленный старт — включаю готовый трек')
+        failLatest.current('Медленный старт — включаю готовый трек', true)
       }
       replaceSlow.current = check
       check()
@@ -2460,7 +2463,9 @@ export default function App2() {
     if (!waveQueue || !playing || shuffleOn || repeat !== 'off' || waveSeed?.kind === 'playlist') return
     const candidates: Item[] = []
     for (const item of queue.slice(idx + 1, idx + 10)) {
-      if (!stationItems.current.has(item) || item.songId || item.scUrl || item.ymId || !item.artist || !item.title) break
+      if (!stationItems.current.has(item)) break
+      // Готовим каталог и за локальным треком, но readyIndex сохраняет порядок перехода.
+      if (item.songId || item.scUrl || item.ymId || !item.artist || !item.title) continue
       if (!coolingDown(item)) candidates.push(item)
     }
     // Сдвиг окна не отменяет запрос, пока проверяемая песня нужна впереди.
@@ -3362,7 +3367,7 @@ export default function App2() {
     setNote(`${msg}. Нажмите «Играть», чтобы повторить`)
   }
 
-  function failAudio(msg: string) {
+  function failAudio(msg: string, slowStart = false) {
     if (current && !recovering.current) playbackIssue(current, 'play', audio.current?.error ? `media_${audio.current.error.code}` : 'start_failed')
     if (offlineRef.current) {
       if (current?.songId && playbackIntent.current.playing) moveLocal(1)
@@ -3372,13 +3377,13 @@ export default function App2() {
     if (current?.songId) { stopFailedStart('Не удалось открыть скачанный файл'); return }
     const manualPick = waitingForSelection() || (!!current && explicitPick.current === current.key)
     buffering.current = true
-    traceStage('error')
+    if (!slowStart || manualPick || !waveQueue) traceStage('error')
     // A failed start is not evidence that every later entry is unavailable.
     // WebView can emit playing while the clock stays at zero. Don't skip another entry.
     if (waveQueue && failCountRef.current > 0 && lastProgress.current <= 0) {
       // Поток ни разу не открылся (не ложное playing) — пропускаем мёртвый трек волны, а не встаём на нём.
       if (!manualPick && !startConfirmed.current) {
-        failedTrack()
+        failedTrack(slowStart)
         failCountRef.current++
         clearTimeout(startTimer.current)
         clearTimeout(stallRef.current)
@@ -3392,7 +3397,7 @@ export default function App2() {
       return
     }
     if (waveQueue && failCountRef.current >= 4) {
-      failedTrack()
+      failedTrack(slowStart)
       clearTimeout(startTimer.current)
       clearTimeout(stallRef.current)
       clearTimeout(retryTimer.current)
@@ -3402,7 +3407,7 @@ export default function App2() {
       return
     }
     if (!manualPick && waveQueue && failCountRef.current === 2 && readyIndex() < 0 && repeat === 'off') {
-      failedTrack()
+      failedTrack(slowStart)
       failCountRef.current++
       recovering.current = true
       clearTimeout(startTimer.current)
@@ -3419,7 +3424,7 @@ export default function App2() {
     }
     if (!manualPick && readyIndex() >= 0 && failCountRef.current < 5) {
       attempt.current++
-      failedTrack()
+      failedTrack(slowStart)
       failCountRef.current++
       clearTimeout(startTimer.current)
       clearTimeout(stallRef.current)
@@ -3455,7 +3460,7 @@ export default function App2() {
       return
     }
     setNote(msg)
-    failedTrack()
+    failedTrack(slowStart)
     // не уходим в вечный скип, если вся очередь мертва
     if (++failCountRef.current > Math.max(1, waveQueue ? Math.min(24, queue.length) : queue.length)) { setNote('Потоки недоступны — стоп'); return }
     next()

@@ -4,11 +4,13 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 
 const hub = readFileSync(new URL('./hub-server.mjs', import.meta.url), 'utf8')
+const diagnostics = { playback: { getStore: () => undefined }, deliveryEvent() {} }
 const extract = hub.slice(hub.indexOf('function ytExtractUrl('), hub.indexOf('\n}', hub.indexOf('function ytExtractUrl(')) + 2)
 
 test('просроченные ID пропускаются при выдаче слота без Python и резервного CLI', async () => {
   const jobs = [], calls = []
   const get = runInNewContext(extract + '\nytExtractUrl', {
+    ...diagnostics,
     AbortController,
     ytLimiter: { run: fn => new Promise((resolve, reject) => jobs.push(() => fn().then(resolve, reject))) },
     extractor: () => ({ extract: async ({ id }) => { calls.push(id); return { id, ok: true, url: 'local' } } }),
@@ -30,6 +32,7 @@ test('просроченные ID пропускаются при выдаче �
 test('отмена извлечения после 504 не запускает запасной CLI', async () => {
   const queue = { controller: new AbortController() }
   const get = runInNewContext(extract + '\nytExtractUrl', {
+    ...diagnostics,
     ytLimiter: { run: fn => fn() },
     extractor: () => ({ extract: async (_, signal) => {
       assert.equal(signal, queue.controller.signal)

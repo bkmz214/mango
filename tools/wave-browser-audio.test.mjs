@@ -386,7 +386,7 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
         const bigger = await until(async () => { const v = await viewport(); return v.width > initial.width && v.height >= initial.height && v }, 'actual window grows')
         assert.match(bigger.background, glassBackground)
         if (preview) await captureGlass('-maximized')
-        const restored = await until(async () => { const v = await viewport(); return Math.abs(v.width - initial.width) <= 1 && Math.abs(v.height - initial.height) <= 1 && v }, 'actual window restored').catch(async e => { throw new Error(`${e.message}; initial ${JSON.stringify(initial)}; current ${JSON.stringify(await viewport())}`) })
+        const restored = await until(async () => { const v = await viewport(); return Math.abs(v.width - initial.width) <= 1 && Math.abs(v.height - initial.height) <= 1 && v }, 'actual window restored', process.env.MANGO_TEST_INSPECT_NATIVE ? 22000 : undefined).catch(async e => { throw new Error(`${e.message}; initial ${JSON.stringify(initial)}; current ${JSON.stringify(await viewport())}`) })
         assert.match(restored.background, glassBackground)
         if (preview) await captureGlass('-restored')
         t.diagnostic(`Native content bounds: ${initial.width}×${initial.height} → ${bigger.width}×${bigger.height} → ${restored.width}×${restored.height}`)

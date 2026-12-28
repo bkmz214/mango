@@ -2294,7 +2294,11 @@ pub fn run() {
                     .theme(Some(tauri::Theme::Dark));
                 #[cfg(target_os = "windows")]
                 {
-                    builder = builder.data_directory(d.clone());
+                    // Unlike a transparent WindowConfig, the programmatic builder does not
+                    // initialize Tao's background brush, leaving the old white surface on resize.
+                    builder = builder
+                        .background_color(tauri::webview::Color(0, 0, 0, 0))
+                        .data_directory(d.clone());
                 }
                 match builder.build() {
                     Ok(_) => {

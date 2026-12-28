@@ -1114,7 +1114,7 @@ export function hubAudioUrl(artist: string, title: string, quality: 'high' | 'ec
   return HUB_BASE + '/yt-audio?artist=' + encodeURIComponent(artist) + '&title=' + encodeURIComponent(title) + '&q=' + quality + videoParam(ytId)
 }
 
-export async function hubPlaybackTrace(trace: string, stage: 'playing' | 'progress' | 'error') {
+export async function hubPlaybackTrace(trace: string, stage: 'playing' | 'progress' | 'error' | 'slow-skip') {
   try {
     await fetch(HUB_BASE + '/api/playback-trace', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trace, stage }),

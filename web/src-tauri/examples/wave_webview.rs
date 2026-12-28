@@ -17,7 +17,7 @@ fn main() {
     context.config_mut().app.windows.clear();
     tauri::Builder::default().setup(move |app| {
         let resize_gate = profile.join("native-resize.ready");
-        let window = WebviewWindowBuilder::new(app, "wave-fixture", WebviewUrl::External("about:blank".parse()?))
+        let builder = WebviewWindowBuilder::new(app, "wave-fixture", WebviewUrl::External("about:blank".parse()?))
             .title("Mango Music — isolated visual fixture")
             .inner_size(1320.0, 860.0)
             .min_inner_size(980.0, 640.0)
@@ -26,15 +26,22 @@ fn main() {
             .visible(visible)
             .data_directory(profile)
             .additional_browser_args(&args)
-            .on_navigation(move |url| url.as_str() == "about:blank" || url.origin().ascii_serialization() == origin)
-            .build()?;
+            .on_navigation(move |url| url.as_str() == "about:blank" || url.origin().ascii_serialization() == origin);
+        #[cfg(windows)]
+        let builder = if visible && std::env::var_os("MANGO_TEST_LEGACY_NATIVE_BACKGROUND").is_none() {
+            builder.background_color(tauri::webview::Color(0, 0, 0, 0))
+        } else {
+            builder
+        };
+        let window = builder.build()?;
         if native_resize {
             std::thread::spawn(move || {
                 let pause = std::time::Duration::from_millis(50);
                 for _ in 0..600 {
                     if resize_gate.is_file() {
                         if window.maximize().is_ok() {
-                            std::thread::sleep(std::time::Duration::from_secs(2));
+                            let hold = if std::env::var_os("MANGO_TEST_INSPECT_NATIVE").is_some() { 15 } else { 2 };
+                            std::thread::sleep(std::time::Duration::from_secs(hold));
                             let _ = window.unmaximize();
                         }
                         return;

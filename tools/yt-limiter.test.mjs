@@ -4,6 +4,52 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createLimiter } from './yt-limiter.mjs'
 
+test('queued preparation moves to the playback lane once and keeps its result', async () => {
+  const warm = createLimiter({ parallel: 1 })
+  const play = createLimiter({ parallel: 1 })
+  let release
+  const blocker = warm.run(() => new Promise(resolve => { release = resolve }))
+  await Promise.resolve()
+  const order = []
+  const background = warm.run(() => order.push('background'))
+  const selected = warm.run(() => { order.push('selected'); return 'fixture' })
+  try {
+    selected.promote?.(play, 1)
+    selected.promote?.(play, 1)
+    await play.run(() => order.push('play marker'), 1)
+    assert.deepEqual(order, ['selected', 'play marker'])
+    assert.equal(await selected, 'fixture')
+  } finally {
+    release()
+    await Promise.all([blocker, background, selected])
+  }
+  assert.deepEqual(order, ['selected', 'play marker', 'background'])
+})
+
+test('promotion retains the original deadline when both lanes are busy', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const warm = createLimiter({ parallel: 1 })
+  const play = createLimiter({ parallel: 1 })
+  const gate = Promise.withResolvers()
+  const blockers = [warm.run(() => gate.promise), play.run(() => gate.promise)]
+  let runs = 0
+  const selected = warm.run(() => ++runs, 5, Date.now() + 100)
+  const expired = assert.rejects(selected, {code:'YT_QUEUE_EXPIRED'})
+  try {
+    t.mock.timers.tick(60)
+    selected.promote(play, 1)
+    assert.equal(warm.stats.queued, 0)
+    assert.equal(play.stats.queued, 1)
+    t.mock.timers.tick(40)
+    assert.equal(play.stats.queued, 0)
+    await expired
+  } finally {
+    gate.resolve()
+    await Promise.all(blockers)
+  }
+  assert.equal(runs, 0)
+})
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 test('задача с меньшим prio выполняется раньше фоновой', async () => {

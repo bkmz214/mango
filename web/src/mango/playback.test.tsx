@@ -11,14 +11,14 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function wave(manual = false) {
+async function wave(manual = false, mixed = false) {
   vi.useFakeTimers()
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
   vi.spyOn(api, 'hubWaveDetail').mockResolvedValue({
-    results: Array.from({ length: manual ? 21 : 10 }, (_, i) => ({ id: String(manual ? i : i + 1), artist: 'Band', title: 'Song' + (manual ? i - 1 : i) })),
+    results: Array.from({ length: mixed ? 3 : manual ? 21 : 10 }, (_, i) => ({ id: String(manual ? i : i + 1), artist: 'Band', title: 'Song' + (manual ? i - 1 : i), ...(mixed && i === 1 ? { songId: 'local-song' } : {}) })),
     degraded: null,
   })
   vi.spyOn(api, 'hubStreamResolve').mockRejectedValue(Object.assign(new Error('нет точного источника'), { code: 'CAT_NO_SOURCE' }))
@@ -1154,6 +1154,38 @@ it.each(['error', 'timeout'])('ошибка локального файла не
   expect(screen.getAllByText(/Не удалось открыть скачанный файл/).length).toBeGreaterThan(0)
 })
 
+it('смешанная волна готовит Song2 до перехода на локальный Song1, не меняя порядок', async () => {
+  const audio = await wave(false, true)
+  const requests: string[] = []
+  let readyAt = Infinity
+  const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')!
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+  vi.spyOn(HTMLMediaElement.prototype, 'src', 'set').mockImplementation(function(this: HTMLMediaElement, url: string) {
+    src.set!.call(this, url)
+    if (this !== audio) { Object.defineProperty(this, 'duration', {value: 180}); fireEvent.canPlay(this) }
+  })
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!String(url).includes('prepare=1')) throw new Error('offline')
+    requests.push(String(url))
+    readyAt = Date.now() + 2000
+    await new Promise(resolve => setTimeout(resolve, 2000))
+    return new Response(new Uint8Array(4096), {status: 206, headers: {'Content-Type':'audio/mp4','X-Mango-Complete':'1'}})
+  })
+  fireEvent.playing(audio)
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+  const next = () => act(async () => { fireEvent.click(screen.getByLabelText('Следующий трек')) })
+  await next()
+  expect(audio.src).toContain('local-song')
+  fireEvent.playing(audio)
+  const started = Date.now()
+  await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+  await next()
+  expect(audio.src).toContain('Song2')
+  expect(requests).toHaveLength(1)
+  expect(requests[0]).toContain('Song2')
+  expect(Math.max(0, readyAt - started - 400)).toBe(0)
+})
+
 it('зависший старт без playing переключается на готовый локальный трек и шлёт один тех. скип', async () => {
   vi.useFakeTimers()
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
@@ -1174,10 +1206,23 @@ it('зависший старт без playing переключается на �
   const audio = document.querySelector('audio')!
   expect(audio.src).toContain('Song0')
   const initial = audio.src
+  const trace = vi.spyOn(api, 'hubPlaybackTrace').mockResolvedValue(undefined)
   await act(async () => { await vi.advanceTimersByTimeAsync(5600) })
   const skips = log.mock.calls.filter(([e]) => e.type === 'skip' && (e as any).technical)
   expect(skips).toHaveLength(1)
+  expect(trace).toHaveBeenCalledWith(new URL(initial).searchParams.get('trace'), 'slow-skip')
   expect(audio.src).not.toBe(initial)
+})
+
+it('таймаут запуска без готового соседа не блокирует трек на сутки', async () => {
+  const audio = await wave()
+  const id = new URL(audio.src).searchParams.get('trace')
+  const mark = vi.spyOn(api, 'hubMarkWaveUnplayable')
+  const trace = vi.spyOn(api, 'hubPlaybackTrace').mockResolvedValue(undefined)
+  for (const ms of [15000, 750, 4250]) await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  expect(audio.src).toContain('Song1')
+  expect(mark).not.toHaveBeenCalled()
+  expect(trace).toHaveBeenCalledWith(id, 'slow-skip')
 })
 
 it('ручной переход назад в волне не пропускает трек через полторы секунды', async()=>{
@@ -1202,6 +1247,9 @@ it('ручной переход назад в волне не пропускае
 
 it.each([[3, false], [9, false], [3, true]] as const)('волна: две долгие загрузки не прячут готовый Song%i (играет: %s)', async (n, playing) => {
   const audio = await wave()
+  const initial = audio.src
+  const mark = vi.spyOn(api, 'hubMarkWaveUnplayable')
+  const trace = vi.spyOn(api, 'hubPlaybackTrace').mockResolvedValue(undefined)
   if (playing) fireEvent.playing(audio)
   const started = Date.now()
   let switched = 0
@@ -1238,6 +1286,10 @@ it.each([[3, false], [9, false], [3, true]] as const)('волна: две дол
     if (switched) break
   }
   expect(switched).toBe(1500)
+  expect(mark).not.toHaveBeenCalled()
+  const id = new URL(initial).searchParams.get('trace')
+  expect(id).toBeTruthy()
+  expect(trace.mock.calls.filter(([, stage]) => String(stage) === 'slow-skip')).toEqual([[id, 'slow-skip']])
   expect(audio.src).toContain('Song' + n)
 })
 

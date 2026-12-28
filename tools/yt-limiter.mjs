@@ -26,6 +26,8 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 
+const enqueueIn = new WeakMap()
+
 export function createLimiter({ parallel = 2 } = {}) {
   const queue = []
   let running = 0
@@ -56,26 +58,40 @@ export function createLimiter({ parallel = 2 } = {}) {
     }
   }
 
-  return {
+  const enqueue = job => {
+    queue.push(job)
+    if (running >= parallel && Number.isFinite(job.deadline)) {
+      job.timer = setTimeout(() => {
+        const index = queue.indexOf(job)
+        if (index < 0) return
+        queue.splice(index, 1)
+        job.reject(expired())
+      }, job.deadline - Date.now())
+    }
+    pump()
+  }
+  const limiter = {
+    inSlot: () => slot.getStore() === token,
     /** prio: 1 — воспроизведение, 5 — фон. Меньше значит важнее. */
     run(fn, prio = 5, deadline = Infinity) {
       if (Date.now() >= deadline) return Promise.reject(expired())
       // Повторный вход: слот уже наш, ждать его освобождения — ждать вечно.
       if (slot.getStore() === token) return Promise.resolve().then(fn)
-      return new Promise((resolve, reject) => {
+      let job
+      const result = new Promise((resolve, reject) => {
         // pump может вызвать предыдущий запрос. Восстанавливаем контекст владельца до входа в слот.
-        const job = { prio, fn, resolve, reject, deadline, context: AsyncLocalStorage.snapshot() }
-        queue.push(job)
-        if (running >= parallel && Number.isFinite(deadline)) {
-          job.timer = setTimeout(() => {
-            const index = queue.indexOf(job)
-            if (index < 0) return
-            queue.splice(index, 1)
-            reject(expired())
-          }, deadline - Date.now())
-        }
-        pump()
+        job = { prio, fn, resolve, reject, deadline, context: AsyncLocalStorage.snapshot() }
+        enqueue(job)
       })
+      result.promote = (target, priority) => {
+        const index = queue.indexOf(job)
+        if (index < 0) return // Уже запущенную стадию не переносим и не повторяем.
+        queue.splice(index, 1)
+        clearTimeout(job.timer)
+        job.prio = priority
+        enqueueIn.get(target)(job)
+      }
+      return result
     },
     /** Дождаться, пока очередь не освободится от задач важнее указанной. */
     async yieldTo(prio, stepMs = 150) {
@@ -87,4 +103,6 @@ export function createLimiter({ parallel = 2 } = {}) {
       return { running, queued: queue.length, parallel }
     },
   }
+  enqueueIn.set(limiter, enqueue)
+  return limiter
 }

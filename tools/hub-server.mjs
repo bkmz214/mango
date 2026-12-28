@@ -1603,7 +1603,7 @@ async function ndRestJson(base, auth, q) {
   }
   if (url.pathname === '/api/playback-trace' && req.method === 'POST') {
     const body = await readJsonBody(req, 256).catch(() => null)
-    if (!validTrace(body?.trace) || !['playing', 'progress', 'error'].includes(body.stage)) return json(res, 400, {})
+    if (!validTrace(body?.trace) || !['playing', 'progress', 'error', 'slow-skip'].includes(body.stage)) return json(res, 400, {})
     deliveryEvent(body.stage, {}, body)
     return json(res, 200, {})
   }
@@ -2206,7 +2206,15 @@ const ytPlayLimiter = (globalThis.__ytPlayLimiter ||= createLimiter({ parallel: 
 const ytWarmLimiter = (globalThis.__ytWarmLimiter ||= createLimiter({ parallel: YT_WARM_PY }))
 const ytLimiter = {
   run(fn, prio = YT_PRIO_WARM, deadline) {
-    return (prio >= YT_PRIO_WARM ? ytWarmLimiter : ytPlayLimiter).run(fn, prio, deadline)
+    const warm = typeof prio === 'object' ? prio : null
+    const lane = (warm && ytWarmLimiter.inSlot()) || prio >= YT_PRIO_WARM ? ytWarmLimiter : ytPlayLimiter
+    const task = lane.run(fn, Number(prio), deadline)
+    if (warm && lane === ytWarmLimiter && task.promote) {
+      warm.promotions.add(task)
+      const forget = () => warm.promotions.delete(task)
+      task.then(forget, forget)
+    }
+    return task
   },
   yieldTo(prio, stepMs = 150) {
     return ytPlayLimiter.yieldTo(prio, stepMs)
@@ -2287,6 +2295,12 @@ function followWarm(warm, res, ranged, probe = false) {
   return stop
 }
 
+function pendingYtFile(key, foreground = false) {
+  const pending = ytDownloading.get(key) || ytWarming.get(key)
+  if (foreground) pending?.warm?.promote()
+  return pending
+}
+
 function warmFile(key, artist, title, file, quality, videoId = null) {
   const existing = ytDownloading.get(key) || ytWarming.get(key)
   if (existing) return existing
@@ -2295,8 +2309,12 @@ function warmFile(key, artist, title, file, quality, videoId = null) {
     console.log('[warm]', JSON.stringify({ ok: false, skipped: true, reason: 'backoff', backoffMs: ytWarmBackoff.remaining(), failures: ytWarmBackoff.failures }))
     return null
   }
-  const warm = { attempt: null }
-  const job = ytDownload(artist, title, file, quality, YT_PRIO_WARM, null, warm, videoId)
+  const warm = { attempt: null, promotions: new Set(), priority: YT_PRIO_WARM, valueOf() { return this.priority } }
+  warm.promote = () => {
+    warm.priority = YT_PRIO_PLAY
+    for (const task of warm.promotions) task.promote(ytPlayLimiter, YT_PRIO_PLAY)
+  }
+  const job = ytDownload(artist, title, file, quality, warm, null, warm, videoId)
   job.warm = warm
   ytWarming.set(key, job)
   if (typeof ytWarmBackoff !== 'undefined') job.then(() => { ytWarmBackoff.recordSuccess() }, (e) => {
@@ -2329,7 +2347,8 @@ function extractorScript() {
   }
 }
 function extractor(prio = YT_PRIO_PLAY) {
-  const lane = prio >= YT_PRIO_WARM ? 'warm' : 'play'
+  // При повышении уже начатая стадия сохраняет своего экстрактора.
+  const lane = (typeof prio === 'object' && ytWarmLimiter.inSlot()) || prio >= YT_PRIO_WARM ? 'warm' : 'play'
   const hit = ytExtractors.get(lane)
   if (hit) return hit
   // В собранном exe (Node SEA) import.meta.url может быть недоступен, поэтому
@@ -2491,7 +2510,7 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY, deadline = Infinity) {
         const usable = rows.filter(c => !deadVideos.has(c.id))
         return usable.length ? usable : null
       })
-      const found = prio === YT_PRIO_PLAY && !earlySearchBusy
+      const found = Number(prio) === YT_PRIO_PLAY && !earlySearchBusy
         ? await catalogOrBackup(catalog, async () => {
             if (earlySearchBusy) return null
             earlySearchBusy = true
@@ -2677,8 +2696,12 @@ function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null
     return 'EXTRACT_FAILED'
   }
   const startedAt = Date.now()
+  const ctx = playback.getStore()
+  let admittedAt = startedAt
   let facts = {}
   const viaDaemon = () => ytLimiter.run(async () => {
+    admittedAt = Date.now()
+    deliveryEvent('extract-start', { queueMs: admittedAt - startedAt }, ctx)
     if (queue?.expired) throw Object.assign(new Error('Истёк срок ожидания в очереди'), { code: 'YT_QUEUE_EXPIRED' })
     if (queue && !queue.started) queue.controller ??= new AbortController()
     const envClient = typeof YT_PLAYER_CLIENT !== 'undefined' ? YT_PLAYER_CLIENT : ''
@@ -2745,7 +2768,9 @@ function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null
       })
   }), prio, deadline)
   return viaDaemon().catch((err) => {
-    console.log('[yt-extract]', JSON.stringify({ code: extractFailureCode(err), ms: Date.now() - startedAt, ...facts }))
+    const code = extractFailureCode(err)
+    deliveryEvent('extract-error', { code, ms: Date.now() - admittedAt }, ctx)
+    console.log('[yt-extract]', JSON.stringify({ trace: ctx?.trace, code, ms: Date.now() - startedAt, ...facts }))
     if (['YT_QUEUE_EXPIRED', 'NOT_MUSIC', 'NO_ORIGINAL', 'YT_ID_MISMATCH'].includes(err.code)) throw err
     const forcedClient = clientOpt || (typeof YT_PLAYER_CLIENT !== 'undefined' ? YT_PLAYER_CLIENT : '')
     if (!forcedClient) return run('').then((x) => ({ ...x, client: 'default' }))
@@ -2993,7 +3018,7 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
     if (attemptStart >= expires) return complete(expired())
     const done = (err, value) => {
       previousEnd = Date.now()
-      console.log('[yt-timing]', JSON.stringify({ trace: sink?.trace, attempt: attemptNo, searchWaitMs: trace.search, attemptMs: previousEnd - attemptStart, totalMs: previousEnd - tSearch, ytdlpQueueMs: trace.ytdlpQueueMs, ytdlpMs: trace.ytdlp, failed: !!err }))
+      console.log('[yt-timing]', JSON.stringify({ trace: sink?.trace, attempt: attemptNo, searchWaitMs: trace.search, extractMs: trace.extract, fetchMs: trace.fetch, attemptMs: previousEnd - attemptStart, totalMs: previousEnd - tSearch, ytdlpQueueMs: trace.ytdlpQueueMs, ytdlpMs: trace.ytdlp, failed: !!err }))
       complete(err, value)
     }
     attemptNo++
@@ -6334,7 +6359,8 @@ if (url.pathname === '/yt-audio') {
     }
     // Дожидаемся только имеющейся записи. Проверка не запускает загрузку при промахе.
     if (url.searchParams.get('prepare') === 'complete') {
-      let writing = ytWarming.get(key) || ytDownloading.get(key)
+      const foreground = validTrace(url.searchParams.get('trace'))
+      let writing = pendingYtFile(key, foreground)
       // Полная проверка должна запускать холодную загрузку сама. Раньше она
       // только ждала уже существующий warm/download и сразу возвращала 404,
       // поэтому первый клик после промаха никогда не создавал файл.
@@ -6372,10 +6398,11 @@ if (url.pathname === '/yt-audio') {
   // Файл мог быть скачан по неверно выбранному ролику (см. паспорт в finish).
   // Тогда под правильным именем лежит чужая песня, и отдавать её нельзя.
   // Качается прямо сейчас — файл не трогаем, даже если он ещё меньше порога.
-  const ytBusy = ytDownloading.has(key) || ytWarming.has(key)
+  const foreground = req.method === 'GET' && !url.searchParams.has('prepare') && !url.searchParams.has('probe')
+  const ytBusy = !!pendingYtFile(key, foreground)
   deliveryEvent(ytBusy ? 'pending' : fs.existsSync(file) ? 'cache-present' : 'cold')
   // У старых карточек истории не всегда сохранён ymId. Не меняем явно выбранное видео.
-  if (!ytDownloading.has(key) && artist && !ytId && !url.searchParams.has('prepare') && !fs.existsSync(file)) {
+  if (!ytBusy && artist && !ytId && !url.searchParams.has('prepare') && !fs.existsSync(file)) {
     let expired = false
     const lookup = async () => {
       const rows = await ymSearch(artist.replace(/\s*[,&]\s*/g, ' ') + ' ' + title)
@@ -6456,7 +6483,7 @@ if (url.pathname === '/yt-audio') {
     // Трек может уже качаться: прогревом (/yt-warm) или вторым запросом браузера.
     // Ждём тот же промис — второй yt-dlp не запускаем, но и не отвечаем 503:
     // на 503 <audio> кидает MEDIA_ERR_SRC_NOT_SUPPORTED и трек молча пропускается.
-    let pending = ytDownloading.get(key) || ytWarming.get(key)
+    let pending = pendingYtFile(key, foreground)
     if (!pending && url.searchParams.get('prepare') === '1') {
       pending = warmFile(key, artist, title, file, quality, videoId)
       // Короткая очередь только для фоновых проверок. Не блокируем ручной Play.
