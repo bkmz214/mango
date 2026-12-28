@@ -6,6 +6,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 
 test('a verified completed reserve survives reopening its index', async () => {
   const { localReserve } = await import('./local-reserve.mjs')
@@ -25,8 +26,9 @@ test('a verified completed reserve survives reopening its index', async () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
-test('fresh Hub serves the verified reserve through the real HTTP route', { timeout: 45000 }, async () => {
+test('fresh Hub serves the verified reserve through the real HTTP route', { timeout: 45000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mango-reserve-http-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const dir = path.join(root, 'audio', 'sc')
   const file = path.join(dir, 'b'.repeat(32) + '.m4a')
   const rate = process.env.MANGO_TEST_RESUME_SAME === 'reset' ? 48000 : 8000
@@ -40,7 +42,31 @@ test('fresh Hub serves the verified reserve through the real HTTP route', { time
   fs.writeFileSync(file, bytes)
   const { localReserve } = await import('./local-reserve.mjs')
   localReserve(dir).publish('["fixture & guest","song","high"]', file)
-  localReserve(dir).publish('["fixture","selected","high"]', file)
+  const soloKey = '["fixture","selected","high"]'
+  // Exercise the production selection and publication blocks without contacting providers.
+  const source = fs.readFileSync(new URL('./hub-server.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  const release = source.match(/^function releaseRef\([^]*?^}/m)[0]
+  const find = source.match(/^async function scFindTrack\([^]*?^}/m)[0]
+  const publish = source.match(/        const selected = scPickCache\.get\(scKey\)\n        if \(selected\?\.url === scUrl[^]*?\n        }/)[0]
+  const { verifiedReserve } = await import('./yt-query.mjs')
+  const { scMatchTrack } = await import('./sc-direct.mjs')
+  const { cacheFileOk } = await import('./cache-lru.mjs')
+  const track = { artist: 'Fixture', title: 'Selected', duration: 36, url: 'https://fixture.invalid/solo' }
+  const diskReserve = localReserve(dir)
+  const verifyAndPublish = runInNewContext(`${release}\n${find}\n(async () => {
+    const scUrl = await scFindTrack('Fixture', 'Selected', 'high', false, 7000)
+    ${publish}
+  })`, {
+    releaseRefs: new Map(), scPickCache: new Map(), scKey: soloKey, scFile: file, e: null,
+    scReleaseKey: (artist, title, quality) => JSON.stringify([artist.toLowerCase(), title.toLowerCase(), quality]),
+    firstArtist: artist => artist, itunesSearch: async () => [],
+    deezerSearch: async () => [{ artist: track.artist, title: track.title, duration: track.duration, id: '123' }],
+    scSearch: async () => [track], scHealth: { paused: () => false, report() {} },
+    verifiedReserve, scMatchTrack, cacheFileOk, diskReserve, console: { log() {} },
+  })
+  assert.equal(diskReserve.find(soloKey), null)
+  await verifyAndPublish()
+  assert.equal(diskReserve.find(soloKey), file)
   const setup = `
     import { once } from 'node:events';
     import { join } from 'node:path';
@@ -76,6 +102,9 @@ test('fresh Hub serves the verified reserve through the real HTTP route', { time
       ended.then(([code]) => { throw Error(`Hub exited ${code}: ${errors}`) }),
     ])
     const base = `http://127.0.0.1:${port}/yt-audio?artist=Fixture%20%26%20Guest&title=Song`
+    const solo = await fetch(`http://127.0.0.1:${port}/yt-audio?artist=Fixture&title=Selected`, { signal: AbortSignal.timeout(4000) })
+    assert.equal(solo.status, 200)
+    assert.deepEqual(Buffer.from(await solo.arrayBuffer()), bytes)
     const get = (suffix, options) => fetch(base + suffix, { signal: AbortSignal.timeout(4000), ...options })
     assert.equal((await get('&prepare=complete')).status, 204)
     assert.equal((await get('&prepare=availability')).status, 204)
@@ -114,6 +143,6 @@ test('fresh Hub serves the verified reserve through the real HTTP route', { time
   } finally {
     child.stdin.end()
     const timer = setTimeout(() => child.kill(), 1000)
-    try { await ended } finally { clearTimeout(timer); fs.rmSync(root, { recursive: true, force: true }) }
+    try { await ended } finally { clearTimeout(timer) }
   }
 })

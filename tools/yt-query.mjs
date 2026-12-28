@@ -92,7 +92,7 @@ export function stripEditionSuffix(title) {
  * совпадение после снятия только нейтральных издательских скобок. Версии (Sped Up,
  * Slowed, Remix) по-прежнему не подменяют запрошенную песню.
  */
-export function ymAudioMatch(rows, artist, title) {
+export function ymAudioMatch(rows, artist, title, duration) {
   const exact = exactRelease(rows, artist, title)
   if (exact) return exact
   const norm = s => String(s || '').normalize('NFC').toLowerCase().trim().replace(/\s+/g, ' ')
@@ -103,10 +103,35 @@ export function ymAudioMatch(rows, artist, title) {
   if (!base) return undefined
   const candidates = (rows || []).filter(row => /^ym:\d+:\d*$/.test(row.id) && row.duration > 30 && norm(stripEditionSuffix(row.title)) === base)
   const requested = credits(artist)
+  if (!requested) return undefined
   const exactC = candidates.find(row => credits(row.artist) === requested)
-  if (exactC || !requested || requested.includes(',')) return exactC
-  const lead = candidates.filter(row => creditList(row.artist)[0] === requested)
-  return lead.length === 1 ? lead[0] : undefined
+  if (exactC) return exactC
+  if (!requested.includes(',')) {
+    const lead = candidates.filter(row => creditList(row.artist)[0] === requested)
+    if (lead.length) return lead.length === 1 ? lead[0] : undefined
+  }
+
+  // Only a word with a visible prefix and a same-length masked suffix may differ.
+  // Compare the full title here: stripping edition labels can hide a different mix.
+  const words = norm(title).split(' ')
+  const masked = new Map()
+  for (const row of rows || []) {
+    const id = /^ym:(\d+):\d*$/.exec(row.id)?.[1]
+    if (!id || !Number.isFinite(row.duration) || row.duration <= 30 || credits(row.artist) !== requested) continue
+    if (Number.isFinite(duration) && duration > 0 && Math.abs(row.duration - duration) > 3) continue
+    const parts = norm(row.title).split(' ')
+    if (parts.length !== words.length) continue
+    let masks = 0
+    const matches = parts.every((part, i) => {
+      if (part === words[i]) return true
+      const match = /^(\p{L}{2,})(\*{2,})$/u.exec(part)
+      if (!match || !/^\p{L}+$/u.test(words[i]) || !words[i].startsWith(match[1]) || words[i].length !== part.length) return false
+      masks++
+      return true
+    })
+    if (matches && masks === 1 && !masked.has(id)) masked.set(id, row)
+  }
+  return masked.size === 1 ? masked.values().next().value : undefined
 }
 
 // tools/yt-query.mjs — варианты поискового запроса для YouTube.

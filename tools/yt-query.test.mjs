@@ -162,3 +162,17 @@ test('exactRelease: находит точный релиз при диакрит
   // Как и раньше, «fortexe & gottish» не матчится на одного «fortexe» или чужой дуэт.
   assert.equal(exactRelease([{ ...luna, artist: 'nightfxrce' }], 'nightfxrce, dvspair', 'NA LUNA'), undefined)
 })
+
+test('ymAudioMatch: masked title requires matching credits and a unique track ID', () => {
+  const match = (rows, duration) => queries.ymAudioMatch(rows, 'madk1d', 'так похуй', duration)
+  const row = { id: 'ym:137300017:35861245', artist: 'madk1d', title: 'так по***', duration: 108 }
+  assert.equal(match([row], 108), row)
+  assert.equal(match([{ ...row, artist: 'someone else' }]), undefined)
+  assert.equal(match([{ ...row, title: 'так по*** (Remix)' }]), undefined)
+  assert.equal(match([{ ...row, title: 'так по*** (Original Mix)' }]), undefined)
+  assert.equal(match([row], 140), undefined)
+  assert.equal(match([row, { ...row, id: 'ym:137300018:35861245' }]), undefined)
+  assert.equal(match([row, { ...row, id: 'ym:137300017:40000000' }]), row)
+  const exact = { ...row, title: 'так похуй', id: 'ym:137300019:35861245' }
+  assert.equal(match([row, exact]), exact)
+})

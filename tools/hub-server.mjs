@@ -2440,14 +2440,18 @@ const NO_MATCH = 'ни один кандидат не подошёл под тр
 
 let earlySearchBusy = false
 const releaseRefs = (globalThis.__releaseRefs ||= new Map())
-function releaseRef(artist, title) {
-  if (!/, | & /.test(artist)) return null
+function releaseRef(artist, title, allowSolo = false) {
+  const solo = !/, | & /.test(artist)
+  if (solo && !allowSolo) return null
   const key = scReleaseKey(artist, title, 'metadata')
   const hit = releaseRefs.get(key)
   if (hit?.until > Date.now()) return hit.job
   const entry = { until: Date.now() + 60000 }
-  entry.job = itunesSearch(firstArtist(artist) + ' ' + title, 8).then(rows => {
-    const exact = rows.filter(row => verifiedReserve(row, { artist, title, duration: row.duration }))
+  const query = firstArtist(artist) + ' ' + title
+  const exactRows = rows => rows.filter(row => verifiedReserve(row, { artist, title, duration: row.duration }))
+  entry.job = itunesSearch(query, 8).catch(() => []).then(async rows => {
+    let exact = exactRows(rows)
+    if (solo && !exact.length) exact = exactRows(await deezerSearch(query, 8))
     if (!exact.length || exact.some(r => Math.abs(r.duration - exact[0].duration) > 3)) return null
     entry.until = Date.now() + 6 * 3600000
     return exact[0]
@@ -6111,7 +6115,7 @@ async function scFindTrack(artist, title, quality, speculative, budgetMs = 0) {
   // чистим их для запроса, но проверку версий в scMatchTrack делаем по полному title.
   const q = (artist + ' ' + title.replace(/[([{][^\])}]*[)\]}]/g, ' ')).replace(/\s*[&]\s*/g, ' ').replace(/\s+/g, ' ').trim()
   const started = Date.now()
-  const reference = releaseRef(artist, title)
+  const reference = releaseRef(artist, title, true)
   // Ограничиваем сам дочерний процесс, а не только ожидание HTTP-ответа.
   // Живой ответ SoundCloud приходит за 4.5–5.0 с — при бюджете 4 с мы убивали его
   // ровно перед ответом, два таймаута подряд ставили scHealth на паузу 30 с.
@@ -7508,7 +7512,7 @@ const audsetLyricsCache = new Map()
               try {
                 const query = (artist + ' ' + title).trim()
                 const rows = await ymSearch(query, 10, { requireSuccess: true })
-                const m = ymAudioMatch(rows, artist, title)
+                const m = ymAudioMatch(rows, artist, title, Number(row?.duration))
                 if (!m) return { ymMiss: query }
                 const tid = m && String(m.id || '').match(/ym:(\d+)/)?.[1]
                 if (!tid) return null

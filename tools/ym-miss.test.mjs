@@ -21,7 +21,7 @@ const lookup = section(hub, '    const lookup = async () => {', '    let timer',
 async function attempt({ artist = 'Fixture', title = 'Song', respond, legacy = false }) {
   const calls = []
   const context = {
-    artist, title, expired: false, res: {}, setTimeout, clearTimeout, stripEditionSuffix,
+    artist, title, row: null, expired: false, res: {}, setTimeout, clearTimeout, stripEditionSuffix,
     ymAudioMatch: () => null, YM_API: 'https://fixture.invalid', ymToken: () => 'synthetic-test-token', ymAuthCheck() {},
     fetch: async url => {
       calls.push(new URL(url).searchParams.get('text'))

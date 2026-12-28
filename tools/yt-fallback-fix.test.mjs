@@ -165,3 +165,33 @@ test('SoundCloud lookup receives budgetMs and defaults to 7s budget constant', a
   assert.deepEqual(seen, [5500, 7000])
   assert.ok(src.includes("Number(process.env.SC_FALLBACK_BUDGET_MS || 7000)"))
 })
+
+test('solo fallback is verified only against matching independent release metadata', async () => {
+  const { verifiedReserve } = await import('./yt-query.mjs')
+  const { scMatchTrack } = await import('./sc-direct.mjs')
+  const release = src.match(/^function releaseRef\([^]*?^}/m)[0]
+  const find = src.match(/^async function scFindTrack\([^]*?^}/m)[0]
+  const reference = { artist: 'Fixture', title: 'Song', duration: 108, id: 'itunes:1' }
+  for (const [duration, rows, want, deezer] of [
+    [108, [reference], true],
+    [140, [reference], false],
+    [108, [], false, []],
+    [108, [], true, [reference]],
+    [108, [reference, { ...reference, id: 'itunes:2', duration: 140 }], false],
+  ]) {
+    const track = { artist: 'Fixture', title: 'Song', duration, url: 'https://fixture.invalid/song' }
+    const scPickCache = new Map()
+    let lookups = 0
+    const api = vm.runInNewContext(release + '\n' + find + '\n({ releaseRef, scFindTrack })', {
+      releaseRefs: new Map(), scPickCache, scReleaseKey: (a, b, q) => [a, b, q].join('|'),
+      firstArtist: a => a, itunesSearch: async () => { lookups++; return rows }, verifiedReserve, scMatchTrack,
+      deezerSearch: async () => { assert.ok(deezer); return deezer },
+      scHealth: { paused: () => false, report() {} }, scSearch: async () => [track], console: { log() {} },
+    })
+    assert.equal(await api.releaseRef('Fixture', 'Song'), null)
+    assert.equal(lookups, 0)
+    await api.scFindTrack('Fixture', 'Song', 'high', false, 7000)
+    assert.equal(lookups, 1)
+    assert.equal(scPickCache.get('Fixture|Song|high')?.verified ?? false, want)
+  }
+})
