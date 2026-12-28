@@ -5786,7 +5786,7 @@ if (url.pathname === '/wave') {
         localAdded = merged.added
       } catch { /* локальный пул недоступен — волна остаётся каталоговой */ }
     }
-    if (personal && !ladder.degraded) waveList = blendNewReleases(waveList, events, limit, cleanWave)
+    if (personal && !ladder.degraded && novelty > 0) waveList = blendNewReleases(waveList, events, limit, cleanWave)
     if (personal) waveList = deferSkipped(waveList, events, Date.now(), true)
     if (personal && !ladder.degraded && waveList.length > 1) {
       const db = getCatalog()

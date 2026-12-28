@@ -820,7 +820,9 @@ it.each(['ended', 'error'])('запас волны обходит 502 и пре�
   })
   vi.stubGlobal('fetch', async (url: string) => {
     if (!String(url).includes('/yt-audio?')) throw new Error('offline')
-    checked.push(new URL(url).searchParams.get('title')!)
+    const params = new URL(url).searchParams
+    if (params.get('prepare') === 'complete') return new Response(null, { status: 404 })
+    checked.push(params.get('title')!)
     if (url.includes('Song1')) return new Response(null, {status: 502})
     return new Response(new Uint8Array(4096), { status: 206, headers: { 'Content-Type': 'audio/mp4', 'Content-Range': 'bytes 0-4095/5000000' } })
   })
@@ -849,7 +851,9 @@ it('после пяти песен три быстрых перехода сох
   })
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (!String(url).includes('/yt-audio?')) throw new Error('offline')
-    const title = new URL(url).searchParams.get('title')!
+    const params = new URL(url).searchParams
+    if (params.get('prepare') === 'complete') return new Response(null, { status: 404 })
+    const title = params.get('title')!
     checked.push(title)
     if (title === 'Song8' || title === 'Song10') {
       signals.push(init.signal!)
@@ -1156,8 +1160,9 @@ it('ручной переход назад в волне не пропускае
   expect(audio.src).toBe(selected)
 })
 
-it.each([3, 9])('волна: две долгие загрузки не прячут готовый Song%i', async n => {
+it.each([[3, false], [9, false], [3, true]] as const)('волна: две долгие загрузки не прячут готовый Song%i (играет: %s)', async (n, playing) => {
   const audio = await wave()
+  if (playing) fireEvent.playing(audio)
   const started = Date.now()
   let switched = 0
   vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
@@ -1182,6 +1187,12 @@ it.each([3, 9])('волна: две долгие загрузки не пряч�
     }
     return new Response(new Uint8Array(4096), { status: 206, headers: { 'Content-Type': 'audio/mp4', 'X-Mango-Complete': '1' } })
   })
+  if (playing) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    await act(async () => { fireEvent.click(screen.getByLabelText('Следующий трек')) })
+    expect(audio.src).toContain('Song' + n)
+    return
+  }
   for (const ms of [1499, 1, 8850]) {
     await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
     if (switched) break
@@ -1247,6 +1258,7 @@ it('две фоновые проверки не блокируют друг др
   const pending: AbortSignal[] = []
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (!String(url).includes('/yt-audio?')) throw new Error('offline')
+    if (new URL(url).searchParams.get('prepare') === 'complete') return new Response(null, { status: 404 })
     pending.push(init.signal!)
     return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(new Error('abort'))))
   })

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import App2 from './App2'
@@ -8,6 +8,38 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+it('Моя волна не показывает ползунок и игнорирует сохранённую новизну', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('fixture only')))
+  const wave = vi.spyOn(api, 'hubWaveDetail').mockResolvedValue({ results: [], degraded: null })
+  const previous = localStorage.getItem('mango.novelty')
+  localStorage.setItem('mango.novelty', '1')
+  try {
+    await act(async () => { render(<App2 />) })
+    expect(screen.queryByLabelText('Новизна волны')).toBeNull()
+    const modes = within(screen.getByRole('group', { name: 'Источник волны' }))
+    await act(async () => { fireEvent.click(modes.getByRole('button', { name: 'Моя волна' })) })
+    expect(wave.mock.calls.some(([, , scope, novelty]) => scope === 'all' && novelty === 0)).toBe(true)
+  } finally {
+    if (previous === null) localStorage.removeItem('mango.novelty')
+    else localStorage.setItem('mango.novelty', previous)
+  }
+})
+
+it('запрашивает обложку локального файла, если в волне нет cover', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const fetchMock = vi.fn().mockRejectedValue(new Error('fixture only'))
+  vi.stubGlobal('fetch', fetchMock)
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  vi.spyOn(api, 'hubWaveDetail').mockResolvedValue({
+    results: [{ id: 'local-fixture', songId: 'BBBBBBBBBBBBBBBBBBBBBB', artist: 'Fixture', title: 'Local artwork' }], degraded: null,
+  })
+  await act(async () => { render(<App2 />) })
+  await act(async () => { fireEvent.click(screen.getByText('Только моё')) })
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/getCoverArt?') && new URL(String(url), location.href).searchParams.get('id') === 'mf-BBBBBBBBBBBBBBBBBBBBBB')).toBe(true)
 })
 
 it.each([['own', 'Только моё'], ['new', 'Только новое']] as const)('режим %s не продолжает старую волну после пустого ответа', async (scope, label) => {

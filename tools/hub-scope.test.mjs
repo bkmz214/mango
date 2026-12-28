@@ -36,7 +36,7 @@ test('локальная волна сохраняет точный songId од�
 
 test('персональная волна подмешивает библиотеку только в общем режиме', async () => {
   const begin = SRC.indexOf('    let localAdded = 0\n', SRC.indexOf('    const ladder = await buildWaveLadder('))
-  const end = SRC.indexOf('    if (personal && !ladder.degraded)', begin)
+  const end = SRC.lastIndexOf('\n', SRC.indexOf('waveList = blendNewReleases(', begin)) + 1
   assert.ok(begin > 0 && end > begin)
   const run = Object.getPrototypeOf(async function () {}).constructor(
     'scope', 'waveList', 'mergeLocalIntoWave',
@@ -49,6 +49,22 @@ test('персональная волна подмешивает библиот�
   assert.deepEqual(await run('all', ['catalog'], merge), ['catalog', 'library'])
   assert.deepEqual(await run('new', [], merge), [])
   assert.deepEqual(await run('own', ['own'], merge), ['own'])
+})
+
+test('нулевая новизна сохраняет очередь и резерв без подмешивания', () => {
+  const call = SRC.indexOf('waveList = blendNewReleases(')
+  const begin = SRC.lastIndexOf('\n', call) + 1
+  const end = SRC.indexOf('\n', call)
+  assert.ok(call > 0 && end > begin)
+  const run = new Function('novelty', 'waveList', 'blendNewReleases', `
+    const personal = true, ladder = { degraded: false }, events = [], limit = 1, cleanWave = x => x;
+    ${SRC.slice(begin, end)}
+    return waveList;
+  `)
+  const queue = ['ranked', 'reserve']
+  const blend = () => ['fresh']
+  assert.strictEqual(run(0, queue, blend), queue)
+  assert.deepEqual(run(0.5, queue, blend), ['fresh'])
 })
 
 /**

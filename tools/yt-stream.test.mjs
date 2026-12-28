@@ -14,6 +14,25 @@ for (let i = 0; i < BODY.length; i++) BODY[i] = (i * 7) % 251
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-stream-'))
 const out = (n) => path.join(tmp, n)
 
+test('headers without audio do not commit playback or block fallback until the body timeout', async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Length': 32 })
+    res.flushHeaders()
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const response = fakeRes()
+  let started = false
+  try {
+    await assert.rejects(streamToResponse(`http://127.0.0.1:${server.address().port}`, out('no-body'), response, {
+      timeout: 500, headerTimeout: 60, onFirstByte: () => { started = true },
+    }), { code: 'ESLOWNODE' })
+    assert.equal(started, false)
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
 // Медленный сервер: отдаёт файл кусками по 64 КБ с паузой, чтобы было видно,
 // приходят ли данные клиенту раньше окончания загрузки.
 function serve({ chunk = 64 * 1024, delay = 15, ranges = true, failStatus = 0 } = {}) {

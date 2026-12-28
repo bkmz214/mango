@@ -53,7 +53,7 @@ function largeSources(src: string): string[] {
   } catch { return [] }
 }
 
-type Props = { src?: string; large?: boolean; fallback?: ReactNode; songs?: readonly Song[]; alternatives?: readonly (string | undefined)[]; onWaveLoad?: (image: HTMLImageElement) => void; ytId?: string }
+type Props = { src?: string; songId?: string; large?: boolean; fallback?: ReactNode; songs?: readonly Song[]; alternatives?: readonly (string | undefined)[]; onWaveLoad?: (image: HTMLImageElement) => void; ytId?: string }
 
 const defaultFallback = (
   <span className="cover-fallback" aria-hidden="true">
@@ -65,7 +65,7 @@ const defaultFallback = (
   </span>
 )
 
-export function Cover({ src, large, songs, alternatives, fallback, onWaveLoad, ytId }: Props) {
+export function Cover({ src, songId, large, songs, alternatives, fallback, onWaveLoad, ytId }: Props) {
   const url = src?.trim() || ''
   const youtubeId = ytId || trackYtId({ cover: url })
   const [hasMaxres, setHasMaxres] = useState(false)
@@ -84,7 +84,8 @@ export function Cover({ src, large, songs, alternatives, fallback, onWaveLoad, y
     ? (hasMaxres ? [ytCoverUrl(youtubeId, 'maxresdefault')] : []).concat(ytCoverUrl(youtubeId, 'hqdefault')).map(hubImg)
     : []
   const preview = large ? alternatives?.find(s => !!s && s !== url) || url : ''
-  return <Images urls={[...ytSources, ...(large ? largeSources(url) : []), url, ...alternatives || []]} preview={preview} fallback={fb} onWaveLoad={onWaveLoad} />
+  const fileArt = songId && /^[A-Za-z0-9_-]{16,}$/.test(songId) ? coverUrl('mf-' + songId) : ''
+  return <Images urls={[...ytSources, ...(large ? largeSources(url) : []), url, ...alternatives || [], fileArt]} preview={preview} fallback={fb} onWaveLoad={onWaveLoad} />
 }
 
 function PlaylistCover({ src, songs, fallback, onWaveLoad }: Props & { src: string }) {

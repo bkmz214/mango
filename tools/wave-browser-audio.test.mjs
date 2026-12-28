@@ -152,7 +152,7 @@ for (const scenario of ['proxy isolation', 'catalog lookup', 'error recovery', '
       if (u.pathname === '/wave' && !u.searchParams.has('exclude')) {
         if (refill) body.results = [{ id: 'A', songId: 'A', source: 'local', artist: 'Fixture', title: 'First WAV', duration: 12 }]
         else body.results = ['A', 'B', 'C'].map((name, i) => local
-          ? { id: name, songId: name, source: 'local', artist: 'Fixture', title: 'Same title', duration: 12 }
+           ? { songId: name, source: 'local', artist: 'Fixture', title: `Local ${name}`, duration: 12 }
           : { id: `cat:${i + 1}`, source: 'catalog', artist: 'Fixture', title: name, duration: 12 })
       }
       if (u.pathname === '/stream-url') {

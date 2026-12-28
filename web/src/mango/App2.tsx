@@ -522,7 +522,7 @@ import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from 
 import {
   addCatalogToPlaylist, addToPlaylist, albumList, albumTracks, coverUrl, createPlaylist, getAllSongs, getLyrics, getAudsetLyrics, setPlaylistCover, setTrackCover, trackCovers, searchSongsDeep,
   hubDislike, hubDislikes, hubUndislike, hubDownload, hubFeedback, hubHealth, hubSchema, hubServices, hubImg, hubJobs, hubListen, hubLocalSimilar, hubMix, hubTaste, hubOpen, hubSearch, hubSearchYT, hubStation, hubStations, hubSuggest, normWords,
-  deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, removeSongFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, waveNovelty, setWaveNovelty, hubAudioUrl, hubGain, hubWarm, hubYtUrl, hubStreamUrl, hubStreamResolve, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymLogin, ymStatus,
+   deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, removeSongFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, hubAudioUrl, hubGain, hubWarm, hubYtUrl, hubStreamUrl, hubStreamResolve, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymLogin, ymStatus,
   refreshLibraryConnection,
   hubPlaybackTrace,
   unplayableKeyOf, hubMarkWaveUnplayable,
@@ -772,7 +772,7 @@ function hubToItem(h: MediaWithArt): Item {
   // SoundCloud-результат узнаём по id sc:… и храним его url: без него трек
   // из поиска нельзя ни играть, ни скачать.
   const scUrl = String(h.id || '').startsWith('sc:') ? String(h.url || '') : undefined
-  return { key: String(h.id), title: h.title || '', artist: h.artist || '', cover: artUrl(h.cover), coverLarge: artUrl(h.coverLarge), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl, trend: h.trend, year: h.year, why: h.why, ai: isAiTagged({ genres: (h as any).genres ?? (h as any).genre, comment: (h as any).comment, moods: (h as any).moods }) || undefined }
+  return { key: String(h.id || h.songId || aiKeyOf(h.artist || '', h.title || '')), title: h.title || '', artist: h.artist || '', cover: artUrl(h.cover), coverLarge: artUrl(h.coverLarge), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl, trend: h.trend, year: h.year, why: h.why, ai: isAiTagged({ genres: (h as any).genres ?? (h as any).genre, comment: (h as any).comment, moods: (h as any).moods }) || undefined }
 }
 
 function searchKey(artist: string, title: string) {
@@ -2603,11 +2603,11 @@ export default function App2() {
     const scan = new AbortController()
     const signal = AbortSignal.any([stop.signal, scan.signal])
     const checkCache = window.setTimeout(() => {
-      if (startConfirmed.current || waitingForSelection() || readyIndex() >= 0 || job.items.length <= 2) return
+      if (job.items.length <= 2) return
       const remaining = job.items.values()
       async function check() {
         for (const item of remaining) {
-          if (signal.aborted || startConfirmed.current) return
+          if (signal.aborted) return
           const url = hubAudioUrl(item.artist, item.title, quality, videoOf(item))
           try {
             const result = await fetch(url + '&prepare=complete', {
@@ -2665,9 +2665,8 @@ export default function App2() {
     setWaveQueue(v)
   }
 
-  // Ползунок новизны: 0 — строго по вкусу, 1 — исследовать. Переживает перезапуск.
-  const [novelty, setNovelty] = useState<number>(() => waveNovelty())
-  useEffect(() => { setWaveNovelty(novelty) }, [novelty])
+  // Personalize by taste without an extra discovery boost from a saved slider.
+  const novelty = 0
   useEffect(() => {
     try {
       if (waveSeed) localStorage.setItem('mango.waveSeed', JSON.stringify(waveSeed))
@@ -4626,7 +4625,7 @@ export default function App2() {
                   style={{ '--wave-tone': tone[0], '--wave-glow': tone[1] } as React.CSSProperties}>
                   <WaveLandscape playing={playing && !big} tone={tone} audio={audio} meter={waveMeter} />
                   <div className="landscape-sleeve" key={featured?.key}>
-                    <Cover large src={featured?.coverLarge || featured?.cover} ytId={featured?.ytId} alternatives={[featured?.cover]} onWaveLoad={paintWave} fallback={<svg viewBox="0 0 500 500">{Array.from({length:23}, (_, i) => <path key={i} transform={`translate(250 250) rotate(${i*360/23})`} fill="#12111d" d="M8 15Q110 -90 292 12L133 -5Z" />)}</svg>} />
+                     <Cover large src={featured?.coverLarge || featured?.cover} songId={featured?.songId} ytId={featured?.ytId} alternatives={[featured?.cover]} onWaveLoad={paintWave} fallback={<svg viewBox="0 0 500 500">{Array.from({length:23}, (_, i) => <path key={i} transform={`translate(250 250) rotate(${i*360/23})`} fill="#12111d" d="M8 15Q110 -90 292 12L133 -5Z" />)}</svg>} />
                   </div>
                 </div>
                 <div className="landscape-info">
@@ -4676,10 +4675,10 @@ export default function App2() {
                   <button
                     className={'wave-seg' + (waveScope === 'all' ? ' on' : '')}
                     aria-pressed={waveScope === 'all'}
-                    data-tip="Свои треки и новое из фонда"
+                    data-tip="Твои треки и открытия по твоему вкусу"
                     onClick={() => { setWaveScope('all'); startWave(undefined, 'all') }}
                   >
-                    С новым
+                    Моя волна
                   </button>
                   <button
                     className={'wave-seg' + (waveScope === 'own' ? ' on' : '')}
@@ -4698,26 +4697,6 @@ export default function App2() {
                     Только новое
                   </button>
                 </span>
-                <span className="wave-bar-sep" />
-                <label className="wave-novelty">
-                  <span>новизна</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.1}
-                    value={novelty}
-                    aria-label="Новизна волны"
-                    onChange={(e) => setNovelty(Number(e.target.value))}
-                    onPointerUp={() => startWave()}
-                    onKeyUp={() => startWave()}
-                  />
-                  <output>{Math.round(novelty * 100)}%</output>
-                  {/* Пояснение простым языком: «новизна» — слово из мира рекомендаций,
-                      обычному человеку оно ничего не говорит. */}
-                  <span className="wave-help" tabIndex={0} role="button" aria-label="Что такое новизна"
-                    data-tip="Насколько волна уходит от привычного. 0% — почти всё знакомое, как ты обычно слушаешь. 100% — больше незнакомых треков, чтобы найти новое. Двигай и отпусти — волна пересоберётся.">?</span>
-                </label>
                 {/* Пометка деградации живёт в hero-kicker, а не здесь: на 980 полоса
                     и так в один ряд, и лишний элемент ломал её в два. */}
                 <span className="wave-bar-spacer" />
@@ -5219,7 +5198,7 @@ export default function App2() {
 
       <footer className="player" onKeyDown={e=>{if(artistPage && e.key==='Escape'){e.preventDefault();e.stopPropagation();setArtistPage('')}}}>
         <div className="now" onContextMenu={e=>current && openCtx(e,current)}>
-          <button className="now-cover" aria-label={current ? 'Все версии: ' + current.title : 'Ничего не играет'} data-tip={current ? 'Все версии трека' : undefined} disabled={!current} onClick={() => { if (current) void openSong(current.artist, current.title, current.cover, current.songId) }}><Cover src={current?.cover} /></button>
+          <button className="now-cover" aria-label={current ? 'Все версии: ' + current.title : 'Ничего не играет'} data-tip={current ? 'Все версии трека' : undefined} disabled={!current} onClick={() => { if (current) void openSong(current.artist, current.title, current.cover, current.songId) }}><Cover src={current?.cover} songId={current?.songId} /></button>
           {/* Пустой плеер: одна заглушка, а не три. Без трека подпись молчит. */}
           <div className="now-info" role="group" aria-label={current ? `Очередь: ${idx + 1} из ${queue.length}` : 'Очередь пуста'}>
             <div className="now-title">{current?.title || 'Ничего не играет'}{current && downloadedForItem(lib, current) && <span className="src-badge src-downloaded" style={{ marginLeft: 8 }} title="Файл уже в библиотеке">Скачано</span>}</div>
@@ -5924,7 +5903,7 @@ export default function App2() {
                   </div>
                 </div>
               ) : (
-                <div className="big-art"><Cover large src={current?.coverLarge || current?.cover} ytId={current?.ytId} alternatives={[current?.cover]} /></div>
+                <div className="big-art"><Cover large src={current?.coverLarge || current?.cover} songId={current?.songId} ytId={current?.ytId} alternatives={[current?.cover]} /></div>
               )}
               <div className="big-title">{current?.title || 'ничего не играет'}</div>
               <div className="big-artist"><ArtistLinks artist={current?.artist || ''} visit={setArtistPage} /></div>

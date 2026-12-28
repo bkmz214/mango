@@ -111,7 +111,7 @@ export async function streamToResponse(url, file, res, { timeout = 30000, header
     })
     try { onFirstByte?.() } catch { /* диагностика */ }
   }
-  if (!webmSize && !claim) begin()
+  let firstDataTimer
   let prefix = Buffer.alloc(0)
 
   const fh = await fs.promises.open(file, 'w')
@@ -120,6 +120,11 @@ export async function streamToResponse(url, file, res, { timeout = 30000, header
   res?.on('close', () => { clientGone = true })
 
   try {
+    if (headerTimeout > 0) {
+      firstDataTimer = setTimeout(() => current.up.destroy(Object.assign(
+        new Error('CDN не прислал аудио за ' + headerTimeout + ' мс'), { code: 'ESLOWNODE' },
+      )), headerTimeout)
+    }
     const maxRetries = webmSize ? 2 : 3
     let retries = 0
     while (pos < total) {
@@ -132,9 +137,12 @@ export async function streamToResponse(url, file, res, { timeout = 30000, header
             if (webmSize ? chunk.readUInt32BE() !== 0x1a45dfa3 : chunk.toString('latin1',4,8) !== 'ftyp') {
               throw Object.assign(new Error('Неверный контейнер CDN'), { code: 'ERANGE' })
             }
-            begin()
           }
           if (pos + chunk.length > current.end) throw new Error('CDN превысил диапазон')
+          if (!pos) {
+            clearTimeout(firstDataTimer)
+            begin()
+          }
           const { bytesWritten } = await fh.write(chunk, 0, chunk.length, pos)
           if (bytesWritten !== chunk.length) throw new Error('Неполная запись на диск')
           pos += bytesWritten
@@ -165,6 +173,7 @@ export async function streamToResponse(url, file, res, { timeout = 30000, header
     if (!clientGone && !res.writableEnded) res.end()
     return { bytes: pos, total, complete: true }
   } finally {
+    clearTimeout(firstDataTimer)
     current.req.destroy()
     await fh.close()
     if (pos !== total) await fs.promises.rm(file, { force: true })
