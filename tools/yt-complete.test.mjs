@@ -28,6 +28,42 @@ test('запасной файл доступен cross-origin при обычн�
     await new Promise(resolve => server.close(resolve))
   }
 })
+
+test('поиск проверенного резерва запускается и для одного исполнителя с известным роликом', () => {
+  const start = source.indexOf('    // Начинаем скачивание только при независимом подтверждении точного релиза.')
+  const end = source.indexOf('      let publish', start)
+  const condition = source.slice(start, end).trim().replace(/\{$/, 'return true')
+  const starts = (query = '', ytId = null, cached = false) => runInNewContext(`(() => { ${condition}; return false })()`, {
+    url: new URL(`http://localhost/?${query}`), ytId, fs: { existsSync: () => cached }, file: 'yt',
+    artist: 'Solo', title: 'Track', resolveCache: { 'solo|track': { id: 'known' } },
+  })
+  assert.equal(starts(), true)
+  assert.equal(starts('prepare=complete'), false)
+  assert.equal(starts('prepare=availability'), false)
+  assert.equal(starts('', 'explicit'), false)
+  assert.equal(starts('', null, true), false)
+})
+
+test('проверенный резерв после возрастного отказа не ждёт прогрев YouTube', () => {
+  const start = source.indexOf('    const readySc = () => {')
+  const end = source.indexOf('    const preparedSc = readySc()', start)
+  const now = Date.now()
+  const pick = (hit, { ytId = null, youtube = false, cached = true, busy = true } = {}) => runInNewContext(`${source.slice(start, end)}\nreadySc()`, {
+    ytId, key: 'yt', scKey: 'sc', file: 'youtube.m4a', fs: { existsSync: () => youtube },
+    ytWarming: new Set(busy ? ['yt'] : []), ytDownloading: new Set(),
+    scPickCache: new Map([['sc', { published: true, at: now, url: 'fixture', ...hit }]]),
+    scCacheFile: () => 'reserve.m4a', scDownloading: new Set(), cacheFileOk: () => cached,
+  })
+  const checked = { verified: true, ageRejected: true }
+  assert.equal(pick(checked), 'reserve.m4a')
+  assert.equal(pick({ verified: true }), null)
+  assert.equal(pick({ ageRejected: true }), null)
+  assert.equal(pick(checked, { ytId: 'explicit' }), null)
+  assert.equal(pick(checked, { youtube: true }), null)
+  assert.equal(pick(checked, { cached: false }), null)
+  assert.equal(pick({ ...checked, at: now - 7 * 3600000 }), null)
+})
+
 const start = source.indexOf("if (url.searchParams.get('prepare') === 'complete')")
 let depth = 0
 let end = start

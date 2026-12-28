@@ -6317,9 +6317,10 @@ if (url.pathname === '/yt-audio') {
     // Резерв не подменяет явный ID или файл YouTube. Разрешаем только опубликованный результат.
     const scKey = scReleaseKey(artist, title, quality)
     const readySc = () => {
-      if (ytId || ytWarming.has(key) || ytDownloading.has(key) || fs.existsSync(file)) return null
+      if (ytId || fs.existsSync(file)) return null
       const hit = scPickCache.get(scKey)
       if (!hit?.published || Date.now() - hit.at >= 6 * 3600 * 1000) return null
+      if (!(hit.verified && hit.ageRejected) && (ytWarming.has(key) || ytDownloading.has(key))) return null
       const candidate = scCacheFile(hit.url)
       return !scDownloading.has(candidate) && cacheFileOk(candidate) ? candidate : null
     }
@@ -6341,8 +6342,7 @@ if (url.pathname === '/yt-audio') {
       return json(res, 424, { error: 'Трек временно недоступен' })
     }
     // Начинаем скачивание только при независимом подтверждении точного релиза.
-    if (!ytId && url.searchParams.get('prepare') !== 'complete' && !fs.existsSync(file) &&
-        /, | & /.test(artist) && !resolveCache[(artist + '|' + title).toLowerCase()]?.id) {
+    if (!ytId && !url.searchParams.has('prepare') && !fs.existsSync(file)) {
       let publish
       req.earlyReserve = new Promise(resolve => { publish = resolve })
       const timer = setTimeout(() => {
@@ -6358,7 +6358,7 @@ if (url.pathname === '/yt-audio') {
             }
           }).catch(() => {})
         }
-      }, 1000)
+      }, /, | & /.test(artist) && !previous?.id ? 1000 : 3000)
       timer.unref?.()
       res.once('close', () => clearTimeout(timer))
     }
@@ -6699,7 +6699,10 @@ if (url.pathname === '/yt-audio') {
         const scFile = await ensureScFile(scUrl).catch(() => null)
         if (!scFile) return { error: 'Не удалось загрузить резервную запись', status: 502 }
         const selected = scPickCache.get(scKey)
-        if (selected?.url === scUrl && cacheFileOk(scFile)) selected.published = true
+        if (selected?.url === scUrl && cacheFileOk(scFile)) {
+          selected.published = true
+          if (selected.verified && e?.unavailableReason === 'age') selected.ageRejected = true
+        }
         return { file: scFile }
       }
     })()

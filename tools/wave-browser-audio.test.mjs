@@ -416,12 +416,18 @@ for (const scenario of ['offline layout', 'proxy isolation', 'theme visuals', 'l
       };
     })()`)
     if (manualFallback) {
-      await until(() => click('[aria-label="Selected — Fixture"]'), 'manual history selection')
+      const selected = '[aria-label="Selected — Fixture"]'
+      await until(() => evaluate(`!!document.querySelector(${JSON.stringify(selected)})`), 'manual history entry')
+      const clickedAt = performance.now()
+      assert.equal(await click(selected), true)
       await until(() => requestedB, 'full audio readiness probe after failed request')
       await delay(800)
       assert.equal((await state()).time, 0)
       repliedB = true
+      const readyAt = performance.now()
       await until(async () => { const s = await state(); return s?.src.includes('title=Selected') && s.time > 0.15 && !s.paused }, 'same full track advances after late fallback')
+      const progressedAt = performance.now()
+      t.diagnostic(`Selection → currentTime > 0.15: ${Math.round(progressedAt - clickedAt)} ms; reserve ready → progress: ${Math.round(progressedAt - readyAt)} ms`)
       assert.equal(await evaluate(`document.querySelector('audio').duration`), 12)
       return
     }
