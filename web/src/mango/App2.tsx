@@ -3356,7 +3356,7 @@ export default function App2() {
     setPlaying((p) => !p)
   }
 
-  function stopFailedStart(msg: string) {
+  function stopFailedStart(msg: string, suggestRetry = true) {
     clearTimeout(startTimer.current)
     clearTimeout(stallRef.current)
     clearTimeout(retryTimer.current)
@@ -3364,7 +3364,7 @@ export default function App2() {
     failCountRef.current = 0
     selectedStart.current = current?.key || ''
     setPlaying(false)
-    setNote(`${msg}. Нажмите «Играть», чтобы повторить`)
+    setNote(suggestRetry ? `${msg}. Нажмите «Играть», чтобы повторить` : msg)
   }
 
   function failAudio(msg: string, slowStart = false) {
@@ -5422,6 +5422,15 @@ export default function App2() {
               return
             }
             const request = ++attempt.current
+            const handleAgeRejection = async (response: Response | null | undefined, active: () => boolean) => {
+              if (response?.status !== 403 || (await response.json().catch(() => null))?.code !== 'YT_AGE_REQUIRED' || !active()) return false
+              if (waveQueue && !waitingForSelection() && explicitPick.current !== current?.key) {
+                failLatest.current('YouTube требует подтверждение возраста')
+              } else {
+                stopFailedStart('YouTube требует подтверждение возраста. Доступный поток не найден.', false)
+              }
+              return true
+            }
             // Файл из кэша не открылся (502/сеть) — пробуем прямой стрим один раз.
             const recoverSelected = async () => {
               const file = tracedFile(current)
@@ -5430,6 +5439,8 @@ export default function App2() {
               let missing = 0
               while (active()) {
                 const result = await fetch(file + '&prepare=complete', { cache: 'no-store', signal: AbortSignal.timeout(1000) }).catch(() => null)
+                if (!active()) return
+                if (result?.status === 403 && await handleAgeRejection(result, active)) return
                 if (!active()) return
                 if (result?.status === 204) {
                   attempt.current++
@@ -5483,6 +5494,8 @@ export default function App2() {
                     if (!active()) return
                     const result = await fetch(file + '&prepare=complete', { cache: 'no-store' })
                     if (!active() || !result) return
+                    if (result.status === 403 && await handleAgeRejection(result, active)) return
+                    if (!active()) return
                     if (result.status === 424 && !videoOf(current)) {
                       attempt.current++
                       clearTimeout(startTimer.current)

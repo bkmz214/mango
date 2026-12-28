@@ -12,7 +12,12 @@ for (; end < source.length; end++) {
   if (source[end] === '{') depth++
   else if (source[end] === '}' && --depth === 0) { end++; break }
 }
-const handler = source.slice(start, end)
+const handler = `
+  const validTrace = () => false
+  const pendingYtFile = key => ytWarming.get(key) || ytDownloading.get(key)
+  const warmFile = () => null
+  ${source.slice(start, end)}
+`
 
 test('NESS: таймаут резерва не закрывает повтор, два завершённых промаха дают 424', () => {
   const from = source.indexOf('if (!scUrl) {', source.indexOf("deliveryEvent('soundcloud')"))
@@ -26,6 +31,18 @@ test('NESS: таймаут резерва не закрывает повтор, 
   assert.equal(unavailableAudio.has(scKey), false)
   assert.equal(result('').status, 424)
   assert.equal(unavailableAudio.has(scKey), true)
+})
+
+test('возрастной отказ без совпадения в резерве сохраняет причину', () => {
+  const from = source.indexOf('if (!scUrl) {', source.indexOf("deliveryEvent('soundcloud')"))
+  const branch = source.slice(from, source.indexOf('\n        }', from) + 10)
+  const result = runInNewContext(`(() => { ${branch} })()`, {
+    scUrl: '', scKey: 'artist|title', unavailableAudio: unavailableTracks(),
+    e: Object.assign(new Error('age restricted'), { unavailableReason: 'age' }),
+    NO_MATCH: 'miss', YT_SEARCH_SOURCE: 'video',
+  })
+  assert.equal(result.status, 403)
+  assert.match(result.error, /подтверждение возраста/i)
 })
 
 test('промах, появившийся в процессе ожидания, возвращает 424 вместо 404', async () => {

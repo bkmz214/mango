@@ -2973,6 +2973,9 @@ function ytDownloadViaYtdlp(id, out, quality, done, prio = YT_PRIO_PLAY, trace, 
         if (err) {
           const detail = String(stderr || err.message || 'yt-dlp').split(/\r?\n/).filter(Boolean).slice(-2).join(' ').slice(0, 200)
           console.log('[yt-ytdlp] сбой: ' + id + ' ' + (Date.now() - startedAt) + 'ms ' + detail)
+          if (/sign in to confirm your age|age.restricted/i.test(detail)) {
+            return reject(Object.assign(new Error(detail), { unavailableReason: 'age' }))
+          }
           return reject(new Error(detail))
         }
         if (!fs.existsSync(out)) return reject(new Error('yt-dlp: файл не создан'))
@@ -6078,6 +6081,7 @@ const scPickCache = (globalThis.__scPickCache ||= new Map())
 const scLookups = (globalThis.__scLookups ||= new Map())
 const scHealth = (globalThis.__scHealth ||= reserveHealth())
 const unavailableAudio = (globalThis.__unavailableAudio ||= unavailableTracks())
+const ageRejectedPlayback = new Map()
 function sharedScLookup(artist, title, quality, speculative = false, budgetMs = 0) {
   const key = scReleaseKey(artist, title, quality)
   const pending = scLookups.get(key)
@@ -6359,18 +6363,21 @@ if (url.pathname === '/yt-audio') {
     }
     // Дожидаемся только имеющейся записи. Проверка не запускает загрузку при промахе.
     if (url.searchParams.get('prepare') === 'complete') {
-      const foreground = validTrace(url.searchParams.get('trace'))
+      const trace = url.searchParams.get('trace')
+      const foreground = validTrace(trace)
+      const ageRejected = () => foreground && ageRejectedPlayback.get(trace) === key
       let writing = pendingYtFile(key, foreground)
       // Полная проверка должна запускать холодную загрузку сама. Раньше она
       // только ждала уже существующий warm/download и сразу возвращала 404,
       // поэтому первый клик после промаха никогда не создавал файл.
-      if (!writing && !ytId && !cacheFileOk(file)) {
+      if (!writing && !ytId && !ageRejected() && !cacheFileOk(file)) {
         writing = warmFile(key, artist, title, file, quality, ytId)
       }
+      let delivery
       if (writing) {
         let timer
         try {
-          await Promise.race([writing.delivery || writing, new Promise(resolve => { timer = setTimeout(resolve, 14000) })])
+          delivery = await Promise.race([writing.delivery || writing, new Promise(resolve => { timer = setTimeout(resolve, 14000) })])
         } catch { /* Проверяем опубликованный файл ниже. */ }
         finally { clearTimeout(timer) }
       }
@@ -6384,6 +6391,9 @@ if (url.pathname === '/yt-audio') {
       if (status === 404 && !ytId) {
         if (readySc()) status = 204
         else if (unavailableAudio.has(scKey)) status = 424
+      }
+      if (status === 404 && (ageRejected() || delivery?.code === 'YT_AGE_REQUIRED')) {
+        return json(res, 403, { code: 'YT_AGE_REQUIRED' })
       }
       if (status === 204 && !ytId && cacheFileOk(published)) {
         try {
@@ -6650,6 +6660,7 @@ if (url.pathname === '/yt-audio') {
       } catch (e) {
         if (videoId) {
           const reason = e?.unavailableReason
+          if (reason === 'age') return { error: 'YouTube требует подтверждение возраста', status: 403, code: 'YT_AGE_REQUIRED' }
           if (reason === 'region') return { error: 'Ролик недоступен в вашем регионе', status: 403 }
           if (reason === 'rights') return { error: 'Ролик заблокирован правообладателем', status: 403 }
           if (reason === 'unavailable') return { error: 'Ролик недоступен на YouTube', status: 404 }
@@ -6671,6 +6682,9 @@ if (url.pathname === '/yt-audio') {
           new Promise((r) => setTimeout(() => r(null), scBudget).unref?.()),
         ])
         if (!scUrl) {
+          if (scUrl === '' && e?.unavailableReason === 'age') {
+            return { error: 'YouTube требует подтверждение возраста; запасная запись не найдена', status: 403, code: 'YT_AGE_REQUIRED' }
+          }
           const cleanMiss = e?.message === NO_MATCH && (YT_SEARCH_SOURCE === 'video' || Date.now() >= ytmState.downUntil)
           if (unavailableAudio.record(scKey, cleanMiss, scUrl === null)) {
             return { error: 'Трек временно недоступен', status: 424 }
@@ -6733,7 +6747,14 @@ if (url.pathname === '/yt-audio') {
       }
       return json(res, 504, { error: 'трек не успел за ' + budget + ' мс', warming: true })
     }
-    if (outcome.error) return json(res, outcome.status || 502, { error: outcome.error })
+    if (outcome.error) {
+      const trace = url.searchParams.get('trace')
+      if (outcome.code === 'YT_AGE_REQUIRED' && validTrace(trace)) {
+        if (ageRejectedPlayback.size >= 128) ageRejectedPlayback.delete(ageRejectedPlayback.keys().next().value)
+        ageRejectedPlayback.set(trace, key)
+      }
+      return json(res, outcome.status || 502, { error: outcome.error, code: outcome.code })
+    }
     if (typeof outcome.file === 'string' && outcome.file.endsWith('.webm')) file = outcome.file
     else if (outcome.file !== file) return streamFile(res, req, outcome.file)
   }
