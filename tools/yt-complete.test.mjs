@@ -1,10 +1,33 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { runInNewContext } from 'node:vm'
+import { Readable } from 'node:stream'
 import { unavailableTracks } from './yt-query.mjs'
 
 const source = readFileSync(new URL('./hub-server.mjs', import.meta.url), 'utf8')
+
+test('запасной файл доступен cross-origin при обычном и диапазонном запросе', async () => {
+  const from = source.indexOf('function streamFile(res, req, file)')
+  const end = source.indexOf("\nif (url.pathname === '/sc-audio')", from)
+  const streamFile = runInNewContext(`(${source.slice(from, end).trim()})`, {
+    fs: { statSync, createReadStream: (_file, { start, end }) => Readable.from([Buffer.alloc(end - start + 1)]) },
+  })
+  const server = createServer((req, res) => streamFile(res, req, new URL(import.meta.url)))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    for (const [range, status] of [['', 200], ['bytes=0-15', 206], ['bytes=999999999-', 416]]) {
+      const headers = { Origin: 'http://127.0.0.1:12345', ...(range ? { Range: range } : {}) }
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/sc`, { headers })
+      await response.arrayBuffer()
+      assert.equal(response.status, status)
+      assert.equal(response.headers.get('access-control-allow-origin'), '*', `HTTP ${status}`)
+    }
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+  }
+})
 const start = source.indexOf("if (url.searchParams.get('prepare') === 'complete')")
 let depth = 0
 let end = start

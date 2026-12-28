@@ -6179,6 +6179,7 @@ async function scDownload(trackUrl, file) {
 function streamFile(res, req, file) {
   let stat
   try { stat = fs.statSync(file) } catch { return json(res, 404, { error: 'нет файла' }) }
+  res.setHeader('Access-Control-Allow-Origin', '*')
   const size = stat.size
   const send = (from, to) => {
     const stream = fs.createReadStream(file, { start: from, end: to })
