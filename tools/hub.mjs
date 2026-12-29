@@ -1047,15 +1047,26 @@ export async function ymTasteLists() {
 }
 
 export async function ymPlaylistTracks(url, kind = 'playlist') {
-  if (!ymToken()) throw new Error('нет токена Яндекса — нужен вход')
   const apiPath = kind === 'song' ? songPath(url) : playlistPath(url)
-  const r = await fetch(YM_API + apiPath, { headers: YM_HEADERS(), signal: AbortSignal.timeout(20000) })
-  ymAuthCheck(r)
-  if (!r.ok) throw new Error(`Яндекс: ссылка недоступна (${r.status})`)
+  const token = ymToken()
+  const publicLink = kind === 'playlist' && apiPath.startsWith('/playlist/')
+  if (!token && !publicLink) throw new Error('нет токена Яндекса — нужен вход')
+  const anonymousHeaders = { 'User-Agent': 'MangoMusic/0.1' }
+  let headers = token ? { ...anonymousHeaders, Authorization: 'OAuth ' + token } : anonymousHeaders
+  const signal = AbortSignal.timeout(20000)
+  let r = await fetch(YM_API + apiPath, { headers, signal })
+  if (token) ymAuthCheck(r)
+  if (publicLink && token && [401, 403].includes(r.status)) {
+    headers = anonymousHeaders
+    r = await fetch(YM_API + apiPath, { headers, signal })
+  }
+  if (!r.ok) throw new Error(publicLink && [401, 403].includes(r.status)
+    ? 'Плейлист недоступен без входа в Яндекс Музыку'
+    : `Яндекс: ссылка недоступна (${r.status})`)
   if (kind === 'song') return parseSong((await r.json()).result, apiPath)
   return recoverPlaylist((await r.json()).result, apiPath, async ids => {
     const response = await fetch(YM_API + '/tracks', {
-      method: 'POST', headers: { ...YM_HEADERS(), 'Content-Type': 'application/x-www-form-urlencoded' },
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ 'track-ids': ids.join(',') }), signal: AbortSignal.timeout(8000),
     })
     if (!response.ok) return null

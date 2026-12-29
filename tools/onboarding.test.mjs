@@ -296,3 +296,12 @@ test('playlist taste does not borrow a vector from a different-length recording'
   assert.deepEqual(matchTasteTracks([row], [imported]), []);
   assert.deepEqual(matchTasteTracks([{ ...row, duration: 182 }], [imported]).map(x => x.id), [1]);
 });
+
+test('playlist matches reordered credits without confusing a slowed version with the original', async () => {
+  const { matchTasteTracks } = await import('./onboarding.mjs');
+  const slowed = { id: 1, artist: 'A, B', title: 'Song (Super Slowed)', duration: 180 };
+  const original = { ...slowed, id: 2, title: 'Song' };
+  const imported = { ...slowed, id: 'ym:3', artist: 'B feat. A' };
+  assert.deepEqual(matchTasteTracks([original, slowed], [imported]).map(x => x.id), [1]);
+  assert.deepEqual(matchTasteTracks([slowed, { ...slowed, id: 4, artist: 'B; A' }], [imported]), []);
+});

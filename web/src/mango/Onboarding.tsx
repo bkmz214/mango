@@ -435,7 +435,6 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
             </div>
             <span className="onb-ym-mark" aria-hidden="true"><Disc3 size={22} strokeWidth={1.6} /></span>
           </header>
-          {login.authed && login.state !== 'expired' ? (
             <div className="onb-ym">
               <div className="onb-ym-card">
                 {pending ? <>
@@ -446,7 +445,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                     <button type="button" className="onb-btn" onClick={() => {setPending(null); setError(null)}}>Отмена</button>
                   </div>
                 </> : <>
-                {lists.length > 0 && (
+                {login.authed && login.state !== 'expired' && lists.length > 0 && (
                   <div className="onb-field-group">
                     <span className="onb-label">Плейлист из коллекции</span>
                     <SelectMenu
@@ -460,7 +459,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                     />
                   </div>
                 )}
-                {lists.length > 0 && <div className="onb-or" aria-hidden="true"><span>или вставь ссылку</span></div>}
+                {login.authed && login.state !== 'expired' && lists.length > 0 && <div className="onb-or" aria-hidden="true"><span>или вставь ссылку</span></div>}
                 <div className="onb-url-box">
                   <Link2 size={17} strokeWidth={1.8} className="onb-url-icon" aria-hidden="true" />
                   <input
@@ -475,11 +474,11 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                   <button type="button" className="onb-btn onb-btn-primary" disabled={!link.trim()} onClick={() => void importList()}><Plus size={17} strokeWidth={2.2} />Добавить плейлист</button>
                   <button type="button" className="onb-btn onb-btn-ghost" onClick={() => go(1)}>Уточнить вручную</button>
                 </div>
-                <div className="onb-url-box">
+                {login.authed && login.state !== 'expired' && <><div className="onb-url-box">
                   <Link2 size={17} className="onb-url-icon" aria-hidden="true" />
                   <input aria-label="Ссылка на песню" placeholder="Ссылка на песню" value={songLink} onChange={e => setSongLink(e.target.value)} />
                 </div>
-                <button type="button" className="onb-btn onb-btn-primary" disabled={!songLink.trim()} onClick={() => void importList('song')}>Добавить песню</button>
+                <button type="button" className="onb-btn onb-btn-primary" disabled={!songLink.trim()} onClick={() => void importList('song')}>Добавить песню</button></>}
                 </>}
                 {imported.length > 0 && (
                   <ul className="onb-imported" aria-label="Добавленная музыка">
@@ -493,22 +492,11 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                   </ul>
                 )}
               </div>
-              <footer className="onb-foot">
-                <p className="onb-counter">{hasChoice ? 'Коллекция выбрана — можно собрать волну.' : 'Можно перенести несколько плейлистов подряд.'}</p>
-                {!pending && hasChoice && (
-                  <div className="onb-row">
-                    <button type="button" className="onb-btn onb-btn-primary" onClick={submitChoice}>{submitLabel}<ArrowRight size={16} strokeWidth={2} /></button>
-                  </div>
-                )}
-              </footer>
-            </div>
-          ) : (
-            <div className="onb-ym">
+              {!pending && (!login.authed || login.state === 'expired') && (
               <div className="onb-ym-card onb-ym-login">
-                <p className="onb-sub">Войди в аккаунт Яндекса, чтобы забрать лайки и плейлисты в Mango Music.</p>
+                <p className="onb-sub">Публичную ссылку можно добавить без входа. Для лайков и личных плейлистов войди в Яндекс Музыку.</p>
                 <div className="onb-row">
                   <button type="button" className="onb-btn onb-btn-primary" onClick={async () => { const r = await ymLogin(); if (r.error) setError('Не удалось войти. Попробуйте ещё раз.'); else setLogin({ authed: !!r.already, code:r.code, url:r.url }) }}>Получить код</button>
-                  <button type="button" className="onb-btn onb-btn-ghost" onClick={() => go(1)}>Уточнить вручную</button>
                 </div>
                 {login.code && (
                   <div className="onb-ym-code">
@@ -528,8 +516,16 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                   </div>
                 )}
               </div>
+              )}
+              <footer className="onb-foot">
+                <p className="onb-counter">{hasChoice ? 'Коллекция выбрана — можно собрать волну.' : 'Можно перенести несколько плейлистов подряд.'}</p>
+                {!pending && hasChoice && (
+                  <div className="onb-row">
+                    <button type="button" className="onb-btn onb-btn-primary" onClick={submitChoice}>{submitLabel}<ArrowRight size={16} strokeWidth={2} /></button>
+                  </div>
+                )}
+              </footer>
             </div>
-          )}
         </div>}
         {(step === 1 || step === 2) &&
         <header className="onb-head">

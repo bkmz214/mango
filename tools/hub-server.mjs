@@ -5249,7 +5249,8 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   const rankOptions = {
     profile, profiles: multi, prior, limit, visible: opts.visible, excluded: opts.excluded,
     versionTaste: onboarding || noProfile ? null : opts.versionTaste,
-    minSimilarity: useCollectionAxis ? 0.2 : null,
+    // Keep the same minimum fit even when the cold import fell back to artist vectors.
+    minSimilarity: onboarding ? 0.2 : null,
     mixDirections: Boolean(onboarding && multi),
     playlistBonus: onboarding ? collection?.bonus : opts.personal && !noProfile && !seedId && !opts.seedVec
       ? discoveryBonus(currentPlaylistTaste(db),matrixFor(db),events) : null,

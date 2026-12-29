@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { openCatalog, listWithVectors } from './catalog.mjs';
 import { cosine } from './wave-catalog.mjs';
 import { seedTags } from './first-run-seed.mjs';
+import { playlistTrackKey } from './playlist-taste.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DB = resolve(HERE, '../data/catalog.db');
@@ -489,16 +490,15 @@ export function buildClusters(db, { k = 12, perCluster = 40, seed = 42 } = {}) {
 
 /** Разбор выбора: числа, строки, мусор — приводим к безопасному виду. */
 export function matchTasteTracks(meta, tracks) {
-  const key = row => JSON.stringify([row.artist,row.title].map(v => String(v || '').trim().toLowerCase().replace(/\s+/g,' ')))
   const byName = new Map()
   for (const row of meta) {
-    const k = key(row)
+    const k = playlistTrackKey(row)
     byName.set(k, byName.has(k) ? null : row)
   }
   const hits = new Map()
   for (const track of tracks) {
     if (!track.artist || !track.title) continue
-    const row = byName.get(key(track))
+    const row = byName.get(playlistTrackKey(track))
     if (row && row.duration > 0 && track.duration > 0 && Math.abs(row.duration - track.duration) > 3) continue
     if (row) hits.set(row.id,{ id:row.id, artist:row.artist, title:row.title })
     if (hits.size === 100) break
