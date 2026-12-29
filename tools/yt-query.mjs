@@ -102,16 +102,33 @@ export function ymAudioMatch(rows, artist, title, duration) {
   if (knownDuration) {
     rows = rows.filter(row => Number.isFinite(row.duration) && Math.abs(row.duration - duration) <= 3)
   }
-  const exact = exactRelease(rows, artist, title, knownDuration)
-  if (exact) return exact
   const norm = s => String(s || '').normalize('NFC').toLowerCase().trim().replace(/\s+/g, ' ')
   const creditList = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toLowerCase().split(/\s*(?:,|&)\s*/).map(x => x.trim().replace(/\s+/g, ' ')).filter(Boolean)
   const credits = s => [...new Set(creditList(s))].join(',')
+  const requested = credits(artist)
+  const fullTitle = norm(title)
+  // Один явно указанный гость может быть ещё и последним артистом в Яндексе.
+  // При той же длительности допускаем одну лишнюю букву только в этом кредите.
+  const guest = knownDuration && requested.includes(',') && /\(feat\. ([^(),&;]+)\)$/.exec(fullTitle)
+  const guestName = guest ? credits(guest[1]) : ''
+  if (guestName && !requested.split(',').includes(guestName)) {
+    const withGuest = rows.filter(row => {
+      if (!/^ym:\d+:\d*$/.test(row.id) || row.duration <= 30 || norm(row.title) !== fullTitle) return false
+      const listed = credits(row.artist)
+      if (listed === requested) return true
+      if (!listed.startsWith(requested + ',')) return false
+      const extra = listed.slice(requested.length + 1)
+      return extra === guestName || (guestName.length >= 4 && extra.length === guestName.length + 1 &&
+        extra.split('').some((letter, i) => /[a-z]/.test(letter) && extra.slice(0, i) + extra.slice(i + 1) === guestName))
+    })
+    if (withGuest.length) return uniqueYmTrack(withGuest)
+  }
+  const exact = exactRelease(rows, artist, title, knownDuration)
+  if (exact) return exact
   const base = norm(stripEditionSuffix(title))
   if (!base) return undefined
   const candidates = (rows || []).filter(row => /^ym:\d+:\d*$/.test(row.id) && row.duration > 30 && norm(stripEditionSuffix(row.title)) === base)
-  const requested = credits(artist)
   if (!requested) return undefined
   const exactC = candidates.filter(row => credits(row.artist) === requested)
   if (exactC.length) return knownDuration ? uniqueYmTrack(exactC) : exactC[0]
@@ -122,7 +139,7 @@ export function ymAudioMatch(rows, artist, title, duration) {
 
   // Only a word with a visible prefix and a same-length masked suffix may differ.
   // Compare the full title here: stripping edition labels can hide a different mix.
-  const words = norm(title).split(' ')
+  const words = fullTitle.split(' ')
   const masked = new Map()
   for (const row of rows || []) {
     const id = /^ym:(\d+):\d*$/.exec(row.id)?.[1]

@@ -186,3 +186,24 @@ test('catalog duration rejects a same-title Yandex recording of a different leng
   assert.equal(queries.ymAudioMatch([competing, right], 'Fixture', 'Song', 180), undefined)
   assert.equal(queries.ymAudioMatch([right, { ...right, id: 'ym:2:9' }], 'Fixture', 'Song', 180), right)
 })
+
+test('ymAudioMatch reconciles a guest billed in the title and in provider credits', () => {
+  const artist = 'Band, Producer & Duo'
+  const title = 'Demo (feat. Riko Blaze)'
+  const row = { id: 'ym:4:1', artist: 'Band, Producer, Duo, Ricko Blaze', title, duration: 208 }
+  const match = (rows, duration) => queries.ymAudioMatch(rows, artist, title, duration)
+  assert.equal(match([row], 208.012), row)
+  const exactGuest = { ...row, artist: 'Band, Producer, Duo, Riko Blaze' }
+  assert.equal(match([exactGuest], 208), exactGuest)
+  assert.equal(match([row, { ...row, id: 'ym:4:2' }], 208), row)
+  assert.equal(match([row, { ...row, id: 'ym:5:1' }], 208), undefined)
+  assert.equal(match([row, { ...row, id: 'ym:6:1', artist }], 208), undefined)
+  assert.equal(match([row, { ...row, id: 'ym:5:1' }, { ...row, id: 'ym:6:1', artist, title: title + ' (Original Mix)' }], 208), undefined)
+  assert.equal(match([row]), undefined)
+  assert.equal(match([row], 222), undefined)
+  assert.equal(match([{ ...row, title: 'Demo (Slowed) (feat. Riko Blaze)' }], 208), undefined)
+  assert.equal(match([{ ...row, artist: 'Band, Producer, Duo, Riko Night' }], 208), undefined)
+  assert.equal(match([{ ...row, artist: 'Producer, Band, Duo, Ricko Blaze' }], 208), undefined)
+  assert.equal(match([{ ...row, artist: 'Band, Duo, Ricko Blaze' }], 208), undefined)
+  assert.equal(match([{ ...row, artist: 'Band, Producer, Duo, Ricko Blaze, Extra' }], 208), undefined)
+})
