@@ -39,7 +39,12 @@ if (realReserve && !/^http:\/\/127\.0\.0\.1:\d+$/.test(realReserve)) throw Error
 const webview = process.env.MANGO_TEST_WEBVIEW
 
 const nativeResize = Boolean(webview && process.env.MANGO_TEST_NATIVE_VISUAL === 'resize')
-for (const scenario of (realReserve ? ['catalog lookup'] : ['offline layout', 'proxy isolation', 'theme visuals', 'like queue', 'catalog lookup', 'error recovery', 'failed first track', 'silent first source', 'silent first source with ready replacement', 'local rapid next', 'local delayed refill', 'local cover fallback', 'local cold config', 'local retry', 'local MP3'])) test(`Mango: ${scenario}`, { skip: scenario === 'proxy isolation' ? !webview : scenario === 'local MP3' ? !webview || !process.env.MANGO_TEST_LOCAL_MP3 : !browser && !webview, timeout: 35000 }, async t => {
+for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave identity'] : realReserve ? ['catalog lookup'] : ['offline layout', 'proxy isolation', 'theme visuals', 'like queue', 'catalog lookup', 'error recovery', 'failed first track', 'silent first source', 'silent first source with ready replacement', 'local rapid next', 'local delayed refill', 'local cover fallback', 'local cold config', 'local retry', 'local MP3'])) test(`Mango: ${scenario}`, { skip: scenario === 'proxy isolation' ? !webview : scenario === 'local MP3' ? !webview || !process.env.MANGO_TEST_LOCAL_MP3 : !browser && !webview, timeout: 35000 }, async t => {
+  const firstWave = scenario === 'first wave identity'
+  const refineOwn = firstWave && process.env.MANGO_TEST_REFINE_OWN === '1'
+  const firstLookups = []
+  const firstRefills = []
+  const unsafeAudio = []
   const likeQueue = scenario === 'like queue'
   let seedRequests = 0
   const refill = scenario === 'local delayed refill'
@@ -263,6 +268,10 @@ for (const scenario of (realReserve ? ['catalog lookup'] : ['offline layout', 'p
         return
       }
       let body = { ok: true, results: [] }
+      if (firstWave && u.pathname === '/onboarding/status') body = { done: refineOwn }
+      if (firstWave && u.pathname === '/onboarding/clusters') body = { clusters: [{ id: 1, name: 'Fixture Genre', label: 'Fixture Genre', count: 24 }] }
+      if (firstWave && u.pathname === '/onboarding/progress') body = { running: false, saved: true }
+      if (firstWave && request.method === 'GET' && ['/yt-audio', '/yt-url', '/yt-warm'].includes(u.pathname) && !u.searchParams.has('exactRecording')) unsafeAudio.push(u.pathname)
       if (manualFallback && u.pathname === '/history') body.results = [{ artist: 'Fixture', title: 'Selected', ...(localFirst ? { source: 'catalog' } : {}), duration: 12, preview: 'https://fixture.invalid/preview.wav' }]
       if (cold && u.pathname === '/config' && request.method === 'GET') {
         await blockedB
@@ -274,6 +283,10 @@ for (const scenario of (realReserve ? ['catalog lookup'] : ['offline layout', 'p
         await blockedB
         if (socket.readyState !== WebSocket.OPEN) return
         body.results = [{ id: 'B', songId: 'B', source: 'local', artist: 'Fixture', title: 'Refill WAV', duration: 12 }]
+      }
+      if (firstWave && u.pathname === '/wave' && u.searchParams.has('exclude') && request.method === 'GET') {
+        firstRefills.push(u.searchParams.get('onboarding'))
+        body.results = [{ id: 'cat:4', source: 'catalog', artist: 'Fixture', title: 'D', duration: 12 }]
       }
       if (u.pathname === '/wave' && !u.searchParams.has('exclude')) {
         if (covers) body.results = [
@@ -297,8 +310,9 @@ for (const scenario of (realReserve ? ['catalog lookup'] : ['offline layout', 'p
           await delay(2800)
           if (socket.readyState !== WebSocket.OPEN) return
         }
-        if (!failedStart && !recovery && title === 'B') { requestedB = true; await blockedB }
-        body = { url: `http://127.0.0.1:4540/tone/${title}` }
+        if (!firstWave && !failedStart && !recovery && title === 'B') { requestedB = true; await blockedB }
+        body = firstWave && title === 'A' ? { code: 'CAT_NO_SOURCE', unavailable: true } : { url: `http://127.0.0.1:4540/tone/${title}` }
+        if (firstWave && request.method === 'GET') firstLookups.push([title, u.searchParams.get('exactRecording')])
       }
       if (recovery && u.pathname === '/yt-url' && u.searchParams.get('title') === 'B') {
         requestedB = true
@@ -335,6 +349,10 @@ for (const scenario of (realReserve ? ['catalog lookup'] : ['offline layout', 'p
       return
     }
     await cdp('Fetch.enable', { patterns: [{ urlPattern: 'http*' }] })
+    if (refineOwn) {
+      await cdp('Page.enable')
+      await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `localStorage.setItem('mango.waveScope', 'own')` })
+    }
     if (scenario === 'offline layout') {
       await cdp('Page.enable')
       await cdp('Emulation.setFocusEmulationEnabled',{enabled:true})
@@ -544,6 +562,36 @@ for (const scenario of (realReserve ? ['catalog lookup'] : ['offline layout', 'p
         assert.equal(upstreamRequests, 1)
         assert.equal(mediaRequests, readyImmediately ? 1 : 2)
       }
+      return
+    }
+    if (firstWave) {
+      const press = label => until(() => evaluate(`(() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === ${JSON.stringify(label)} && !x.disabled); if (!b) return false; b.click(); return true })()`), label)
+      if (refineOwn) {
+        await until(() => click('button.settings-btn'), 'open settings')
+        await press('Уточнить музыкальный вкус')
+      }
+      await press('Настроить самостоятельно')
+      await press('Далее')
+      assert.equal(await evaluate(`(() => { const el = document.querySelector('.onb-add input'); if (!el) return false; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, 'Fixture'); el.dispatchEvent(new Event('input', { bubbles: true })); return true })()`), true)
+      await press('Далее')
+      await press('Собрать волну')
+      await until(() => evaluate('!document.querySelector(".onb-title")'), 'wizard closed')
+      if (refineOwn) {
+        assert.equal(await evaluate(`localStorage.getItem('mango.waveScope')`), 'own')
+        return
+      }
+      assert.deepEqual(firstLookups, [], 'no playback before the user starts the wave')
+      await press('Включить')
+      await until(async () => { const a = await state(); return a?.src.endsWith('/tone/B') && a.time > 0 }, 'confirmed next track plays')
+      assert.deepEqual(firstLookups.slice(0, 2), [['A', '1'], ['B', '1']])
+      assert.equal(await click('[aria-label="Следующий трек"]'), true)
+      await until(async () => { const a = await state(); return a?.src.endsWith('/tone/C') && a.time > 0 }, 'last initial track plays')
+      assert.equal(await click('[aria-label="Следующий трек"]'), true)
+      await until(async () => { const a = await state(); return a?.src.endsWith('/tone/D') && a.time > 0 }, 'refilled track plays')
+      assert.ok(firstRefills.length > 0)
+      assert.ok(firstRefills.every(flag => flag === '1'), JSON.stringify(firstRefills))
+      assert.ok(firstLookups.some(([title, strict]) => title === 'D' && strict === '1'))
+      assert.deepEqual(unsafeAudio, [])
       return
     }
     const label = failedStart ? 'Только новое' : recovery || local ? 'Только моё' : 'Включить'

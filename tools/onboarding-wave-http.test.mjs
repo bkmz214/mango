@@ -1,0 +1,100 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { fileURLToPath } from 'node:url'
+import { openCatalog, setVector, upsertTrack } from './catalog.mjs'
+import { buildOnboardingProfile, saveProfile } from './onboarding.mjs'
+
+test('first 20 use the imported taste even after a different listening history', { timeout: 20000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mango-first-wave-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const data = path.join(root, 'data')
+  fs.mkdirSync(data)
+  const db = openCatalog(path.join(data, 'catalog.db'))
+  const ids = [[], [], [], []]
+  for (let group = 0; group < ids.length; group++) {
+    for (let i = 0; i < 28; i++) {
+      const { id } = upsertTrack(db, { artist: `Fixture ${group}-${i}`, title: `Song ${group}-${i}` })
+      const vec = [0, 0, 0, 0]; vec[group] = 1
+      setVector(db, id, vec)
+      ids[group].push(id)
+    }
+  }
+  const profile = buildOnboardingProfile(db, { playlistIds: [ids[0][0], ids[1][0]] })
+  db.close()
+  assert.ok(profile.vec?.[0] > 0 && profile.vec?.[1] > 0)
+  saveProfile(path.join(data, 'taste-onboarding.json'), profile)
+  const setup = `
+    import { once } from 'node:events';
+    import net from 'node:net';
+    net.Socket.prototype.connect = function () { throw Error('Outbound socket in offline test'); };
+    globalThis.__ytBootWarm = 1;
+    globalThis.__mangoTestListen = Object.assign(async server => {
+      server.listen(0, '127.0.0.1'); await once(server, 'listening');
+      process.stdout.write('OFFLINE-PORT ' + server.address().port + '\\n');
+      process.stdin.resume(); await once(process.stdin, 'end');
+      server.closeAllConnections(); server.close(); process.exit(0);
+    }, { realWaveRoute: true });
+  `
+  const child = spawn(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(setup),
+    fileURLToPath(new URL('./hub-server.mjs', import.meta.url)), '--test-mode'], {
+    cwd: root, windowsHide: true, env: { ...process.env, MANGO_DATA_DIR: data,
+      MANGO_AUDIO_CACHE: path.join(root, 'audio'), MANGO_LIBRARY: path.join(root, 'library'),
+      MANGO_STAGING: path.join(root, 'staging'), YT_WARM_MAX: '0' },
+  })
+  const ended = once(child, 'close')
+  let stderr = ''
+  child.stderr.on('data', chunk => { stderr += chunk })
+  try {
+    const port = await (async () => {
+      let output = ''
+      for await (const chunk of child.stdout) {
+        output += chunk
+        const m = /OFFLINE-PORT (\d+)/.exec(output)
+        if (m) return m[1]
+      }
+      throw Error('Hub did not start: ' + stderr)
+    })()
+    const wave = async () => {
+      const res = await fetch(`http://127.0.0.1:${port}/wave?onboarding=1&limit=20&novelty=0&salt=42`, { signal: AbortSignal.timeout(6000) })
+      assert.equal(res.status, 200)
+      const reply = await res.json()
+      assert.equal(reply.results.length, 20, JSON.stringify(reply))
+      return reply.results.map(t => t.id)
+    }
+    const first = await wave()
+    const unconfirmed = await fetch(`http://127.0.0.1:${port}/stream-url?exactRecording=1&id=${first[0]}`, { signal: AbortSignal.timeout(2000) })
+    assert.equal(unconfirmed.status, 200)
+    assert.equal((await unconfirmed.json()).code, 'CAT_NO_SOURCE')
+    const tasteGroups = ids.slice(0, 2).map(group => new Set(group.map(id => `cat:${id}`)))
+    assert.ok(tasteGroups.every(group => first.some(id => group.has(id))))
+    assert.ok(first.every(id => tasteGroups.some(group => group.has(id))))
+    const old = ids.slice(2).flat().map((id, i) => ({ type: 'like', catalogId: id,
+      artist: `Fixture ${2 + Math.floor(i / 28)}-${i % 28}`, title: `Song ${2 + Math.floor(i / 28)}-${i % 28}`,
+      ts: Date.now() - 20 * 86400000 + i * 60000 }))
+    fs.writeFileSync(path.join(data, 'listen.json'), JSON.stringify({ v: 2, events: old }))
+    assert.deepEqual(await wave(), first)
+    const ordinary = await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=0&salt=42`, { signal: AbortSignal.timeout(6000) })
+    assert.equal(ordinary.status, 200)
+    const next = (await ordinary.json()).results
+    assert.equal(next.length, 20)
+    const fromOldTaste = next.filter(track => !tasteGroups.some(group => group.has(track.id))).length
+    assert.equal(fromOldTaste, 0, 'old listening history must not override the saved refinement on the next launch')
+    // Keep the new likes outside the recent-play exclusion window so the test
+    // measures learning, not the deliberate suppression of just-heard tracks.
+    const profileFile = path.join(data, 'taste-onboarding.json')
+    const saved = JSON.parse(fs.readFileSync(profileFile, 'utf8'))
+    fs.writeFileSync(profileFile, JSON.stringify({ ...saved, ts: Math.floor((Date.now() - 30 * 86400000) / 1000) }))
+    const learned = await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=0&salt=42`, { signal: AbortSignal.timeout(6000) })
+    assert.equal(learned.status, 200)
+    assert.ok((await learned.json()).results.some(track => !tasteGroups.some(group => group.has(track.id))), 'new listening must still influence the wave')
+  } finally {
+    child.stdin.end()
+    const timer = setTimeout(() => child.kill(), 1000)
+    try { await ended } finally { clearTimeout(timer) }
+  }
+})

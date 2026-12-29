@@ -499,6 +499,7 @@ export function matchTasteTracks(meta, tracks) {
   for (const track of tracks) {
     if (!track.artist || !track.title) continue
     const row = byName.get(key(track))
+    if (row && row.duration > 0 && track.duration > 0 && Math.abs(row.duration - track.duration) > 3) continue
     if (row) hits.set(row.id,{ id:row.id, artist:row.artist, title:row.title })
     if (hits.size === 100) break
   }
@@ -663,10 +664,13 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistEx
     if (st) {
       clusterVecs.push(st.vec);
       styleCount = st.tracks;
-    } else if (styleExtras && styleExtras.size) {
-      // Холодный старт: в каталоге этих жанров нет — берём векторы из сети.
-      for (const tag of tags) {
-        const hit = styleExtras.get(String(tag).trim().toLowerCase());
+    }
+    if (styleExtras && styleExtras.size) {
+      // Дополняем выбор только жанрами без каталоговых векторов.
+      const catalogTags = new Set(rows.map((r) => String(r.tag || '').trim().toLowerCase()));
+      const missing = new Set(tags.map((tag) => String(tag).trim().toLowerCase()).filter((tag) => tag && !catalogTags.has(tag)));
+      for (const tag of missing) {
+        const hit = styleExtras.get(tag);
         if (!hit || !Array.isArray(hit.vecs) || !hit.vecs.length) continue;
         for (const v of hit.vecs) {
           if (v && v.length === dim) clusterVecs.push(normalize(Float32Array.from(v)));

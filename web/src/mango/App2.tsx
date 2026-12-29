@@ -545,7 +545,7 @@ import {
   type SourceProbe, type YmState,
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
-import { initialSetup, waveItems } from './firstLaunch'
+import { canStartPreparedWave, initialSetup, waveItems } from './firstLaunch'
 import { hubOnbStatus } from '../api'
 import { findExistingTrack, plTrackKey } from '../playlistDedup'
 import UpgradeBanner from './UpgradeBanner'
@@ -566,6 +566,7 @@ import { SearchLists, thematicSongs } from './SearchLists'
 type Item = {
   key: string; title: string; artist: string; cover?: string; coverLarge?: string; duration?: number; ytId?: string
   ymId?: string; songId?: string; preview?: string; source?: string; reason?: string
+  exactRecording?: boolean
   // Ссылка трека SoundCloud: хаб достанет по ней прямой поток (/sc-stream).
   scUrl?: string
   // «Почему этот трек»: конкретика из rank.buildWhy (совпадение, прослушивания,
@@ -1611,7 +1612,7 @@ export default function App2() {
     for (let i = idx + 1; i < Math.min(idx + 4, queue.length); i++) {
       const it = queue[i]
       if (it?.songId || !it?.title) continue
-      hubWarm(it.artist || '', it.title, videoOf(it)).catch(() => {})
+      if (!it.exactRecording || videoOf(it)) hubWarm(it.artist || '', it.title, videoOf(it)).catch(() => {})
     }
     // Первый клик раньше всегда был холодным: грелись только СЛЕДУЮЩИЕ треки,
     // а тот, по которому человек кликнет, — нет. Замер 2026-12-12 на холодном
@@ -1620,7 +1621,7 @@ export default function App2() {
     // к моменту клика файл уже на диске и играет за 0.02 с.
     if (!playing) {
       const cur = queue[idx]
-      if (cur && !cur.songId && cur.title) hubWarm(cur.artist || '', cur.title, videoOf(cur)).catch(() => {})
+      if (cur && !cur.songId && cur.title && (!cur.exactRecording || videoOf(cur))) hubWarm(cur.artist || '', cur.title, videoOf(cur)).catch(() => {})
     }
   }, [queue, idx, playing, offline])
 
@@ -1709,8 +1710,11 @@ export default function App2() {
     launch.sent.add(stage)
     void hubPlaybackTrace(launch.trace, stage)
   }
+  function recordingFile(item: Item) {
+    return hubAudioUrl(item.artist, item.title, quality, videoOf(item)) + (item.exactRecording ? '&exactRecording=1' : '')
+  }
   function tracedFile(item: Item) {
-    const file = hubAudioUrl(item.artist, item.title, quality, videoOf(item))
+    const file = recordingFile(item)
     const launch = ytLaunch.current
     return launch?.key === item.key ? file + '&trace=' + launch.trace + (launch.ymMiss ? '&ymMiss=' + encodeURIComponent(launch.ymMiss) : '') : file
   }
@@ -2239,7 +2243,7 @@ export default function App2() {
     const tag = current.key + '>' + next.key
     if (warmedPairs.current.has(tag)) return
     warmedPairs.current.add(tag)
-    hubWarm(next.artist, next.title, videoOf(next), quality).catch(() => {})
+    if (!next.exactRecording || videoOf(next)) hubWarm(next.artist, next.title, videoOf(next), quality).catch(() => {})
   }, [pos >= 10, playing, offline, current, idx, queue, shuffleOn, repeat, quality])
 
   const blockedSource = offline && !!current && !current.songId
@@ -2350,14 +2354,14 @@ export default function App2() {
             if (quickStart) scopeStartItem.current = undefined
             let catTimer: number | undefined
             const resolved = await Promise.race([
-              hubStreamResolve(current.key.startsWith('cat:') ? current.key : 'cat:lookup', { artist: current.artist, title: current.title }),
+              hubStreamResolve(current.key.startsWith('cat:') ? current.key : 'cat:lookup', { artist: current.artist, title: current.title, exactRecording: current.exactRecording }),
               new Promise<never>((_, rej) => { catTimer = window.setTimeout(() => rej(new Error('cat-stream-timeout')), quickStart ? 4000 : 9000) }),
             ]).finally(() => { window.clearTimeout(catTimer) })
             if (cancel) return
             if (resolved.url && !resolved.preview) url = resolved.url
             else {
               ymMiss = resolved.ymMiss
-              setNote('Ищу полную версию на YouTube…')
+              if (!current.exactRecording) setNote('Ищу полную версию на YouTube…')
             }
             }
           } catch (error) {
@@ -2371,7 +2375,7 @@ export default function App2() {
         // качает тот же трек на 180 КБ/с. Стрим на 29 КБ/с не набирает буфер,
         // зависает и падает на 30-секундное превью. Файл качается один раз и
         // потом играет с диска мгновенно, а /yt-warm готовит следующие треки.
-        if (!url && (current.artist || videoOf(current)) && current.title) {
+        if (!url && (current.exactRecording ? videoOf(current) : current.artist || videoOf(current)) && current.title) {
           const retry = manualRetry.current === current.key
           manualRetry.current = ''
           if (!ytLaunch.current || retry) {
@@ -2384,6 +2388,10 @@ export default function App2() {
           // Дальше — прямой стрим только как запасной путь: он быстрее отдаёт
           // первые байты, но на медленном канале обрывается.
           streamFallbackRef.current = current.key
+        }
+        if (!url && current.exactRecording) {
+          if (!cancel) failAudio('Не удалось подтвердить запись')
+          return
         }
         // Превью в волне/станциях не играем вообще; вне их — только если недоступны и artist, и YouTube.
         if (!url && current.preview && !stationModeRef.current && !waveQueue && !waitingForSelection() && explicitPick.current !== current.key) {
@@ -2596,7 +2604,7 @@ export default function App2() {
         }, 18000)
         const probe = document.createElement('audio')
         try {
-          const url = hubAudioUrl(item.artist, item.title, quality, videoOf(item))
+          const url = recordingFile(item)
           // Range может прийти до завершения записи. canplay подтверждает только старт.
           const signal = AbortSignal.any([stop.signal, timer.signal])
           const response = await fetch(url + '&prepare=1', { headers: { Range: 'bytes=0-4095' }, signal }).catch(error => {
@@ -2690,7 +2698,7 @@ export default function App2() {
       async function check() {
         for (const item of remaining) {
           if (signal.aborted) return
-          const url = hubAudioUrl(item.artist, item.title, quality, videoOf(item))
+          const url = recordingFile(item)
           try {
             const result = await fetch(url + '&prepare=complete', {
               cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(90)]),
@@ -2757,12 +2765,12 @@ export default function App2() {
   }, [waveSeed])
 
   // --- wave ---
-  const firstWave = useRef<{ salt: ReturnType<typeof newSalt>; until: number; result: ReturnType<typeof hubWaveDetail> } | null>(null)
+  const firstWave = useRef<{ salt: ReturnType<typeof newSalt>; until: number; onboarding?: boolean; result: ReturnType<typeof hubWaveDetail> } | null>(null)
   const [wavePreview, setWavePreview] = useState<Item | null>(null)
   useEffect(() => {
     if (offline) return
     if (inTray || !hubOk || current || playing || waveSeed || tab !== 'wave' || !onbDone) return
-    if (firstWave.current && firstWave.current.until > Date.now()) return
+    if (canStartPreparedWave(firstWave.current)) return
     const controller = new AbortController()
     let owned: typeof firstWave.current = null
     const timer = window.setTimeout(() => {
@@ -2803,7 +2811,7 @@ export default function App2() {
     const cached = firstWave.current
     firstWave.current = null
     setWavePreview(null)
-    const initial = !seed && (!scopeArg || scopeArg === waveScope) && cached && cached.until > Date.now() ? cached : null
+    const initial = !seed && (!scopeArg || scopeArg === waveScope) && canStartPreparedWave(cached) ? cached : null
     waveSaltRef.current = initial?.salt ?? newSalt()
     setWaveLoading(true)
     try {
@@ -2813,7 +2821,7 @@ export default function App2() {
       if (request !== stationRequest.current) return
       // Шаг деградации показываем только когда он был: обычная волна молчит.
       setWaveDegraded(rep.degraded)
-      const items = rep.results.map(hubToItem).filter(item => item.songId || !coolingDown(item))
+      const items = rep.results.map(h => ({ ...hubToItem(h), exactRecording: Boolean(initial?.onboarding && rep === fromStartup) })).filter(item => item.songId || !coolingDown(item))
       if (!items.length) {
         // Сбой и пустота — разные вещи: при сбое волна не «закончилась», её надо повторить.
         setWaveError(rep.error || '')
@@ -2916,6 +2924,7 @@ export default function App2() {
     const request = Symbol()
     if (!refreshTail) topUpRef.current = request
     const before = queueRef.current
+    const onboarding = !waveSeed && waveScope === 'all' && before.some(item => item.exactRecording && stationItems.current.has(item))
     const exclude = before.slice(-200).map((x) => (x.artist || '') + '|' + (x.title || ''))
     try {
       // Общая волна идёт через detail: у неё есть error, и сбой больше не
@@ -2929,7 +2938,7 @@ export default function App2() {
       else {
         const last = before[refreshTail ? refreshTail.index : before.length - 1]
         const previous = last ? JSON.stringify([last.artist || '', last.title || '']) : undefined
-        const rep = await hubWaveDetail(24, undefined, waveScope, novelty, exclude, refreshTail ? newSalt() : waveSaltRef.current, previous)
+        const rep = await hubWaveDetail(24, undefined, waveScope, novelty, exclude, refreshTail ? newSalt() : waveSaltRef.current, previous, onboarding)
         r = rep.results
         fail = rep.error || ''
       }
@@ -2941,7 +2950,7 @@ export default function App2() {
       const latest = queueRef.current
       const seen = new Set(latest.slice(-200).map(x => x.key))
       const names = new Set(latest.slice(-200).map(x => aiKeyOf(x.artist, x.title)))
-      const add = r.map(hubToItem).filter(x => {
+      const add: Item[] = r.map(h => ({ ...hubToItem(h), exactRecording: onboarding })).filter(x => {
         const name = aiKeyOf(x.artist, x.title)
         if (waveSeed?.kind !== 'playlist' && coolingDown(x)) return false
         if (seen.has(x.key) || names.has(name) || (hideAi && isAiItem(x))) return false
@@ -3435,6 +3444,17 @@ export default function App2() {
   }
 
   function failAudio(msg: string, slowStart = false) {
+    if (current?.exactRecording && waveQueue && !offlineRef.current) {
+      clearTimeout(startTimer.current)
+      clearTimeout(stallRef.current)
+      clearTimeout(retryTimer.current)
+      attempt.current++
+      if (idx + 1 < queue.length) {
+        setNote('Запись недоступна — включаю следующий трек')
+        setIdx(idx + 1)
+      } else stopFailedStart('В этой подборке больше нет доступных записей', false)
+      return
+    }
     if (current && !recovering.current) playbackIssue(current, 'play', audio.current?.error ? `media_${audio.current.error.code}` : 'start_failed')
     if (offlineRef.current) {
       if (current?.songId && playbackIntent.current.playing) moveLocal(1)
@@ -4533,12 +4553,18 @@ export default function App2() {
         <Onboarding firstRun={setup === 'first'}
           refresh={refreshYm}
           prepare={async () => {
+            if (setup === 'manual' && waveScope !== 'all') {
+              firstWave.current = null
+              setWavePreview(null)
+              return true
+            }
             const salt = newSalt()
-            const result = hubWaveDetail(24, undefined, waveScope, novelty, undefined, salt)
+            const result = hubWaveDetail(24, undefined, 'all', novelty, undefined, salt, undefined, true)
             const response = await result
             if (!response.results.length || offlineRef.current) return false
-            firstWave.current = { salt, result, until: Date.now() + 60000 }
-            setWavePreview(waveItems(response.results.map(hubToItem), recentRef.current)[0])
+            firstWave.current = { salt, result, until: Date.now() + 60000, onboarding: true }
+            if (setup === 'first') setWaveScope('all')
+            setWavePreview(waveItems(response.results.map(h => ({ ...hubToItem(h), exactRecording: true })), recentRef.current)[0])
             return true
           }}
           onDone={(c: OnboardingChoice | null) => {
@@ -4550,7 +4576,7 @@ export default function App2() {
             setSetup('done')
             if (c) {
               void hubTaste().then(setTaste)
-              setTab('wave'); setNote('Профиль сохранён · волна готова')
+              setTab('wave'); setNote(setup === 'manual' && waveScope !== 'all' ? 'Профиль сохранён' : 'Профиль сохранён · волна готова')
             }
           }}
         />
@@ -5483,6 +5509,7 @@ export default function App2() {
             const a = audio.current
             if (!a || !playing || !current || srcKeyRef.current !== current.key) return
             if (offlineRef.current) { failAudio('Файл недоступен'); return }
+            if (current.exactRecording) { failAudio('Запись недоступна'); return }
             if (current.songId) { failAudio('Не удалось открыть скачанный файл'); return }
             buffering.current = true
             traceStage('error')
@@ -5731,12 +5758,13 @@ export default function App2() {
               </div>
             </div>
             <div className="set-row">
-              <SettingHint label="Плавное начало">Громкость трека нарастает от тишины до выбранного уровня за указанное время. 0 с — сразу на обычной громкости.</SettingHint>
-              <input aria-label="Плавное начало" type="range" min={0} max={8} step={1} value={crossfade} onChange={(e) => setCrossfade(Number(e.target.value))} />
-              <b>{crossfade} с</b>
+              <SettingHint label="Плавное начало">При запуске трека громкость плавно поднимается до выбранного уровня. Если выключено, трек сразу играет на выбранной громкости.</SettingHint>
+              <button type="button" role="switch" aria-label="Плавное начало" aria-checked={crossfade > 0} className={'switch' + (crossfade > 0 ? ' on' : '')} onClick={() => setCrossfade(crossfade > 0 ? 0 : 2)}><i /></button>
             </div>
             <h3 className="set-group">Персонализация</h3>
-            <button className="btn" disabled={offline} onClick={() => { setSettingsOpen(false); setSetup('manual') }}>Уточнить музыкальный вкус</button>
+            <div className="set-row">
+              <button className="btn" disabled={offline} onClick={() => { setSettingsOpen(false); setSetup('manual') }}>Уточнить музыкальный вкус</button>
+            </div>
             <details className="set-fold" onToggle={e => { if (e.currentTarget.open) void hubTaste().then(setTaste) }}>
               <summary>Рекомендации · Мой музыкальный вкус</summary>
               <TasteSummary taste={taste} />

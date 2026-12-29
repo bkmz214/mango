@@ -11,6 +11,10 @@ export function initialSetup(): Setup {
   return 'checking'
 }
 
+export function canStartPreparedWave(entry: {until: number; onboarding?: boolean} | null, now = Date.now()): boolean {
+  return !!entry && (entry.onboarding === true || entry.until > now)
+}
+
 export function waveItems<T extends {key:string}>(items:T[], recent:string[]) {
   const fresh = items.filter(item => !recent.includes(item.key))
   return fresh.length >= 8 ? fresh : items

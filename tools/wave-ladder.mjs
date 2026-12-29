@@ -68,9 +68,10 @@ export const EMPTY_HINT =
  * @param {(list: any[]) => any[]} [p.clean]  финальные фильтры (дизлайки, ИИ-метки, exclude)
  * @returns {Promise<{results: any[], degraded: null | {step: number, label: string}, meta: object, error: string}>}
  */
-export async function buildWaveLadder({ scope, catalog, local, playlists, clean } = {}) {
-  const attempts = waveAttempts(scope)
+export async function buildWaveLadder({ scope, catalog, local, playlists, clean, onboarding = false, target = 1 } = {}) {
+  const attempts = waveAttempts(scope).filter(a => !onboarding || (a.kind === 'catalog' && !a.noProfile))
   const filter = typeof clean === 'function' ? clean : (x) => x
+  let best = null
   for (const a of attempts) {
     let got = null
     try {
@@ -90,14 +91,17 @@ export async function buildWaveLadder({ scope, catalog, local, playlists, clean 
     }
     const results = raw.length ? filter(raw) : []
     if (!results.length) continue
-    return {
+    const batch = {
       results,
       // Шаг 1 — обычная волна, помечать нечего. Всё дальше — честная деградация.
       degraded: a.step > 1 && a.label ? { step: a.step, label: a.label } : null,
       meta: got && typeof got === 'object' ? got : {},
       error: '',
     }
+    if (results.length >= target) return batch
+    if (!best || results.length > best.results.length) best = batch
   }
+  if (best) return best
   const error = scope === 'own' ? 'Нет подходящих треков в библиотеке и сохранённых плейлистах.'
     : scope === 'new' ? 'Нет подходящих новых треков.' : EMPTY_HINT
   return { results: [], degraded: null, meta: {}, error }

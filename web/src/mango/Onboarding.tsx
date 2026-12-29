@@ -3,7 +3,6 @@ import { ArrowLeft, ArrowRight, Check, CheckCircle2, Disc3, ExternalLink, Link2,
 import './onboarding.css';
 import SelectMenu from './SelectMenu';
 import ProfileBackup from './ProfileBackup';
-import FirstRunHardware from './FirstRunHardware';
 import { hubCall, ymLogin, ymStatus } from '../api';
 import { previewYandex, transferYandex } from './yandexTransfer';
 
@@ -94,7 +93,6 @@ function toClusters(payload: unknown): Cluster[] {
 }
 
 export default function Onboarding({ firstRun = false, onDone, prepare, refresh }: { firstRun?: boolean; onDone: (choice: OnboardingChoice | null) => void; prepare: () => Promise<boolean>; refresh: () => void }) {
-  const [hardware, setHardware] = useState<'pending' | 'visible' | 'done'>('pending');
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -159,6 +157,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [savedChoice, setSavedChoice] = useState<string | null>(null);
   const [sugg, setSugg] = useState<{ name: string; count: number }[]>([]);
   const [popular, setPopular] = useState<{ name: string; count: number }[]>([]);
   const [suggOpen, setSuggOpen] = useState(false);
@@ -264,7 +263,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
       const result = `Добавлено: ${added ?? list.count}${missed ? ` · Пропущено: ${missed}` : ''}${repeated ? ` · Уже в списке: ${repeated}` : ''}`;
       setImported(prev => [...prev, {title, result}]);
       if (list.kind === 'song') setSongLink(''); else setLink('');
-      if (!ids.length) setError(names.length ? 'Точных записей нет в каталоге. Учтём исполнителей.' : 'Уточните вкус вручную: исполнители не найдены.');
+      if (!ids.length && !names.length) setError('Добавь любимого исполнителя, чтобы мы могли подобрать музыку.');
     } catch (e) { setError(e instanceof Error ? e.message : 'Не удалось обработать ссылку Яндекса.') }
     finally { setBusy(false); setStage('') }
   }
@@ -334,18 +333,23 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
 
   const canNext = selected.length >= MIN_CLUSTERS;
 
-  const finish = useCallback(
-    async (artistList: string[]) => {
-      if (busy) return;
-      preview.current?.pause();
-      const choice: OnboardingChoice = { clusterIds: [...selected], artists: [...artistList], trackIds: picks.map(t => t.id), likedIds, playlistIds };
-      setBusy(true);
-      setError(null);
-      setStage('Сохраняем твой выбор…');
-      setBuild(null);
-      try {
+  const choice: OnboardingChoice = { clusterIds: selected, artists, trackIds: picks.map(t => t.id), likedIds, playlistIds };
+  const choiceBody = JSON.stringify(choice);
+  const canRetry = savedChoice === choiceBody;
+  if (savedChoice !== null && !canRetry) setSavedChoice(null);
+  const submitLabel = canRetry ? 'Повторить подбор волны' : 'Собрать волну';
+
+  async function submitChoice() {
+    if (busy) return;
+    preview.current?.pause();
+    setBusy(true);
+    setError(null);
+    setStage(canRetry ? 'Подбираем первую волну…' : 'Сохраняем твой выбор…');
+    setBuild(null);
+    try {
+      if (!canRetry) {
         // Через Rust-прокси: webview не пропускает cross-origin POST на хаб.
-        const raw = await hubCall('/onboarding/choice', JSON.stringify(choice));
+        const raw = await hubCall('/onboarding/choice', choiceBody);
         const parsed = JSON.parse(raw) as { ok?: boolean; error?: string };
         if (!parsed || parsed.ok !== true) throw new Error(parsed?.error || 'save failed');
         setStage('Изучаем твой музыкальный вкус…');
@@ -365,18 +369,21 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
           }
         }
         if (!ready) { setError('Профиль пока не готов. Попробуйте ещё раз или измените выбор.'); return }
-        setStage('Подбираем первую волну…');
-        if (!await prepare()) { setError('Профиль сохранён. Волна пока пуста — попробуйте позже.'); return }
-        if (alive.current) onDone(choice);
-      } catch {
-        setError('Не удалось сохранить выбор. Проверьте, что плеер запущен.');
-      } finally {
-        setBusy(false);
-        setBuild(null);
       }
-    },
-    [busy, onDone, selected, picks, prepare, likedIds, playlistIds],
-  );
+      if (!alive.current) return;
+      setStage('Подбираем первую волну…');
+      let prepared = false;
+      try { prepared = await prepare(); } catch { /* сохранённый профиль можно использовать для повтора */ }
+      if (!alive.current) return;
+      if (prepared) { setSavedChoice(null); onDone(choice); }
+      else setSavedChoice(choiceBody);
+    } catch {
+      setError('Не удалось сохранить выбор. Проверьте, что плеер запущен.');
+    } finally {
+      setBusy(false);
+      setBuild(null);
+    }
+  }
 
   // Поиск по плиткам: русская подпись и служебный тег, без учёта регистра.
   const visibleTiles = useMemo(() => {
@@ -386,21 +393,13 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   }, [clusters, tileQuery]);
 
   function go(next: typeof step) { preview.current?.pause(); setPending(null); setError(null); setStep(next) }
-  function submitChoice() {
-    if (firstRun && hardware === 'pending') {
-      preview.current?.pause();
-      setHardware('visible');
-    } else void finish(artists);
-  }
   const welcome = !restoring && step === 0;
   const hasChoice = !!(selected.length || artists.length || picks.length || likedIds.length || playlistIds.length);
   return (
-    <div className="onb" role="dialog" aria-modal="true" aria-label={restoring ? 'Восстановление профиля' : hardware === 'visible' ? 'Режим анализа' : undefined} aria-labelledby={restoring || hardware === 'visible' ? undefined : 'onb-title'} onKeyDown={e => e.stopPropagation()}>
+    <div className="onb" role="dialog" aria-modal="true" aria-label={restoring ? 'Восстановление профиля' : undefined} aria-labelledby={restoring ? undefined : 'onb-title'} onKeyDown={e => e.stopPropagation()}>
       <div className={`onb-panel${welcome || busy ? ' onb-centered' : step !== 1 ? ' onb-panel-narrow' : ''}`}>
         {(welcome || busy) && <img className="onb-logo" src="/logo.png" alt="" width={80} height={80} />}
-        {restoring ? <ProfileBackup onBack={() => setRestoring(false)} /> : hardware === 'visible' ? (
-          <FirstRunHardware onContinue={() => { setHardware('done'); void finish(artists) }} />
-        ) : busy ? <div className="onb-build" role="status" aria-live="polite" aria-atomic="true">
+        {restoring ? <ProfileBackup onBack={() => setRestoring(false)} /> : busy ? <div className="onb-build" role="status" aria-live="polite" aria-atomic="true">
           <h1 id="onb-title" className="onb-title">{stage}</h1>
           {build ? <>
             <progress aria-label="Анализ исполнителей" value={build.done} max={build.total} />
@@ -485,7 +484,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                 <p className="onb-counter">{hasChoice ? 'Коллекция выбрана — можно собрать волну.' : 'Можно перенести несколько плейлистов подряд.'}</p>
                 {!pending && hasChoice && (
                   <div className="onb-row">
-                    <button type="button" className="onb-btn onb-btn-primary" onClick={submitChoice}>Собрать волну<ArrowRight size={16} strokeWidth={2} /></button>
+                    <button type="button" className="onb-btn onb-btn-primary" onClick={submitChoice}>{submitLabel}<ArrowRight size={16} strokeWidth={2} /></button>
                   </div>
                 )}
               </footer>
@@ -807,9 +806,9 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
           </div>
           <footer className="onb-foot">
             <p className="onb-counter">Выбрано песен: {picks.length} из 10</p>
-            <div className="onb-row"><button type="button" className="onb-btn" onClick={() => go(2)}>Назад</button><button type="button" className="onb-btn onb-btn-primary" disabled={!hasChoice} onClick={submitChoice}>Собрать волну<ArrowRight size={16} strokeWidth={2} /></button></div>
+            <div className="onb-row"><button type="button" className="onb-btn" onClick={() => go(2)}>Назад</button><button type="button" className="onb-btn onb-btn-primary" disabled={!hasChoice} onClick={submitChoice}>{submitLabel}<ArrowRight size={16} strokeWidth={2} /></button></div>
           </footer></>}
-        {error && <div className="onb-error" role="alert">{error}</div>}
+        {(error || (canRetry && (step === 3 || (step === 4 && !pending)))) && <div className="onb-error" role="alert">{error || 'Профиль сохранён. Не удалось подобрать волну — повторите подбор.'}</div>}
         <div className="onb-bottom">{step !== 0 && <button type="button" className="onb-link onb-back-link" onClick={() => go(0)}><ArrowLeft size={14} strokeWidth={1.9} />К выбору способа</button>}
         <button type="button" className="onb-link onb-skip-link" onClick={() => onDone(null)}>Пропустить и начать слушать</button></div>
         </>}

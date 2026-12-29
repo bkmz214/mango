@@ -56,7 +56,12 @@ export function verifiedReserve(row, release) {
     credits(row.artist) === credits(release.artist) && norm(row.title) === norm(release.title)
 }
 
-export function exactRelease(rows, artist, title) {
+function uniqueYmTrack(rows) {
+  const ids = new Set(rows.map(row => /^ym:(\d+):/.exec(row.id)?.[1]))
+  return ids.size === 1 ? rows[0] : undefined
+}
+
+export function exactRelease(rows, artist, title, unique = false) {
   const norm = s => String(s || '').normalize('NFC').toLowerCase().trim().replace(/\s+/g, ' ')
   // Диакритику снимаем (NFD + combining marks): Яндекс пишет «MC Stér», а в
   // каталоге артист «Mc Ster» — это одна запись. Дубликаты в списке Яндекса
@@ -67,10 +72,10 @@ export function exactRelease(rows, artist, title) {
   const credits = s => [...new Set(creditList(s))].join(',')
   const candidates = rows.filter(row => /^ym:\d+:\d*$/.test(row.id) && row.duration > 30 && norm(row.title) === norm(title))
   const requested = credits(artist)
-  const exact = candidates.find(row => credits(row.artist) === requested)
-  if (exact || !requested || requested.includes(',')) return exact
+  const exact = candidates.filter(row => credits(row.artist) === requested)
+  if (exact.length || !requested || requested.includes(',')) return unique ? uniqueYmTrack(exact) : exact[0]
   const lead = candidates.filter(row => creditList(row.artist)[0] === requested)
-  return lead.length === 1 ? lead[0] : undefined
+  return unique ? uniqueYmTrack(lead) : lead.length === 1 ? lead[0] : undefined
 }
 
 // Нейтральные издательские пометки в конце названия: у Apple «Our Power», а в
@@ -93,7 +98,11 @@ export function stripEditionSuffix(title) {
  * Slowed, Remix) по-прежнему не подменяют запрошенную песню.
  */
 export function ymAudioMatch(rows, artist, title, duration) {
-  const exact = exactRelease(rows, artist, title)
+  const knownDuration = Number.isFinite(duration) && duration > 0
+  if (knownDuration) {
+    rows = rows.filter(row => Number.isFinite(row.duration) && Math.abs(row.duration - duration) <= 3)
+  }
+  const exact = exactRelease(rows, artist, title, knownDuration)
   if (exact) return exact
   const norm = s => String(s || '').normalize('NFC').toLowerCase().trim().replace(/\s+/g, ' ')
   const creditList = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -104,11 +113,11 @@ export function ymAudioMatch(rows, artist, title, duration) {
   const candidates = (rows || []).filter(row => /^ym:\d+:\d*$/.test(row.id) && row.duration > 30 && norm(stripEditionSuffix(row.title)) === base)
   const requested = credits(artist)
   if (!requested) return undefined
-  const exactC = candidates.find(row => credits(row.artist) === requested)
-  if (exactC) return exactC
+  const exactC = candidates.filter(row => credits(row.artist) === requested)
+  if (exactC.length) return knownDuration ? uniqueYmTrack(exactC) : exactC[0]
   if (!requested.includes(',')) {
     const lead = candidates.filter(row => creditList(row.artist)[0] === requested)
-    if (lead.length) return lead.length === 1 ? lead[0] : undefined
+    if (lead.length) return knownDuration ? uniqueYmTrack(lead) : lead.length === 1 ? lead[0] : undefined
   }
 
   // Only a word with a visible prefix and a same-length masked suffix may differ.
@@ -118,7 +127,6 @@ export function ymAudioMatch(rows, artist, title, duration) {
   for (const row of rows || []) {
     const id = /^ym:(\d+):\d*$/.exec(row.id)?.[1]
     if (!id || !Number.isFinite(row.duration) || row.duration <= 30 || credits(row.artist) !== requested) continue
-    if (Number.isFinite(duration) && duration > 0 && Math.abs(row.duration - duration) > 3) continue
     const parts = norm(row.title).split(' ')
     if (parts.length !== words.length) continue
     let masks = 0

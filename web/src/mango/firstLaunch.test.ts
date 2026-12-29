@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest'
-import { initialSetup, waveItems } from './firstLaunch'
+import { canStartPreparedWave, initialSetup, waveItems } from './firstLaunch'
+
+it('keeps the prepared onboarding queue available until the first play', () => {
+  expect(canStartPreparedWave({ until: 100, onboarding: true }, 101)).toBe(true)
+  expect(canStartPreparedWave({ until: 100 }, 101)).toBe(false)
+  expect(canStartPreparedWave(null, 101)).toBe(false)
+})
 
 it('открывает мастер только на чистом старте, не теряет прерванную настройку', () => {
   localStorage.clear()

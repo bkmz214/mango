@@ -176,3 +176,13 @@ test('ymAudioMatch: masked title requires matching credits and a unique track ID
   const exact = { ...row, title: 'так похуй', id: 'ym:137300019:35861245' }
   assert.equal(match([row, exact]), exact)
 })
+test('catalog duration rejects a same-title Yandex recording of a different length', () => {
+  const wrong = { id: 'ym:1:1', artist: 'Fixture', title: 'Song', duration: 240 }
+  const right = { ...wrong, id: 'ym:2:1', duration: 180 }
+  assert.equal(queries.ymAudioMatch([wrong], 'Fixture', 'Song', 180), undefined)
+  assert.equal(queries.ymAudioMatch([wrong, right], 'Fixture', 'Song', 180), right)
+  const competing = { ...right, id: 'ym:3:1', duration: 181 }
+  assert.equal(queries.ymAudioMatch([right, competing], 'Fixture', 'Song', 180), undefined)
+  assert.equal(queries.ymAudioMatch([competing, right], 'Fixture', 'Song', 180), undefined)
+  assert.equal(queries.ymAudioMatch([right, { ...right, id: 'ym:2:9' }], 'Fixture', 'Song', 180), right)
+})

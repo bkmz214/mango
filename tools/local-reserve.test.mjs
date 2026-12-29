@@ -106,6 +106,9 @@ test('fresh Hub serves the verified reserve through the real HTTP route', { time
     assert.equal(solo.status, 200)
     assert.deepEqual(Buffer.from(await solo.arrayBuffer()), bytes)
     const get = (suffix, options) => fetch(base + suffix, { signal: AbortSignal.timeout(4000), ...options })
+    for (const mode of ['', '&localOnly=1', '&prepare=1', '&prepare=complete', '&retry=1']) {
+      assert.equal((await get('&exactRecording=1' + mode)).status, 404, mode || 'play')
+    }
     assert.equal((await get('&prepare=complete')).status, 204)
     assert.equal((await get('&prepare=availability')).status, 204)
     const full = await get('')

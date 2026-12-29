@@ -1051,11 +1051,11 @@ export type WaveReply = {
   ready?: boolean
 }
 
-export async function hubWaveDetail(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[], salt?: number, previous?: string): Promise<WaveReply> {
+export async function hubWaveDetail(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[], salt?: number, previous?: string, onboarding = false): Promise<WaveReply> {
   const nov = novelty == null ? waveNovelty() : novelty
   const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov)) + waveExcludeQs(exclude) + (salt ? '&salt=' + Math.abs(Math.floor(salt)) : '')
   try {
-    const j = JSON.parse(await hubCall(withNoAi(q + (previous ? '&previous=' + encodeURIComponent(previous) : ''))))
+    const j = JSON.parse(await hubCall(withNoAi(q + (previous ? '&previous=' + encodeURIComponent(previous) : '') + (onboarding ? '&onboarding=1' : ''))))
     const d = j && j.degraded
     return {
       results: (j && j.results) ?? [],
@@ -1209,10 +1209,11 @@ export function hubScStreamUrl(trackUrl: string): string {
 
 export type StreamResolveResult = { url: string; preview?: boolean; source?: string; ymId?: string; ymMiss?: string }
 
-export async function hubStreamResolve(id: string, meta?: { artist?: string; title?: string }): Promise<StreamResolveResult> {
+export async function hubStreamResolve(id: string, meta?: { artist?: string; title?: string; exactRecording?: boolean }): Promise<StreamResolveResult> {
   const q = new URLSearchParams({ id })
   if (meta?.artist) q.set('artist', meta.artist)
   if (meta?.title) q.set('title', meta.title)
+  if (meta?.exactRecording) q.set('exactRecording', '1')
   const j = JSON.parse(await hubCall('/stream-url?' + q.toString()))
   if (!j.url) {
     const err: any = new Error(j.error || 'нет ссылки на поток')

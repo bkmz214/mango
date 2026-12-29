@@ -88,6 +88,21 @@ it('при частичном импорте сохраняет точный ID 
   await waitFor(()=>expect(done).toHaveBeenCalledWith(expect.objectContaining({likedIds:[41],playlistIds:[],artists:['Outside Catalog']})),{timeout:2500})
   expect(vi.mocked(hubCall).mock.calls.map(c=>c[0])).not.toContain('/ym-import')
 })
+it('не показывает ошибку после успешного переноса без точных совпадений',async()=>{
+  setup()
+  const base=vi.mocked(hubCall).getMockImplementation()!
+  vi.mocked(hubCall).mockImplementation(async (path,...rest)=>{
+    const raw=await base(path,...rest)
+    return path==='/ym-import-preview' ? JSON.stringify({...JSON.parse(raw),matched:[]}) : raw
+  })
+  fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
+  fireEvent.click(await screen.findByLabelText('Коллекция Яндекс Музыки'))
+  fireEvent.click(await screen.findByRole('option',{name:/Мне нравится/}))
+  fireEvent.click(screen.getByText('Добавить плейлист'))
+  fireEvent.click(await screen.findByText('Подтвердить перенос'))
+  await screen.findByText(/Добавлено: 1/)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
 it('не объявляет готовность при ошибке профиля и разрешает пропуск',async()=>{
   const {done,prepare}=setup(false)
   fireEvent.click(screen.getByText('Настроить самостоятельно'))
@@ -98,28 +113,29 @@ it('не объявляет готовность при ошибке профи�
   expect(prepare).not.toHaveBeenCalled(); expect(done).not.toHaveBeenCalled()
   fireEvent.click(screen.getByText('Пропустить и начать слушать')); expect(done).toHaveBeenCalledWith(null)
 })
-it('на первом запуске показывает оборудование один раз и ждёт реального прогресса',async()=>{
+it('на первом запуске сразу готовит волну и ждёт реального прогресса',async()=>{
   const {done,prepare}=setup(true,true)
   expect(screen.getByRole('dialog',{name:'Давай познакомимся с твоей музыкой'})).toBeTruthy()
   fireEvent.click(screen.getByText('Настроить самостоятельно'))
   fireEvent.click(await screen.findByText('Synth'))
   fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
   fireEvent.click(screen.getByText('Собрать волну'))
-  expect(vi.mocked(hubCall).mock.calls.some(([url])=>url==='/onboarding/choice')).toBe(false)
+  expect(vi.mocked(hubCall).mock.calls.some(([url])=>url==='/onboarding/choice')).toBe(true)
   const base=vi.mocked(hubCall).getMockImplementation()!
   let polls=0
   vi.mocked(hubCall).mockImplementation(async(url,...rest)=>url==='/onboarding/progress' && !polls++ ? JSON.stringify({running:true,done:2,total:5}) : base(url,...rest))
   prepare.mockResolvedValueOnce(false)
-  fireEvent.click(screen.getByText('Продолжить на процессоре'))
   const bar=await screen.findByRole('progressbar',{name:'Анализ исполнителей'},{timeout:2500}) as HTMLProgressElement
   expect([bar.value,bar.max]).toEqual([2,5])
   expect(done).not.toHaveBeenCalled()
   await screen.findByRole('alert',{}, {timeout:2500})
-  fireEvent.click(screen.getByText('Собрать волну'))
+  fireEvent.click(screen.getByRole('button', {name:'Повторить подбор волны'}))
   expect(screen.queryByText('Продолжить на процессоре')).toBeNull()
   await waitFor(()=>expect(done).toHaveBeenCalledOnce(),{timeout:2500})
+  expect(prepare).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(hubCall).mock.calls.filter(([path])=>path==='/onboarding/choice')).toHaveLength(1)
 })
-it('после переноса Яндекса тоже ждёт выбора оборудования на первом запуске',async()=>{
+it('после переноса Яндекса сразу готовит волну без выбора оборудования',async()=>{
   const {done}=setup(true,true)
   fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
   fireEvent.click(await screen.findByLabelText('Коллекция Яндекс Музыки'))
@@ -127,8 +143,42 @@ it('после переноса Яндекса тоже ждёт выбора о
   fireEvent.click(screen.getByText('Добавить плейлист'))
   fireEvent.click(await screen.findByText('Подтвердить перенос'))
   fireEvent.click(await screen.findByText('Собрать волну'))
-  fireEvent.click(screen.getByText('Продолжить на процессоре'))
+  expect(screen.queryByText('Продолжить на процессоре')).toBeNull()
   await waitFor(()=>expect(done).toHaveBeenCalledWith(expect.objectContaining({likedIds:[41]})),{timeout:2500})
+})
+
+it('после сбоя подбора повторяет только подготовку, не перенос и не сохранение',async()=>{
+  const {done,prepare}=setup(true,true)
+  prepare.mockRejectedValueOnce(new Error('temporarily unavailable'))
+  fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
+  fireEvent.click(await screen.findByLabelText('Коллекция Яндекс Музыки'))
+  fireEvent.click(await screen.findByRole('option',{name:/Мне нравится/}))
+  fireEvent.click(screen.getByText('Добавить плейлист'))
+  fireEvent.click(await screen.findByText('Подтвердить перенос'))
+  fireEvent.click(await screen.findByText('Собрать волну'))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Профиль сохранён')
+  const callCount=vi.mocked(hubCall).mock.calls.length
+  fireEvent.click(screen.getByRole('button',{name:'Повторить подбор волны'}))
+  await waitFor(()=>expect(done).toHaveBeenCalledWith(expect.objectContaining({likedIds:[41]})))
+  expect(prepare).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(hubCall).mock.calls).toHaveLength(callCount)
+})
+
+it('после изменения песен сохраняет новый выбор перед подготовкой',async()=>{
+  const {done,prepare}=setup()
+  prepare.mockResolvedValueOnce(false)
+  fireEvent.click(screen.getByText('Настроить самостоятельно'))
+  fireEvent.click(await screen.findByText('Synth'))
+  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+  fireEvent.click(screen.getByText('Собрать волну'))
+  await screen.findByRole('alert')
+  expect(screen.getByRole('button',{name:'Повторить подбор волны'})).toBeTruthy()
+  fireEvent.click(await screen.findByRole('button',{name:'A — Song (Nightcore)'}))
+  expect(screen.queryByRole('button',{name:'Повторить подбор волны'})).toBeNull()
+  fireEvent.click(screen.getByText('Собрать волну'))
+  await waitFor(()=>expect(done).toHaveBeenCalledWith(expect.objectContaining({trackIds:[41]})))
+  const choices=vi.mocked(hubCall).mock.calls.filter(([path])=>path==='/onboarding/choice')
+  expect(choices.map(([,body])=>JSON.parse(body!).trackIds)).toEqual([[],[41]])
 })
 
 it('повторное добавление того же плейлиста Яндекса (existingId уже есть) всё равно вызывает transferYandex и обновляет его без дубля', async () => {

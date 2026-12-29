@@ -34,6 +34,7 @@ function tempDb(t, rows) {
       artist: row.artist,
       title: row.title,
       album: null,
+      tag: row.tag || null,
       cover_url: row.cover_url || null,
       popularity: row.popularity || 0,
     });
@@ -163,6 +164,28 @@ test('buildOnboardingProfile: пустой выбор даёт null', (t) => {
   }
 });
 
+test('buildOnboardingProfile: смешанный выбор сохраняет жанры из каталога и styleExtras', (t) => {
+  const db = tempDb(t, [{ artist: 'A', title: 'a', tag: 'house', vec: vec([1, 0, 0]) }]);
+  const styleExtras = new Map([
+    ['house', { vecs: [vec([0, 0, 1])], tracks: 1 }],
+    ['techno', { vecs: [vec([0, 1, 0])], tracks: 1 }],
+  ]);
+  const profile = buildOnboardingProfile(db, { tags: ['house', ' Techno '] }, { styleExtras });
+  assert.ok(Math.abs(profile.vec[0] - Math.SQRT1_2) < 1e-6);
+  assert.ok(Math.abs(profile.vec[1] - Math.SQRT1_2) < 1e-6);
+  assert.equal(profile.vec[2], 0, 'резервный вектор не заменяет жанр из каталога');
+  assert.equal(profile.evidence, 2);
+  assert.equal(profile.styles, 2);
+});
+
+test('buildOnboardingProfile: styleExtras работают без каталога', () => {
+  const styleExtras = new Map([['techno', { vecs: [vec([0, 1, 0])], tracks: 1 }]]);
+  const profile = buildOnboardingProfile(null, { tags: ['techno'] }, { styleExtras });
+  assert.deepEqual(Array.from(profile.vec), [0, 1, 0]);
+  assert.equal(profile.evidence, 1);
+  assert.equal(profile.styles, 1);
+});
+
 test('buildOnboardingProfile: нормализованный вектор и учёт артистов без регистра', (t) => {
   const rows = [
     { artist: 'Кино', title: 'a', vec: vec([1, 0, 0]) },
@@ -265,4 +288,11 @@ test('saveChoice/readChoice: снимок кластеров переживае�
   assert.equal(back.clusterVecs[0].id, 7);
   assert.equal(back.clusterVecs[0].tracks, 12);
   assert.equal(back.clusterVecs[0].vec.length, 8);
+});
+test('playlist taste does not borrow a vector from a different-length recording', async () => {
+  const { matchTasteTracks } = await import('./onboarding.mjs');
+  const row = { id: 1, artist: 'Fixture', title: 'Song', duration: 240 };
+  const imported = { ...row, id: 'ym:2', duration: 180 };
+  assert.deepEqual(matchTasteTracks([row], [imported]), []);
+  assert.deepEqual(matchTasteTracks([{ ...row, duration: 182 }], [imported]).map(x => x.id), [1]);
 });

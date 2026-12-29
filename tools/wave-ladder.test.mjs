@@ -4,6 +4,24 @@ import { waveAttempts, buildWaveLadder, EMPTY_HINT, HEARD_STEPS } from './wave-l
 
 const T = (n) => Array.from({ length: n }, (_, i) => ({ id: 'cat:' + i, artist: 'A' + i, title: 't' + i }));
 
+test('first personal wave cannot fall back to generic or local tracks', async () => {
+  const build = (tracks) => buildWaveLadder({ scope: 'all', onboarding: true,
+    catalog: a => ({ results: a.noProfile ? T(1) : a.heardDays === 0 ? tracks : [] }),
+    local: () => ({ results: T(1) }),
+  });
+  assert.deepEqual((await build([])).results, []);
+  assert.deepEqual((await build(T(2))).results, T(2));
+});
+
+test('first wave looks for a fuller personal batch after filtering', async () => {
+  const got = await buildWaveLadder({ scope: 'all', onboarding: true, target: 20,
+    catalog: a => ({ results: a.heardDays === 14 ? T(3) : T(22) }),
+    clean: rows => rows.slice(2),
+  });
+  assert.deepEqual(got.results, T(22).slice(2));
+  assert.equal(got.degraded.step, 2);
+});
+
 test('own uses saved Yandex playlists without local files or catalog recommendations', async () => {
   const track = { id: 'ym:123:456', artist: 'Fixture', title: 'Song' };
   const got = await buildWaveLadder({
