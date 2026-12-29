@@ -147,6 +147,15 @@ it('сбой обеих HEAD-проверок не удаляет загружа
   expect(audio.getAttribute('src')).toBeNull()
 })
 
+it('не записывает несыгранный трек волны в недавние и вкус', async () => {
+  const add = vi.spyOn(api, 'hubHistoryAdd').mockResolvedValue('ok')
+  const audio = await wave()
+  expect(add).not.toHaveBeenCalled()
+  fireEvent.playing(audio)
+  expect(add).not.toHaveBeenCalled()
+  expect(JSON.parse(localStorage.getItem('mango.hist') || '[]')).toHaveLength(0)
+})
+
 it('без локальных песен сбрасывает поток, повторно проверяет сеть через пять секунд', async()=>{
   vi.spyOn(HTMLMediaElement.prototype,'load').mockImplementation(()=>{})
   const audio = await wave()

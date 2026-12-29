@@ -132,6 +132,12 @@ function installerFreshness() {
 function main() {
   console.log('сборка релиза')
 
+  // Один релиз обязан иметь одну версию во всех манифестах. Иначе можно
+  // собрать EXE одной версии из фронтенда другой версии и заметить это уже
+  // после установки.
+  step('проверка версии проекта')
+  run('node', ['tools/version-check.mjs'])
+
   checkResources()
   if (ONLY_CHECK) {
     run('node', ['tools/check-installed.mjs'])

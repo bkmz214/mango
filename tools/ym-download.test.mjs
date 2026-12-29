@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import { transferSuffix } from './ym-transfer.mjs'
+import { publishTagged } from './import-art.mjs'
 
 // Только ymDownloadInner из hub.mjs: без запуска сервера, ffmpeg и сети.
 const source = readFileSync(new URL('./hub.mjs', import.meta.url), 'utf8')
@@ -54,6 +55,7 @@ function harness({ dlStatus = 200, dlBody = null } = {}) {
     },
     fetchCover: async cover => { calls.covers.push(cover); return null },
     embedCover: async () => {},
+    publishTagged,
   })
   return { calls, download, root, LIBRARY, cleanup: () => rmSync(root, { recursive: true, force: true }) }
 }

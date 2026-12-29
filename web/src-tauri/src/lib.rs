@@ -1776,6 +1776,43 @@ fn http_get(url: String) -> Result<String, String> {
     }
 }
 
+fn validate_local_service_url(url: &str, port: u16, path_prefix: &str) -> Result<(), String> {
+    let parsed = tauri::Url::parse(url).map_err(|_| "некорректный URL".to_string())?;
+    let host = parsed.host_str().unwrap_or_default();
+    let local = matches!(host, "127.0.0.1" | "localhost" | "::1")
+        && parsed.scheme() == "http"
+        && parsed.port_or_known_default() == Some(port)
+        && parsed.path().starts_with(path_prefix)
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.fragment().is_none();
+    if local { Ok(()) } else { Err("разрешены только локальные сервисы Mango".to_string()) }
+}
+
+#[cfg(test)]
+mod local_service_url_tests {
+    use super::validate_local_service_url;
+
+    #[test]
+    fn allows_only_expected_loopback_service() {
+        assert!(validate_local_service_url("http://127.0.0.1:4540/health", 4540, "/").is_ok());
+        assert!(validate_local_service_url("http://localhost:4533/rest/ping", 4533, "/rest/").is_ok());
+    }
+
+    #[test]
+    fn rejects_remote_hosts_wrong_ports_and_credentials() {
+        for url in [
+            "https://example.com/",
+            "http://127.0.0.1:4541/health",
+            "http://127.0.0.1:4540.evil.example/health",
+            "http://user:pass@127.0.0.1:4540/health",
+            "http://127.0.0.1:4533/config",
+        ] {
+            assert!(validate_local_service_url(url, 4540, "/").is_err(), "{url}");
+        }
+    }
+}
+
 fn http_post(url: String, body: String) -> Result<String, String> {
     let res = ureq::post(&url)
         .set("Content-Type", "application/json")
@@ -1792,6 +1829,7 @@ fn http_post(url: String, body: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn nd_get(url: String) -> Result<String, String> {
+    validate_local_service_url(&url, 4533, "/rest/")?;
     tauri::async_runtime::spawn_blocking(move || http_get(url))
         .await
         .map_err(|e| e.to_string())?
@@ -1799,6 +1837,7 @@ async fn nd_get(url: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn hub_get(url: String) -> Result<String, String> {
+    validate_local_service_url(&url, 4540, "/")?;
     tauri::async_runtime::spawn_blocking(move || http_get(url))
         .await
         .map_err(|e| e.to_string())?
@@ -1806,6 +1845,7 @@ async fn hub_get(url: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn hub_post(url: String, body: String) -> Result<String, String> {
+    validate_local_service_url(&url, 4540, "/")?;
     tauri::async_runtime::spawn_blocking(move || http_post(url, body))
         .await
         .map_err(|e| e.to_string())?

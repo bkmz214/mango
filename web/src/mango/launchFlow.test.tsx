@@ -80,6 +80,21 @@ it('профиль Hub без локальных настроек не прох�
   expect(screen.queryByText('Настроить самостоятельно')).toBeNull()
   expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
 })
+it('повторяет загрузку библиотеки после позднего старта Navidrome', async () => {
+  vi.useFakeTimers()
+  const ping = vi.spyOn(api, 'ping').mockResolvedValueOnce(false).mockResolvedValue(true)
+  vi.spyOn(api, 'albumList').mockResolvedValue([])
+  vi.spyOn(api, 'playlists').mockResolvedValue([])
+  vi.spyOn(api, 'getAllSongs').mockResolvedValue([])
+  vi.spyOn(api, 'getStarred').mockResolvedValue([])
+  try {
+    await launch(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(3500) })
+    expect(ping.mock.calls.length).toBeGreaterThanOrEqual(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
 it('сохраняет открытую анкету и жанр при отключении сети', async () => {
   await launch(false)
   fireEvent.click(await screen.findByText('Настроить самостоятельно'))

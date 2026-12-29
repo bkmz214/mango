@@ -17,7 +17,8 @@ for (const prepare of [false,true]) test(`недоступный ID не зам�
   const fail = (...args) => { requested=args.at(-1); return Promise.reject(Error('unavailable')) }
   const status=await vm.runInNewContext(`${functions}\n(async()=>{${route}})()`,{
     waitForDelivery, CLIENT_GONE,
-    url,req:{method:'GET',headers:{range:prepare?'bytes=0-4095':'bytes=0-'}},res:{},ytBusy:false,cacheFileOk:()=>false,
+    url,req:{method:'GET',headers:{range:prepare?'bytes=0-4095':'bytes=0-'}},res:{},ytBusy:false,foreground:false,cacheFileOk:()=>false,
+    pendingYtFile:()=>null,
     setTimeout,clearTimeout,process:{env:{}},ytDownloading:new Map(),ytWarming:new Map(),ytUrlCache:new Map(),
     artist:'Band',title:'Song',file:'unused',key:'test',quality:'high',YT_PRIO_PLAY:1,ytId:exact,
     warmFile:fail,ytDownload:fail,json:(_,code)=>code,scFindTrack(){throw Error('unexpected SoundCloud lookup')}

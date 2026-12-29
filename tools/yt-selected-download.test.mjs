@@ -19,6 +19,7 @@ function harness({ duration = 182, fail = false } = {}) {
     runWithProgress:async args=>{ calls.downloads.push(args); if (fail) throw Error('offline') },
     run:async(_,args)=>calls.tags.push(args), fetchCover:async cover=>cover,
     embedCover:async(_,cover)=>calls.covers.push(cover),
+    publishTagged:async(tagged, final, cover, embed)=>{ if (cover) await embed(tagged, cover) },
     cfg:()=>({}), readYmToken:()=>'', verifyBySound:async()=>({verdict:'unchecked'}),
     checkDownloaded, probeDuration:async()=>duration,
   })

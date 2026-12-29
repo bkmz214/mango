@@ -1334,6 +1334,9 @@ export default function App2() {
     return false
   }
   const [online, setOnline] = useState<boolean | null>(null)
+  const onlineRef = useRef<boolean | null>(null)
+  onlineRef.current = online
+  const libraryLoadingRef = useRef(false)
   const [loginRequired, setLoginRequired] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [loginError, setLoginError] = useState('')
@@ -1704,6 +1707,7 @@ export default function App2() {
   const srcKeyRef = useRef('')
   const ytLaunch = useRef<{ key: string; trace: string; sent: Set<string>; failed: boolean; ymMiss?: string } | null>(null)
   const manualRetry = useRef('')
+  const historyStartRef = useRef('')
   function traceStage(stage: 'playing' | 'progress' | 'error' | 'slow-skip') {
     const launch = ytLaunch.current
     if (!launch || launch.key !== current?.key || previewRef.current) return
@@ -1755,13 +1759,14 @@ export default function App2() {
   useLayoutEffect(() => { activeStream.current = !!current && !current.songId }, [current])
   const idxRef = useRef(idx)
   idxRef.current = idx
-  useLayoutEffect(() => { ytLaunch.current = null; manualRetry.current = '' }, [current?.key])
+  useLayoutEffect(() => { ytLaunch.current = null; manualRetry.current = ''; historyStartRef.current = '' }, [current?.key])
 
-  // пишем трек в историю прослушиваний
-  useEffect(() => {
-    if (!current?.title) return
-    const entry = { artist: current.artist || '', title: current.title, cover: current.cover, songId: current.songId, ymId: current.ymId, source: current.source, scUrl: current.scUrl, ytId: videoOf(current), duration: current.duration, preview: current.preview }
-    // Пишем на старте трека, поэтому скипнутый трек тоже остаётся в «Недавних».
+  // Пишем трек в историю только после фактического движения позиции. Выбор
+  // карточки сам по себе не является прослушиванием: нерабочие записи волны
+  // раньше попадали в «Недавно слушали» и искажали последующие рекомендации.
+  function recordHistory(item: Item | undefined) {
+    if (!item?.title || previewRef.current) return
+    const entry = { artist: item.artist || '', title: item.title, cover: item.cover, songId: item.songId, ymId: item.ymId, source: item.source, scUrl: item.scUrl, ytId: videoOf(item), duration: item.duration, preview: item.preview }
     // Локальная копия — на случай, когда хаб недоступен.
     try {
       const k = (x: HistRow) => x.ytId ? historyKey(x) : historyKey(x).toLowerCase()
@@ -1772,7 +1777,7 @@ export default function App2() {
     hubHistoryAdd(entry)
       .then(() => hubHistory(20).then(setHist).catch(() => {}))
       .catch(() => {})
-  }, [current?.key])
+  }
 
   // «похоже по звуку» — локальные векторы из hub (/local/similar)
   useEffect(() => {
@@ -1868,12 +1873,14 @@ export default function App2() {
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
   /** Библиотека грузится отдельно от остального: её нужно уметь перезапросить. */
   async function loadLibrary(check = ping) {
-    const okPing = await check()
-    if (!mountedRef.current) return
-    setLoginRequired(okPing === 'auth')
-    setOnline(okPing === true)
-    if (okPing !== true) return
+    if (libraryLoadingRef.current) return
+    libraryLoadingRef.current = true
     try {
+      const okPing = await check()
+      if (!mountedRef.current) return
+      setLoginRequired(okPing === 'auth')
+      setOnline(okPing === true)
+      if (okPing !== true) return
       // Без .catch(() => []): сбой не должен выглядеть как пустая библиотека.
       // Раньше reject превращался в fulfilled [] → setLib([]) стирал список
       // молча, и ни ошибки, ни «Повторить» не появлялось (баг 2026-12-10).
@@ -1895,6 +1902,7 @@ export default function App2() {
       }
       if (res.every((x) => x.status === 'rejected')) setNote('Navidrome не отдал библиотеку')
     } catch (e) { setNote(String(e)) }
+    finally { libraryLoadingRef.current = false }
   }
   async function retryLibrary() {
     if (connecting) return
@@ -1919,6 +1927,21 @@ export default function App2() {
     }
   }
   useEffect(() => { loadLibrary() }, [])
+
+  // При первом запуске сервисы Tauri стартуют параллельно с WebView. Если
+  // Navidrome ещё не ответил на первый ping, повторяем загрузку после готовности
+  // Hub, иначе человек видит пустую библиотеку до ручного нажатия «Повторить».
+  useEffect(() => {
+    if (offline || hubOk !== true || online === true) return
+    let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const retry = async () => {
+      await loadLibrary()
+      if (alive && onlineRef.current !== true) timer = setTimeout(retry, 3000)
+    }
+    void retry()
+    return () => { alive = false; if (timer) clearTimeout(timer) }
+  }, [hubOk, offline, online])
 
   useEffect(() => {
     let alive = true
@@ -3090,7 +3113,13 @@ export default function App2() {
     if (!waitingForSelection()) waveDeadline.current = 0
     if (startRef.current.key === current.key) return
     startRef.current = { key: current.key, at: now }
-    listen(current, 'start', at, dur || current.duration)
+    if (at > 0 && historyStartRef.current !== current.key) {
+      historyStartRef.current = current.key
+      recordHistory(current)
+    }
+    // playing на нулевой позиции нужен плееру для переходов, но это ещё не
+    // прослушивание. Техническое событие не должно влиять на рекомендации.
+    listen(current, 'start', at, dur || current.duration, at <= 0)
   }
   /** Ручное переключение до середины; без длительности — до 30 с. */
   function skipEarly(it: Item | undefined, advance = false) {

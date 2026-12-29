@@ -35,7 +35,9 @@ async function prepare({ busy = 0, cancel = false, range = 'bytes=0-4095', prefi
   const start = Date.now()
   res.on('finish', () => { if (!completed) first = Date.now()-start })
   if (cancel) setTimeout(() => res.destroy(), 10)
-  const ctx = {waitForDelivery, CLIENT_GONE, fs, setTimeout, clearTimeout, process:{env:{}}, ytDownloading:new Map(), ytWarming:warming,
+  // В реальном handle этот флаг вычисляется до вырезанного маршрута. Тест
+  // передаёт его явно, чтобы изоляция не меняла область видимости обработчика.
+  const ctx = {waitForDelivery, CLIENT_GONE, fs, setTimeout, clearTimeout, process:{env:{}}, foreground:false, ytDownloading:new Map(), ytWarming:warming,
     key:'target', artist:'', title:'', file, quality:'high', req:{method:'GET',headers:{range}},res,
     url:new URL('http://localhost/yt-audio?prepare=1'), json:(_,code)=>{res.code=code},
     ytBusy:false, cacheFileOk:()=>false,
