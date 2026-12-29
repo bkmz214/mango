@@ -66,6 +66,9 @@ export const CORE_GENRE_SHARE = 0.4
  */
 const NOVELTY_SHARE = 1.5;
 
+const PERSONAL_MIN_SIMILARITY = .2
+const PERSONAL_DISCOVERY_MARGIN = .3
+
 // Порог готовности — общий с rank.mjs (одна единица измерения на проект).
 // Реэкспорт, чтобы не менять импорты в hub-server.mjs.
 export { READY_EVIDENCE };
@@ -492,9 +495,34 @@ export function rankCatalog(db, options) {
   return rankMatrix(matrixFor(db), options)
 }
 
-export function rankMatrix(m, options) {
+export function rankMatrix(m, options, tasteWindows = null) {
+  options = { ...options, tasteWindows }
+  const { closeStart = 0, limit = 20, visible = limit, perArtist = MAX_PER_ARTIST } = options
+  const size = Math.floor(Math.min(closeStart, visible, limit))
+  if (size < 1 || !(options.profile?.vec || options.profiles?.length > 1)) {
+    return rankWithDiscovery(m, options)
+  }
+  // Let each direction contribute close neighbours before sampling discoveries.
+  // Keep exclusions and negative feedback even when positive discovery boosts are off.
+  const head = rankBase(m, { ...options, limit: size, minSimilarity: options.minSimilarity ?? PERSONAL_MIN_SIMILARITY,
+    novelty: 0, salt: 0, playlistBonus: null, trendBoost: 0, affinity: null })
+  const tail = rankWithDiscovery(m, options)
+  if (!head.length) return tail
+  const rows = new Map(), counts = new Map()
+  for (const row of head.map(row => ({ ...row, closeOpening: true })).concat(tail)) {
+    const artist = artistKeyOf(row.artist)
+    const count = counts.get(artist) || 0
+    if (rows.has(row.id) || count >= perArtist) continue
+    rows.set(row.id,row)
+    counts.set(artist,count+1)
+    if (rows.size >= limit) break
+  }
+  return [...rows.values()]
+}
+
+function rankWithDiscovery(m, options) {
   const { playlistBonus, limit = 20, visible = limit, perArtist = MAX_PER_ARTIST } = options
-  if (options.mixDirections && options.profiles?.length > 1) {
+  if (!options.tasteGuard && options.mixDirections && options.profiles?.length > 1) {
     const primary = rankBase(m, { ...options, profiles: null })
     const directions = rankBase(m, options)
     const keep = Math.floor(Math.min(visible, limit) * 0.75)
@@ -514,7 +542,7 @@ export function rankMatrix(m, options) {
   // Резерв для фильтров не должен увеличивать защищённую часть видимой очереди.
   const rows = rankBase(m, { ...options, playlistBonus: null })
   const protect = Math.floor(Math.min(visible, rows.length) * 0.75)
-  if (!protect) return rankBase(m, options)
+  if (!protect) return options.closeStart ? rows : rankBase(m, options)
   const result = rows.slice(0, protect)
   const chosen = new Set(result.map(r => r.id))
   const counts = new Map()
@@ -530,7 +558,7 @@ export function rankMatrix(m, options) {
   return result
 }
 
-function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null, excluded = null, minSimilarity = null }) {
+function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null, excluded = null, minSimilarity = null, tasteGuard = false, tasteWindows = null }) {
   // Приоритетные жанры станции: квота, а не добавка к оценке.
   //
   // Почему квота. Жанры в каталоге крайне неравны: Dance — 849 треков,
@@ -604,10 +632,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       quotas[big] -= 1;
       left += 1;
     }
-    for (let pi = 0; pi < sorted.length; pi += 1) {
-      const p = sorted[pi];
-      if (out.length >= limit) break;
-      const take = Math.min(quotas[pi], limit - out.length);
+    function rankDirection(p, size) {
       // langs обязателен: без него станция «Русское» отдавала весь каталог —
       // многопрофильная ветка шла мимо фильтра и молча теряла его.
       // yearFrom/yearTo обязателен по той же причине, что и langs: без него
@@ -618,17 +643,19 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       // внешний profile раньше выбрасывался целиком, и первый выбор вкуса не
       // влиял ни на что. Примешиваем его к каждому направлению, а не к общему
       // центроиду: так направления остаются раздельными и не сходятся в «среднее».
-      const pv = prior && prior.vec ? blendProfiles(prior, p) : p;
-      const part = rankBase(m, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, excluded, minSimilarity });
+      // In a guarded personal queue use the actual directions, not blends
+      // that smooth a distinct preference back toward the overall average.
+      const pv = !tasteGuard && prior?.vec ? blendProfiles(prior, p) : p;
+      return rankBase(m, { profile: pv, limit: size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, excluded, minSimilarity, tasteGuard, tasteWindows });
+    }
+    function takeFrom(part, take, bucket) {
       let added = 0;
-      const bucket = [];
-      buckets.push(bucket);
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
         if (seen.has(item.id)) continue;
         const artist = artistKeyOf(item.artist);
         const artistCount = artistCounts.get(artist) || 0;
-        if (minSimilarity != null && artistCount >= perArtist) continue;
+        if ((minSimilarity != null || tasteGuard) && artistCount >= perArtist) continue;
         artistCounts.set(artist, artistCount + 1);
         seen.add(item.id);
         out.push(item);
@@ -636,11 +663,29 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
         added += 1;
       }
     }
-    if (minSimilarity == null) return out;
+    const reserves = [];
+    for (let pi = 0; pi < sorted.length && out.length < limit; pi += 1) {
+      const take = Math.min(quotas[pi], limit - out.length);
+      const size = take + seen.size;
+      const part = rankDirection(sorted[pi], size);
+      const bucket = [];
+      buckets.push(bucket);
+      takeFrom(part, take, bucket);
+      if (tasteGuard) reserves.push({ pi, part, canExtend: part.length === size && size < limit });
+    }
+    // If one direction is exhausted, borrow its slots from another direction,
+    // never by replacing the missing quota with weak matches to the average.
+    if (tasteGuard && out.length < limit) {
+      for (const { pi, part, canExtend } of reserves) {
+        if (out.length >= limit) break;
+        takeFrom(canExtend ? rankDirection(sorted[pi], limit) : part, limit - out.length, buckets[pi]);
+      }
+    }
+    if (minSimilarity == null && !tasteGuard) return out;
     return Array.from({length: Math.max(...buckets.map(b => b.length))}, (_, i) =>
       buckets.map(b => b[i]).filter(Boolean)).flat();
   }
-  const rawProfile = profile && profile.vec ? profile.vec : profile
+  const rawProfile = profile && Object.hasOwn(profile, 'vec') ? profile.vec : profile
   // Одна плоская матрица на каталог вместо чтения всех строк на каждый запрос:
   // раньше это давало 571 МБ RSS и 518 мс на 50k.
   const n = m.count
@@ -657,6 +702,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
   const profileVec = rawProfile
     ? (seedCentered ? rawProfile : (centerVector(m, rawProfile) || rawProfile))
     : null
+  if (tasteGuard && !profileVec) return []
 
   // Жанровый фильтр: жанр лежит в meta, но раньше в ранжировании не участвовал вообще.
   // Принимаем строку или массив, сравниваем без регистра и лишних пробелов.
@@ -748,7 +794,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
   const ok = (row) => (!excluded?.size || !excluded.has(waveKeyOf(row.artist, row.title))) &&
     (!genreOk || genreOk(row)) && (!langOk || langOk(row)) && (!eraOk || eraOk(row)) && (!banOk || banOk(row)) && (!tempoOk || tempoOk(row))
 
-  if (!profile) {
+  if (!profileVec) {
     // Без профиля порядка нет: отдаём детерминированную выборку, а не «популярность»,
     // которой в каталоге на самом деле нет.
     // excludeIds обязателен и здесь: это последний рубеж лестницы деградации, и без
@@ -757,7 +803,8 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       .map((row, i) => ({ row, i }))
       .filter(({ row }) => ok(row) && !excludeIds.has(row.id))
       .map(({ row, i }) => ({ row, h: (row.id * 2654435761) % 4294967296, i }))
-      .sort((a, b) => a.h - b.h)
+      // rankWithDiscovery only uses these boosts after its protected slots.
+      .sort((a, b) => (playlistBonus?.[b.i] || 0) - (playlistBonus?.[a.i] || 0) || a.h - b.h)
       .slice(0, limit)
       .map(({ row }) => ({ ...row, score: 0, reason: reasonWhenEmpty }))
   }
@@ -768,6 +815,18 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
   // без этого человек видит «похоже на твой вкус» и не понимает, за что.
   const whyOf = new Array(n)
   const similarity = profileCosine(m, profileVec)
+  let minimum = minSimilarity
+  if (tasteGuard) {
+    let best = 0
+    // Keep the reference stable across exclusions. An exhausted neighbourhood
+    // must not make unrelated tracks become its new reference on the next page.
+    for (let i = 0; i < n; i++) {
+      base[i] = similarity(i)
+      if (base[i] > best) best = base[i]
+    }
+    minimum = Math.max(minSimilarity ?? PERSONAL_MIN_SIMILARITY, best - PERSONAL_DISCOVERY_MARGIN)
+    if (tasteWindows && !tasteWindows.has(rawProfile)) tasteWindows.set(rawProfile, { vec: profileVec, minimum })
+  }
   // Соль — не рандом ради рандома: разброс в 2% от диапазона косинусов двигает
   // только близкие по оценке треки. Вкус по-прежнему решает, но «Обновить» при
   // новизне 0% перестаёт возвращать ровно тот же список.
@@ -782,8 +841,8 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
   for (let i = 0; i < n; i += 1) {
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
     if (!ok(m.meta[i])) { base[i] = Infinity; continue }
-    base[i] = similarity(i)
-    if (minSimilarity != null && base[i] < minSimilarity) { base[i] = Infinity; continue }
+    if (!tasteGuard) base[i] = similarity(i)
+    if (minimum != null && base[i] < minimum) { base[i] = Infinity; continue }
     const signals = { cos: base[i], trend: 0, lang: '', langLabel: '', affinity: 0, year: 0, decade: 0 }
 
     // Язык: только подъём, никогда не штраф. Считаем добавкой, а не множителем:

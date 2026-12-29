@@ -5,7 +5,9 @@ let snapshot
 parentPort.on('message', ({ id, matrix, options }) => {
   try {
     if (matrix) snapshot = matrix
-    parentPort.postMessage({ id, rows: rankMatrix(snapshot, options) })
+    const windows = new Map()
+    const rows = rankMatrix(snapshot, options, windows)
+    parentPort.postMessage({ id, rows, tasteWindows: [...windows.values()] })
   } catch (error) {
     parentPort.postMessage({ id, error: String(error.message || error) })
   }

@@ -139,6 +139,16 @@ test('mergeLocalInto: первый элемент остаётся катало�
   assert.equal(results[0].id, 'cat0');
 });
 
+test('mergeLocalInto keeps the close opening without dropping available local slots', () => {
+  const list = Array.from({ length: 8 }, (_, id) => ({ id }));
+  const picks = ['local-a','local-b','local-c'].map(id => ({ id }));
+  const { results, added } = mergeLocalInto(list, picks, null, 3);
+  assert.deepEqual(results.slice(0,3), list.slice(0,3));
+  assert.equal(added, 3);
+  assert.equal(results.length, list.length);
+  assert.equal(mergeLocalInto(list.slice(0,3), picks, null, 3).added, 0);
+});
+
 test('mergeLocalInto: пустые входы — пустой результат без падения', () => {
   assert.deepEqual(mergeLocalInto([], [R('a', 'A')], (r) => r).added, 0);
   assert.deepEqual(mergeLocalInto([{ id: 1 }], [], (r) => r).added, 0);

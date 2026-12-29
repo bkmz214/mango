@@ -22,6 +22,15 @@ test('first wave looks for a fuller personal batch after filtering', async () =>
   assert.equal(got.degraded.step, 2);
 });
 
+test('an exhausted taste pool is not replaced with generic catalogue or local tracks', async () => {
+  const got = await buildWaveLadder({scope:'all',
+    catalog: a => a.noProfile ? {results:T(8)} : {results:[],tasteGuarded:true},
+    local: () => ({results:T(8)}),
+  });
+  assert.deepEqual(got.results,[]);
+  assert.equal(got.meta.tasteGuarded,true);
+});
+
 test('own uses saved Yandex playlists without local files or catalog recommendations', async () => {
   const track = { id: 'ym:123:456', artist: 'Fixture', title: 'Song' };
   const got = await buildWaveLadder({

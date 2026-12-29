@@ -20,7 +20,7 @@ test('version affinity changes equal candidates in both worker and direct rankin
   const opts={...base,versionTaste:new Map([['phonk',new Map([['nightcore',.04]])]])}
   const ranked=rankCatalog(db,opts)
   assert.equal(ranked[0].title,'B (Nightcore)')
-  assert.deepEqual(await rankWaveAsync(matrix,opts),ranked)
+  assert.deepEqual((await rankWaveAsync(matrix,opts)).rows,ranked)
   assert.equal(rankCatalog(db,{...opts,banArtists:new Set(['artist1'])})[0].title,'A (Original)')
   assert.deepEqual(rankCatalog(db,{...opts,profile:null}),rankCatalog(db,{...base,profile:null}))
 })
@@ -36,7 +36,7 @@ test('worker ranks the same immutable snapshot, including after a catalogue refr
     assert.ok(m.mat.buffer instanceof SharedArrayBuffer)
     const expected = rankCatalog(db, options)
     assert.equal(expected.length, i)
-    for (const rows of await Promise.all([rankWaveAsync(m, options), rankWaveAsync(m, options)])) {
+    for (const { rows } of await Promise.all([rankWaveAsync(m, options), rankWaveAsync(m, options)])) {
       assert.deepEqual(rows, expected)
     }
   }

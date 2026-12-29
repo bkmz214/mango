@@ -8,7 +8,7 @@ export function freshWave(search) {
   const cache = new Map()
   let busy = false
   const offered = new Set()
-  return (base, events, limit, clean, now = Date.now()) => {
+  return (base, events, limit, clean, now = Date.now(), { rankedOnly = false } = {}) => {
     const head = base.slice(0, limit)
     if (head.length < 8 || !events.length) return head
     const scores = new Map(), heard = new Set(), names = new Map()
@@ -29,7 +29,7 @@ export function freshWave(search) {
     const favorites = [...scores.keys()].filter(a => scores.get(a) > 0).sort((a,b) => scores.get(b)-scores.get(a)).slice(0,8)
     if (!favorites.length) return head
     for (const [a, entry] of cache) if (entry.until <= now || !favorites.includes(a)) cache.delete(a)
-    if (!busy) {
+    if (!rankedOnly && !busy) {
       const missing = favorites.filter(a => !cache.has(a))
       busy = true
       void (async () => {
@@ -46,7 +46,7 @@ export function freshWave(search) {
     const used = new Set(head.map(key))
     const discoveries = base.slice(limit).filter(t => !scores.has(normStr(t.artist)) && !used.has(key(t)))
     const today = Math.floor(now / day) * day
-    const singles = clean(favorites.flatMap(a => (cache.get(a)?.rows || []).filter(t => {
+    const singles = rankedOnly ? [] : clean(favorites.flatMap(a => (cache.get(a)?.rows || []).filter(t => {
       if (!t.title || !t.preview || t.duration < 60 || normStr(t.artist) !== a || heard.has(key(t)) || used.has(key(t))) return false
       const date = Date.parse(t.releaseDate)
       return date <= now && date >= today - 29 * day && new Date(date).toISOString().slice(0,10) === t.releaseDate?.slice(0,10)

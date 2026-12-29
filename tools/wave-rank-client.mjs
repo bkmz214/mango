@@ -17,13 +17,13 @@ function start() {
   }
   thread.once('error', stop)
   thread.once('exit', code => stop(new Error(`wave worker exited: ${code}`)))
-  thread.on('message', ({ id, rows, error }) => {
+  thread.on('message', ({ id, rows, tasteWindows, error }) => {
     const job = pending.get(id)
     if (!job) return
     pending.delete(id)
     if (!pending.size) thread.unref()
     if (error) job.reject(new Error(error))
-    else job.resolve(rows)
+    else job.resolve({ rows, tasteWindows })
   })
   return thread
 }

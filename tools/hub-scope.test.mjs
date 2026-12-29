@@ -50,7 +50,7 @@ test('персональная волна подмешивает библиот�
   const run = Object.getPrototypeOf(async function () {}).constructor(
     'scope', 'waveList', 'mergeLocalIntoWave',
     `const limit = 24, events = [], navMap = null, excluded = null, url = null;
-     const waveLocalShare = () => 0.25;
+     const waveLocalShare = () => 0.25, onboarding = false, openingSize = () => 1, ladder = { meta: {} };
      ${SRC.slice(begin, end)}
      return waveList;`,
   )
@@ -66,7 +66,7 @@ test('нулевая новизна сохраняет очередь и рез�
   const end = SRC.indexOf('\n', call)
   assert.ok(call > 0 && end > begin)
   const run = new Function('novelty', 'waveList', 'blendNewReleases', `
-    const personal = true, ladder = { degraded: false }, events = [], limit = 1, cleanWave = x => x;
+    const personal = true, onboarding = false, ladder = { degraded: false, meta: {} }, events = [], limit = 1, cleanWave = x => x;
     ${SRC.slice(begin, end)}
     return waveList;
   `)

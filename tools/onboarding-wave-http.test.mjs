@@ -32,6 +32,10 @@ test('first 20 use the imported taste even after a different listening history',
   saveProfile(path.join(data, 'taste-onboarding.json'), profile)
   const playlistFile = path.join(data, 'catalog-playlists.json')
   fs.writeFileSync(playlistFile, JSON.stringify({ playlists: [] }))
+  fs.writeFileSync(path.join(data, 'library-vectors.json'), JSON.stringify({
+    LibraryFixture_near: { artist:'Fixture Near', title:'Local neighbour', vec:[1,0,0,0] },
+    LibraryFixture_far: { artist:'Fixture Far', title:'Local outsider', vec:[0,0,1,0] },
+  }))
   const fixtureAuth = path.join(root, 'fixture-auth.json')
   fs.writeFileSync(fixtureAuth, JSON.stringify({ token: 'offline-fixture' }))
   const setup = `
@@ -46,6 +50,8 @@ test('first 20 use the imported taste even after a different listening history',
       if (url.pathname.endsWith('/getAlbum')) {
         const song = [[0, 'wrong', 245], [0, 'exact', 202], [1, 'short', 150], [2, 'similar-a', 201], [2, 'similar-b', 202], [3, 'unknown', 202]]
           .map(([i, id, duration]) => ({ id: 'LibraryFixture_' + id, artist: 'Fixture 0-' + i, title: 'Song 0-' + i, duration, size: 1000 }));
+        song.push({id:'LibraryFixture_near',artist:'Fixture Near',title:'Local neighbour',size:1000},
+          {id:'LibraryFixture_far',artist:'Fixture Far',title:'Local outsider',size:1000});
         return Response.json({ 'subsonic-response': { album: { song } } });
       }
       if (url.origin === 'https://itunes.apple.com' && url.pathname === '/lookup') {
@@ -55,6 +61,14 @@ test('first 20 use the imported taste even after a different listening history',
         return Response.json({ id: 103, duration: 202, artist: { name: 'Fixture artist' }, title: 'Fixture Deezer' });
       }
       if (url.origin === 'https://api.music.yandex.net' && url.pathname === '/search') {
+        if (url.searchParams.get('text') === 'Fixture Band, Fixture Producer & Fixture Duo Demo (feat. Riko Blaze)') {
+          const title = 'Demo';
+          const artists = ['Fixture Band', 'Fixture Producer', 'Fixture Duo', 'Ricko Blaze'].map(name => ({ name }));
+          return Response.json({ result: { tracks: { results: [
+            { id: 73, title, version: 'feat. Riko Blaze; Remix', artists, durationMs: 208000 },
+            { id: 74, title, version: 'feat. Riko Blaze', artists, durationMs: 208000 },
+          ] } } });
+        }
         const title = url.searchParams.get('text').replace('Fixture artist ', '');
         if (title === 'Fixture no stream') return new Response(null, { status: 503 });
         const item = { title, artists: [{ name: 'Fixture artist' }] };
@@ -67,7 +81,11 @@ test('first 20 use the imported taste even after a different listening history',
       if (url.href === 'https://api.music.yandex.net/tracks/72/download-info') {
         return Response.json({ result: [{ codec: 'mp3', downloadInfoUrl: 'https://fixture.invalid/info' }] });
       }
+      if (url.href === 'https://api.music.yandex.net/tracks/74/download-info') {
+        return Response.json({ result: [{ codec: 'mp3', downloadInfoUrl: 'https://fixture.invalid/guest-info' }] });
+      }
       if (url.href === 'https://fixture.invalid/info') return new Response('<host>fixture.invalid</host><s>test</s><ts>1</ts><path>/exact</path>');
+      if (url.href === 'https://fixture.invalid/guest-info') return new Response('<host>fixture.invalid</host><s>test</s><ts>1</ts><path>/with-guest</path>');
       throw Error('Unexpected fetch in offline test');
     };
     globalThis.__ytBootWarm = 1;
@@ -114,7 +132,7 @@ test('first 20 use the imported taste even after a different listening history',
         'use a local file only for a unique compatible recording')
     }
     for (const onboarding of [false, true]) {
-      const params = new URLSearchParams({ limit: '4', novelty: '0', salt: '42' })
+      const params = new URLSearchParams({ limit: '4', novelty: '0', salt: '42', local: '0' })
       if (onboarding) params.set('onboarding', '1')
       for (let group = 0; group < ids.length; group++) {
         for (let i = group === 0 ? 4 : 0; i < ids[group].length; i++) params.append('exclude', `Fixture ${group}-${i}|Song ${group}-${i}`)
@@ -128,6 +146,9 @@ test('first 20 use the imported taste even after a different listening history',
     assert.equal((await unconfirmed.json()).code, 'CAT_NO_SOURCE')
     const legacy = openCatalog(path.join(data, 'catalog.db'))
     try {
+      const guest = upsertTrack(legacy, { artist: 'Fixture Band, Fixture Producer & Fixture Duo', title: 'Demo (feat. Riko Blaze)', duration: 208.012 })
+      const guestReply = await (await fetch(`http://127.0.0.1:${port}/stream-url?exactRecording=1&id=cat:${guest.id}`, { signal: AbortSignal.timeout(4000) })).json()
+      assert.equal(guestReply.url, 'https://fixture.invalid/get-mp3/test/1/with-guest')
       for (const [sourceId, title, expected] of [['it:101', 'Fixture recording', 201.5], ['it:102', 'Fixture alternate', null], ['103', 'Fixture Deezer', 202]]) {
         const { id } = upsertTrack(legacy, { deezer_id: sourceId, artist: 'Fixture artist', title, preview_url: 'https://fixture.invalid/silent' })
         const reply = await (await fetch(`http://127.0.0.1:${port}/stream-url?exactRecording=1&id=cat:${id}`, { signal: AbortSignal.timeout(4000) })).json()
@@ -152,7 +173,7 @@ test('first 20 use the imported taste even after a different listening history',
       ts: Date.now() - 20 * 86400000 + i * 60000 }))
     fs.writeFileSync(path.join(data, 'listen.json'), JSON.stringify({ v: 2, events: old }))
     assert.deepEqual(await wave(), first)
-    const ordinary = await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=0&salt=42`, { signal: AbortSignal.timeout(6000) })
+    const ordinary = await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=0&salt=42&local=0`, { signal: AbortSignal.timeout(6000) })
     assert.equal(ordinary.status, 200)
     const next = (await ordinary.json()).results
     assert.equal(next.length, 20)
@@ -163,7 +184,7 @@ test('first 20 use the imported taste even after a different listening history',
     const profileFile = path.join(data, 'taste-onboarding.json')
     const saved = JSON.parse(fs.readFileSync(profileFile, 'utf8'))
     fs.writeFileSync(profileFile, JSON.stringify({ ...saved, ts: Math.floor((Date.now() - 30 * 86400000) / 1000) }))
-    const learned = await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=0&salt=42`, { signal: AbortSignal.timeout(6000) })
+    const learned = await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=0&salt=42&local=0`, { signal: AbortSignal.timeout(6000) })
     assert.equal(learned.status, 200)
     assert.ok((await learned.json()).results.some(track => !tasteGroups.some(group => group.has(track.id))), 'new listening must still influence the wave')
     // A weak artist-only profile points the wrong way; the imported collection
@@ -186,6 +207,52 @@ test('first 20 use the imported taste even after a different listening history',
     assert.equal(top.length, 20)
     assert.ok(top.every(t=>!savedNames.has(t.title)), 'discovery must not replay the saved tracks')
     assert.ok(tasteGroups.every(group=>top.some(t=>group.has(t.id))), 'both directions should be represented in the first batch')
+    const averaged = openCatalog(path.join(data, 'catalog.db'))
+    try {
+      for (let i = 0; i < 20; i++) {
+        const { id } = upsertTrack(averaged, { artist: `Averaged ${i}`, title: `Not a neighbour ${i}` })
+        setVector(averaged, id, [.707,.707,0,0])
+      }
+    } finally { averaged.close() }
+    const openings = []
+    const tails = []
+    for (const salt of [42,70,99]) {
+      const reply = await (await fetch(`http://127.0.0.1:${port}/wave?onboarding=1&limit=20&novelty=1&salt=${salt}`, { signal: AbortSignal.timeout(6000) })).json()
+      assert.equal(reply.results.length,20)
+      const head = reply.results.slice(0,3)
+      assert.ok(head.every(t=>tasteGroups.some(group=>group.has(t.id))), 'novelty must not put averaged decoys in the opening')
+      assert.ok(tasteGroups.every(group=>head.some(t=>group.has(t.id))), 'the opening must include both listening directions')
+      openings.push(head.map(t=>t.id).join(','))
+      tails.push(reply.results.slice(3).map(t=>t.id).join(','))
+    }
+    assert.equal(new Set(openings).size, 1, 'novelty must not shuffle the close opening')
+    assert.ok(new Set(tails).size > 1, 'the rest of the batch should still vary')
+    fs.writeFileSync(path.join(data, 'listen.json'), JSON.stringify({ v: 2, events: [] }))
+    const fromPlaylist = await (await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=1&salt=42&local=0`, { signal: AbortSignal.timeout(6000) })).json()
+    const ordinaryHead = fromPlaylist.results.slice(0,3)
+    assert.equal(ordinaryHead.length,3)
+    assert.ok(ordinaryHead.every(t=>!savedNames.has(t.title) && tasteGroups.some(group=>group.has(t.id))),
+      'a cold ordinary start should use the current collection rather than the weak saved artist profile')
+    assert.ok(tasteGroups.every(group=>ordinaryHead.some(t=>group.has(t.id))))
+    assert.equal(fromPlaylist.results.length,20)
+    assert.ok(fromPlaylist.results.every(t=>!savedNames.has(t.title) && tasteGroups.some(group=>group.has(t.id))),
+      'the ordinary queue must still use the same taste after the opening')
+    const withLocal = await (await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=1&salt=42&local=0.25`, { signal: AbortSignal.timeout(6000) })).json()
+    assert.deepEqual(withLocal.results.filter(t=>t.source==='local').map(t=>t.songId),['LibraryFixture_near'],
+      'allow sound-checked local discoveries but reject a local recording outside the same taste')
+    const more = new URLSearchParams({limit:'12',novelty:'1',salt:'99',local:'0',previous:JSON.stringify(['Fixture 1-8','Song 1-8'])})
+    // Exhaust one direction entirely, but leave enough neighbours in the other.
+    for (let i=0;i<28;i++) more.append('exclude',`Fixture 0-${i}|Song 0-${i}`)
+    for (const t of fromPlaylist.results) more.append('exclude',`${t.artist}|${t.title}`)
+    const nextBatch = await (await fetch(`http://127.0.0.1:${port}/wave?${more}`, { signal: AbortSignal.timeout(6000) })).json()
+    const unavailable = new Set([...savedNames,...fromPlaylist.results.map(t=>t.title)])
+    const available = ids[1].slice(8).filter((_,i)=>!unavailable.has(`Song 1-${i+8}`))
+    assert.equal(nextBatch.results.length,Math.min(12,available.length))
+    assert.ok(nextBatch.results.every(t=>tasteGroups[1].has(t.id) && !unavailable.has(t.title)),
+      'top-up must use the remaining taste direction, not unrelated groups, saved tracks or queued tracks')
+    for (let i=0;i<28;i++) more.append('exclude',`Fixture 1-${i}|Song 1-${i}`)
+    const exhausted = await (await fetch(`http://127.0.0.1:${port}/wave?${more}`, { signal: AbortSignal.timeout(6000) })).json()
+    assert.deepEqual(exhausted.results,[], 'do not silently replace exhausted taste with arbitrary catalog tracks')
     // A cold import can have no catalog matches and only a weak artist signal.
     // After excluding already queued songs, leave the two close candidates intact.
     fs.writeFileSync(playlistFile, JSON.stringify({ playlists: [{tracks:[{id:'ym:1',artist:'Not in catalog',title:'Unseen (Slowed)'}]}] }))

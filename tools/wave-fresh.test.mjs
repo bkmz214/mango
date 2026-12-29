@@ -26,6 +26,14 @@ test('no history or failed source preserves recommendations',async()=>{
  mix(base,events,20,x=>x,now);await new Promise(r=>setImmediate(r))
  assert.equal(mix(base,events,20,x=>x,now).length,20)
 })
+test('a sound-checked queue can promote the ranked reserve but not an unchecked release',async()=>{
+ const mix=freshWave(search)
+ mix(base,events,20,x=>x,now); await new Promise(r=>setImmediate(r))
+ const guarded=mix(base,events,20,x=>x,now,{rankedOnly:true})
+ assert.equal(guarded.length,20)
+ assert.equal(guarded.filter(t=>t.artist.startsWith('New')).length,4)
+ assert.ok(guarded.every(t=>base.includes(t)))
+})
 test('latest eligible release per artist wins without changing artist priority',async()=>{
  const mix=freshWave(async artist=>['2026-11-24','2026-12-21','2026-12-19'].map(releaseDate=>({artist,title:releaseDate,releaseDate,preview:'url',duration:150})))
  const run=()=>mix(base,events,20,rows=>rows.filter(t=>t.artist!=='Known 0'||t.releaseDate!=='2026-12-21'),now)

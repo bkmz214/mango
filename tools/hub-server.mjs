@@ -897,19 +897,36 @@ async function handle(req, res) {
     return built
   }
 
-  async function localWaveCandidates(events, { limit = 12, perArtist = 2, profileVec = null, heardDays = RECENT_DAYS } = {}) {
+  async function localWaveCandidates(events, { limit = 12, perArtist = 2, heardDays = RECENT_DAYS, taste = null } = {}) {
     const { db, m, index, size, cache } = await localIndex()
     if (!db || !size) return []
     const now = Date.now()
-    const built = profileVec || localSessionProfile(db, events, cache, now)
-    if (!built || !built.vec) return []
+    const built = taste ? null : localSessionProfile(db, events, cache, now)
+    if (!taste && !built?.vec) return []
     // Профиль центрируем той же границей, что rankCatalog: матрица центрирована.
-    const pv = centerVector(m, built.vec) || built.vec
+    const pv = built?.vec && (centerVector(m, built.vec) || built.vec)
     const badTracks = dislikedTracks(events, readDislikes())
     const pens = skipPenalties(events, now)
-    const all = Object.values(index)
-      .filter((row) => !badTracks.has(row.key))
-      .map((row) => ({ ...row, sim: cosine(pv, row.v) - (pens.get(row.key) || 0) }))
+    const all = []
+    for (const row of Object.values(index)) {
+      if (badTracks.has(row.key)) continue
+      let sim
+      if (taste) {
+        if (taste.saved?.has(playlistTrackKey(row))) continue
+        // For personal insertions trust only the vector of this exact file,
+        // not a same-name legacy cache entry that may be another recording.
+        const entry = cache[row.songId]
+        if (!entry?.vec || entry.vec.length !== m.dim || waveRecordingKey(entry) !== waveRecordingKey(row)) continue
+        const vec = centerVector(m, entry.vec) || entry.vec
+        sim = -Infinity
+        for (const { vec: axis, minimum } of taste.windows) {
+          const fit = cosine(axis, vec)
+          if (fit >= minimum) sim = Math.max(sim, fit)
+        }
+        if (!Number.isFinite(sim)) continue
+      } else sim = cosine(pv, row.v)
+      all.push({ ...row, sim: sim - (pens.get(row.key) || 0) })
+    }
     // По убыванию близости: библиотека маленькая, сортировка дешёвая.
     all.sort((a, b) => b.sim - a.sim)
     const ordered = deferSkipped(all, events, now)
@@ -957,14 +974,14 @@ async function handle(req, res) {
    * с «того, что у меня и так есть». Доля считается от длины выдачи, поэтому
    * догрузка на 40 треков получит вдвое больше локальных, чем волна на 20.
    */
-  async function mergeLocalIntoWave(list, { events, share, navMap, excluded = null, heardDays = RECENT_DAYS }) {
+  async function mergeLocalIntoWave(list, { events, share, navMap, excluded = null, heardDays = RECENT_DAYS, keep = 1, taste = null }) {
     const rows = Array.isArray(list) ? list : []
-    if (!rows.length || !(share > 0)) return { results: rows, added: 0 }
+    if (rows.length <= keep || !(share > 0)) return { results: rows, added: 0 }
     const want = Math.round(rows.length * share)
     if (want <= 0) return { results: rows, added: 0 }
     // Берём с запасом: часть кандидатов уже может стоять в выдаче каталога.
     let cands = []
-    try { cands = await localWaveCandidates(events, { limit: want * 3, heardDays }) } catch { return { results: rows, added: 0 } }
+    try { cands = await localWaveCandidates(events, { limit: want * 3, heardDays, taste }) } catch { return { results: rows, added: 0 } }
     if (!cands.length) return { results: rows, added: 0 }
     const picked = pickLocalCandidates(cands, {
       count: want,
@@ -993,7 +1010,7 @@ async function handle(req, res) {
       // истории под рукой нет, выдумывать «ещё не играл» нельзя.
       item.why = buildWhy({ sim: c.sim, plays: null })
       return item
-    })
+    }, keep)
   }
 
   /**
@@ -4940,6 +4957,7 @@ function catalogItem(row) {
   // тренда, языка и соседа по графу. Сборка элемента — единственное место,
   // где оно терялось: без этой строки фронт показывал только ярлык reason.
   if (row.why) item.why = row.why
+  if (row.closeOpening) item.closeOpening = true
   if (Number(row.duration) > 0) item.duration = Number(row.duration)
   return item
 }
@@ -5148,8 +5166,9 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   let profile = opts.onboardingProfile || (opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : noProfile ? null : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs }))
   // A weak artist-only import may represent fewer recordings than the saved collection.
   // Use the confirmed collection recordings, not names or popularity, as the first-wave axis.
-  const collection = onboarding ? currentPlaylistTaste(db) : null
-  const useCollectionAxis = Boolean(collection && !profile.clusters && collection.matched >= Math.max(8, 2 * profile.evidence) && collection.axis.some(x => x !== 0))
+  const personalTaste = opts.personal && !noProfile && !seedId && !opts.seedVec
+  const collection = onboarding || personalTaste ? currentPlaylistTaste(db) : null
+  const useCollectionAxis = Boolean(onboarding && collection && !profile.clusters && collection.matched >= Math.max(8, 2 * profile.evidence) && collection.axis.some(x => x !== 0))
   if (useCollectionAxis) profile = { ...profile, vec: collection.axis, evidence: collection.matched }
   yield
   if (!onboarding && !noProfile && !seedId && !opts.seedVec && tasteEvents !== events) {
@@ -5289,15 +5308,26 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
       session = null
     }
   }
+  // A confirmed collection can guide the whole wave before listening history is reliable.
+  // Keep its centered vectors separate from the raw vectors of the live profile.
+  const usePersonalCollection = !onboarding && personalTaste && collection?.matched >= (profile?.vec ? 8 : 1) && !prior?.clusters &&
+    collection.matched >= 2 * (profile?.evidence || 0) && collection.axis.some(Boolean)
+  if (usePersonalCollection) {
+    profile = { ...profile, vec: collection.axis, evidence: collection.matched }
+    multi = playlistDirections(collection.anchors)
+    prior = null
+  }
+  const tasteGuarded = Boolean(personalTaste && profile?.vec?.length === matrixFor(db).dim &&
+    profile.vec.every(Number.isFinite) && profile.vec.some(Boolean))
   // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
   const rankOptions = {
     profile, profiles: multi, prior, limit, visible: opts.visible, excluded: opts.excluded,
+    closeStart: noProfile ? 0 : opts.closeStart,
     versionTaste: onboarding || noProfile ? null : opts.versionTaste,
     // Keep the same minimum fit even when the cold import fell back to artist vectors.
     minSimilarity: onboarding ? 0.2 : null,
-    mixDirections: Boolean(onboarding && multi),
-    playlistBonus: onboarding ? collection?.bonus : opts.personal && !noProfile && !seedId && !opts.seedVec
-      ? discoveryBonus(currentPlaylistTaste(db),matrixFor(db),events) : null,
+    tasteGuard: tasteGuarded,
+    playlistBonus: collection ? discoveryBonus(collection,matrixFor(db),onboarding ? [] : events,true) : null,
     trends, trendBoost: trends && trends.size ? 0.05 : 0,
     langMults,
     // Диапазон лет — только как мягкая добавка, без фильтра по году.
@@ -5322,7 +5352,7 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     })(),
     genres: opts.genres || null,
     // Ось станции уже в центрированном пространстве — см. rankCatalog.
-    seedCentered: useCollectionAxis || Boolean(opts.seedCentered),
+    seedCentered: useCollectionAxis || usePersonalCollection || Boolean(opts.seedCentered),
     // Темп: только у станций-занятий, которым важно «быстрее / медленнее».
     // Не фильтр, а мягкая добавка — почему именно так, см. TEMPO_BONUS_MAX.
     tempoMults: opts.tempoTarget ? (() => {
@@ -5360,11 +5390,13 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     // конца. Это «не сейчас», а не «навсегда»: в долгосрочный вкус бан не идёт.
     banArtists: session && session.bannedArtists && session.bannedArtists.size ? session.bannedArtists : null,
   }
-  if (opts.backgroundRank) return rankWaveAsync(matrixFor(db), rankOptions).then(finishWave)
+  if (opts.backgroundRank) return rankWaveAsync(matrixFor(db), rankOptions).then(({ rows, tasteWindows }) => finishWave(rows, tasteWindows))
   return finishWave(rankCatalog(db, rankOptions))
 
-  function finishWave(rows) {
-    return waveResult(rows, profile, seedId, langs, session)
+  function finishWave(rows, windows = []) {
+    const result = waveResult(rows, profile, seedId, langs, session)
+    if (!tasteGuarded) return result
+    return { ...(result || { results: [], source: 'catalog' }), tasteGuarded, taste: { windows, saved: collection?.recordings } }
   }
 }
 
@@ -5878,6 +5910,8 @@ if (url.pathname === '/wave') {
     }
     const localRecordings = waveRecordingBuckets(ndCache.songs)
     const waveLocalId = row => matchWaveRecording(row, localRecordings?.get(waveRecordingKey(row))).songId
+    // Three catalog picks leave the existing discovery slots (first at index 3) alone.
+    const closeStart = personal && !excluded && !url.searchParams.has('previous') ? 3 : 0
     const ladder = await buildWaveLadder({
       scope,
       onboarding,
@@ -5885,7 +5919,7 @@ if (url.pathname === '/wave') {
       playlists: listCatalogPlaylists,
       // Шаг каталога: свой фильтр услышанного, свой пул и свой профиль.
       catalog: (a) => catalogWave(rankingEvents, personal ? Math.max(want, limit + Math.ceil(limit / 2)) : want, url.searchParams.get('seed'), {
-        backgroundRank: true, personal, visible: limit,
+        backgroundRank: true, personal, closeStart, visible: limit,
         onlyNew: a.onlyNew, seedVec, genres, novelty, salt, versionTaste,
         heardDays: a.heardDays, heardEvents: events, noProfile: a.noProfile, excluded, onboardingProfile: onboarding ? onboardingProfile : null,
       }),
@@ -5898,6 +5932,10 @@ if (url.pathname === '/wave') {
     // Подмешиваем библиотеку только в общий поток: own уже локальный,
     // а для new локальный добор обошёл бы фильтр всей истории.
     let waveList = deferSkipped(ladder.results, events, Date.now(), personal && !onboarding)
+    const openingSize = list => {
+      const index = list.findIndex(row => !row.closeOpening)
+      return index < 0 ? list.length : index
+    }
     let localAdded = 0
     if (scope === 'all' && !onboarding) {
       try {
@@ -5906,19 +5944,21 @@ if (url.pathname === '/wave') {
         // значило бы не показать локальные в первых limit.
         const head = waveList.slice(0, limit)
         const tail = waveList.slice(limit)
-        const merged = await mergeLocalIntoWave(head, { events, share: waveLocalShare(url), navMap, excluded })
+        const merged = await mergeLocalIntoWave(head, { events, share: waveLocalShare(url), navMap, excluded,
+          keep: Math.max(1, openingSize(head)), taste: ladder.meta.taste })
         waveList = merged.results.concat(tail)
         localAdded = merged.added
       } catch { /* локальный пул недоступен — волна остаётся каталоговой */ }
     }
-    if (personal && !onboarding && !ladder.degraded && novelty > 0) waveList = blendNewReleases(waveList, events, limit, cleanWave)
+    if (personal && !onboarding && !ladder.degraded && novelty > 0) waveList = blendNewReleases(waveList, events, limit, cleanWave, Date.now(), { rankedOnly: ladder.meta.tasteGuarded })
     if (personal && !onboarding) waveList = deferSkipped(waveList, events, Date.now(), true)
     if (personal && !onboarding && !ladder.degraded && waveList.length > 1) {
       const db = getCatalog()
       if (db) {
         const matrix = matrixFor(db)
-        const reserve = waveList.slice(limit)
-        waveList = sequencePersonal(waveList.slice(0, limit), events, novelty, matrix, tempoMap(), calmAxis(matrix), heavyAxis(matrix)).concat(reserve)
+        const keep = openingSize(waveList)
+        const tail = sequencePersonal(waveList.slice(keep, limit), events, novelty, matrix, tempoMap(), calmAxis(matrix), heavyAxis(matrix))
+        waveList = waveList.slice(0,keep).concat(tail,waveList.slice(limit))
       }
     }
     if (personal) {
@@ -5950,7 +5990,7 @@ if (url.pathname === '/wave') {
     scheduleListenBrainzEnrich()
     perf.record('wave', Date.now() - tWave)
     perf.record('wave:' + scope, Date.now() - tWave)
-    let results = applyTrackCovers(unplayableWave.filter(waveList).slice(0, limit))
+    let results = applyTrackCovers(unplayableWave.filter(waveList).slice(0, limit).map(({closeOpening, ...row}) => row))
     // Локальный ID предпочтителен, если это та же запись, а не просто то же название.
     if (navMap && navMap.size) {
       results = results.map((it) => {
@@ -5972,8 +6012,9 @@ if (url.pathname === '/wave') {
       results,
       // null — обычная волна; иначе { step, label } для честной пометки в UI.
       degraded: ladder.degraded,
-      // Пусто только тогда, когда не помогла ни одна ступень, и с советом, что делать.
-      error: ladder.error || undefined,
+      // На догрузке пустой пул позволяет клиенту вернуться только к своей очереди.
+      error: ladder.error || (!results.length && ladder.meta.tasteGuarded && !excluded && !url.searchParams.has('previous')
+        ? 'В каталоге пока нет подходящих треков для твоей волны.' : undefined),
       ready: Boolean(ladder.meta && ladder.meta.ready),
       evidence: (ladder.meta && ladder.meta.evidence) || 0,
       threshold: READY_EVIDENCE,

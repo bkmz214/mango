@@ -10,6 +10,7 @@
  *   3. пусто → детерминированная выборка каталога без профиля;
  *   4. пусто → локальная библиотека;
  *   5. совсем пусто → сообщение с тем, что делать.
+ * Если есть звуковой вкус, останавливаемся после шага 2: короткая выдача лучше подмены.
  *
  * Модуль чистый: каталог, локальный микс и фильтры приходят функциями. Так
  * лестница проверяется тестом на заглушках, без живого хаба и сети.
@@ -72,13 +73,16 @@ export async function buildWaveLadder({ scope, catalog, local, playlists, clean,
   const attempts = waveAttempts(scope).filter(a => !onboarding || (a.kind === 'catalog' && !a.noProfile))
   const filter = typeof clean === 'function' ? clean : (x) => x
   let best = null
+  let guarded = null
   for (const a of attempts) {
+    if (guarded && (a.noProfile || a.kind === 'local')) break
     let got = null
     try {
       got = a.kind === 'local' ? await local() : await catalog(a)
     } catch {
       got = null
     }
+    if (got?.tasteGuarded) guarded = got
     let raw = (got && Array.isArray(got.results)) ? got.results : []
     if (scope === 'own' && playlists) {
       const seen = new Set(raw.map(track => String(track.id ?? track.songId)))
@@ -102,6 +106,7 @@ export async function buildWaveLadder({ scope, catalog, local, playlists, clean,
     if (!best || results.length > best.results.length) best = batch
   }
   if (best) return best
+  if (guarded) return { results: [], degraded: null, meta: guarded, error: '' }
   const error = scope === 'own' ? 'Нет подходящих треков в библиотеке и сохранённых плейлистах.'
     : scope === 'new' ? 'Нет подходящих новых треков.' : EMPTY_HINT
   return { results: [], degraded: null, meta: {}, error }

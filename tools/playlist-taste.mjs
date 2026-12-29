@@ -9,10 +9,12 @@ const names = s => [...new Set(clean(s).split(separator).map(clean).filter(Boole
 const key = t => JSON.stringify([names(t.artist),clean(t.title)])
 export { key as playlistTrackKey }
 
+const hasLocalRecording = song => song?.id && song.size !== 0 && song.artist?.trim() && song.title?.trim()
+
 export function uniqueLocalSongs(songs) {
   const unique = new Map()
   for (const song of songs) {
-    if (!song.id || song.size === 0 || !song.artist?.trim() || !song.title?.trim()) continue
+    if (!hasLocalRecording(song)) continue
     const k = key(song)
     unique.set(k, unique.has(k) ? null : song)
   }
@@ -136,12 +138,26 @@ export function playlistTaste(playlists, m, library = {}, seeds = {}, songs = []
   }
   const similarity = profileCosine(m,axis)
   const confidence = Math.min(1, Math.sqrt(covered.size/12))
-  if (lists) {
+  const libraryArtists = new Map()
+  for (const song of songs) {
+    if (!hasLocalRecording(song)) continue
+    const credits = names(song.artist)
+    for (const a of credits) {
+      // One small vote per credited artist, not per file or duplicate copy.
+      libraryArtists.set(a, Math.max(libraryArtists.get(a) || 0, .5 / Math.sqrt(credits.length)))
+    }
+  }
+  const libraryBonus = libraryArtists.size ? new Float32Array(m.count) : null
+  if (lists || libraryBonus) {
     const credits = m.meta.map(t => names(t.artist))
     const genres = missing.size ? genreSupport(m.meta,credits,missing) : new Map()
     const related = graph && missing.size ? affinityMap(graph,[...missing]) : new Map()
     m.meta.forEach((t,i) => {
       const artist = Math.max(0,...credits[i].map(a=>artists.get(a)||0))
+      if (libraryBonus) {
+        const weight = Math.max(0,...credits[i].map(a=>libraryArtists.get(a)||0))
+        libraryBonus[i] = .035 * Math.max(0, weight - artist)
+      }
       const neighbor = !artist && related.size ? Math.max(0,...credits[i].map(a=>related.get(artistKeyOf(a))||0)) : 0
       const genre = genres.get(clean(t.genre)) || 0
       // Метаданные не складываются с прямым совпадением артиста и не подменяют звук.
@@ -153,12 +169,13 @@ export function playlistTaste(playlists, m, library = {}, seeds = {}, songs = []
       }
     })
   }
-  return {lists,total:seen.size,matched:covered.size,artists:artists.size,bonus,discoveries,axis,anchors:[...anchors.values()],recordings:seen}
+  return {lists,total:seen.size,matched:covered.size,artists:artists.size,bonus,libraryBonus,discoveries,axis,anchors:[...anchors.values()],recordings:seen}
 }
 
 // История меняется чаще, чем профиль плейлистов. Не меняем общий кэш.
-export function discoveryBonus(taste,m,events) {
-  if (!taste?.discoveries.size) return taste?.bonus
+export function discoveryBonus(taste,m,events,includeLibrary = false) {
+  const local = includeLibrary && taste?.libraryBonus
+  if (!local && !taste?.discoveries.size) return taste?.bonus
   const heard = new Set(), ids = new Set()
   for (const e of events) {
     if (e.preview || e.technical) continue
@@ -168,8 +185,9 @@ export function discoveryBonus(taste,m,events) {
   }
   const bonus = taste.bonus.slice()
   for (const [i,item] of taste.discoveries) {
-    if (heard.has(item.key) || ids.has(m.meta[i].id)) bonus[i] = item.original
+    if (local?.[i] || heard.has(item.key) || ids.has(m.meta[i].id)) bonus[i] = item.original
   }
+  if (local) for (let i=0; i<bonus.length; i++) bonus[i] += local[i]
   return bonus
 }
 

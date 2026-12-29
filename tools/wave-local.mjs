@@ -140,13 +140,15 @@ export function pickLocalCandidates(rows, { count = 0, perArtist = 2, taken = nu
  * @param {Array} list      выдача каталога
  * @param {Array} picked    локальные кандидаты
  * @param {(row:any)=>any} toItem  превращает кандидата в элемент выдачи
+ * @param {number} keep  сколько начальных позиций не заменяем
  * @returns {{results: Array, added: number}}
  */
-export function mergeLocalInto(list, picked, toItem) {
+export function mergeLocalInto(list, picked, toItem, keep = 1) {
   const rows = Array.isArray(list) ? list.slice() : []
   const items = Array.isArray(picked) ? picked : []
   if (!rows.length || !items.length) return { results: rows, added: 0 }
-  const positions = localSlotPositions(rows.length, items.length)
+  const start = Math.max(0, keep - 1)
+  const positions = localSlotPositions(rows.length - start, items.length).map(i => i + start)
   let added = 0
   for (let i = 0; i < positions.length && i < items.length; i += 1) {
     const item = typeof toItem === 'function' ? toItem(items[i]) : items[i]

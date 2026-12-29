@@ -32,11 +32,58 @@ test('first Wave keeps both playlist directions ahead of the averaged decoys', a
   assert.equal(new Set(mixed.map(t=>t.id)).size,mixed.length)
 })
 
+test('personal Wave starts with neighbours of each taste, then varies discoveries', async () => {
+  const {playlistTaste} = await import('./playlist-taste.mjs')
+  const {playlistDirections} = await import('./wave-catalog.mjs')
+  const vectors = [[1,0,0],[0,1,0],[.707,.707,0],[0,0,1]]
+  const tracks = vectors.flatMap((_,group) => Array.from({length:20}, (_,i) => ({
+    id:group*20+i+1, artist:`Artist ${group}-${i}`, title:`Recording ${i}`,
+  })))
+  const matrix = {dim:3,meta:tracks,count:80,ids:tracks.map(t=>t.id),mean:[0,0,0],
+    mat:Float32Array.from(vectors.flatMap(v=>Array(20).fill(v).flat())),invNorms:Array(80).fill(1)}
+  const saved = [...tracks.slice(0,6),...tracks.slice(20,26)]
+  const taste = playlistTaste(pl(...saved),matrix)
+  const profiles = playlistDirections(taste.anchors)
+  const excluded = new Set([...saved.map(t=>t.id),7])
+  const run = salt => rankMatrix(matrix, {profile:{vec:taste.axis}, profiles, seedCentered:true,
+    excludeIds:excluded, novelty:1, salt, closeStart:3, limit:20, mixDirections:true, minSimilarity:.2}).map(t=>t.id)
+  const batches = [4,42,70,99].map(run)
+  for (const ids of batches) {
+    assert.equal(ids.length,20)
+    assert.equal(new Set(ids).size,20)
+    assert.ok(ids.every(id=>!excluded.has(id)))
+    const head = ids.slice(0,3)
+    assert.ok(head.every(id=>id<=40), `averaged decoy in the opening: ${head}`)
+    assert.ok(head.some(id=>id<=20) && head.some(id=>id>20), `missing direction: ${head}`)
+  }
+  assert.ok(new Set(batches.map(ids=>ids.slice(3).join(','))).size>1)
+  const otherTaste = rankMatrix(matrix,{profile:{vec:[0,0,1]}, seedCentered:true, novelty:1, salt:42, closeStart:3, limit:20})
+  assert.ok(otherTaste.slice(0,3).every(t=>t.id>60))
+})
+
 test('first Wave does not pad missing directions with weak matches', () => {
   const primary = {vec:[1,0],share:.5}
   const secondary = {vec:[-1,0],share:.5}
   const result = rankMatrix(m,{profile:primary,profiles:[primary,secondary],minSimilarity:.2,mixDirections:true,limit:20})
   assert.deepEqual(result.map(t=>t.id).sort(),[2,3])
+})
+
+test('personal discovery uses raw sound before popularity and preserves fit after exclusions', () => {
+  const scores = [.92,.85,.8,.71,.67,.65,.36,.34,.31,.29,.25,.19]
+  const tracks = scores.map((_,i)=>({...song(`Voice ${i}`,`Track ${i}`),id:i+1}))
+  const matrix = {dim:2,meta:tracks,count:tracks.length,ids:tracks.map(t=>t.id),
+    mat:Float32Array.from(scores.flatMap((s,i)=>[s,(i%2?1:-1)*Math.sqrt(1-s*s)])),invNorms:scores.map(()=>1)}
+  const options = {profile:{vec:[1,0]}, seedCentered:true, tasteGuard:true, limit:5, novelty:1,
+    playlistBonus:Float32Array.from(scores.map((_,i)=>i>=6?.1:0)),
+    trends:new Map([[7,1],[8,1]]),trendBoost:.05}
+  const lists = [42,56,92,117].map(salt=>rankMatrix(matrix,{...options,salt}).map(t=>t.id))
+  for (const ids of lists) {
+    assert.equal(ids.length,5)
+    assert.ok(ids.every(id=>id<=6),`distant track with boosts entered the queue: ${ids}`)
+  }
+  assert.ok(new Set(lists.map(ids=>ids.join(','))).size>1)
+  const tail = rankMatrix(matrix,{...options,salt:42,excludeIds:new Set([1,2,3,4,5])})
+  assert.deepEqual(tail.map(t=>t.id),[6])
 })
 test('playlist: empty, repeated collaborations, alternate versions and ambiguous matches',async()=>{
   const {playlistTaste} = await import('./playlist-taste.mjs')
@@ -146,4 +193,42 @@ test('metadata helps discovery only, without mutating cached bonuses',async()=>{
   }
   assert.equal(discoveryBonus(taste,m,[{...played,preview:true}])[3],taste.bonus[3])
   assert.ok(taste.bonus[3]>0)
+})
+
+test('current library artists help discovery without audio or duplicate votes', async () => {
+  const {playlistTaste,discoveryBonus,cachedPlaylistTaste} = await import('./playlist-taste.mjs')
+  const good = {...song('C','Library only'),id:'present',size:100}
+  const copy = {...good,id:'copy'}
+  const broken = {...song('Near','Empty file'),id:'broken',size:0}
+  const lib = {deleted:{...song('Other','Deleted file'),vec:[0,1]}}
+  const read = cachedPlaylistTaste()
+  const live = read(m,lib,{},'same',()=>[],[good,copy,broken])
+  const scores = discoveryBonus(live,m,[],true)
+  assert.equal(live.lists,0)
+  assert.equal(live.matched,0)
+  assert.equal(live.artists,0)
+  assert.ok(scores[3]>0 && scores[3]<=.035)
+  assert.deepEqual([...scores.slice(0,3)],[0,0,0])
+  const single = playlistTaste([],m,lib,{},[good])
+  assert.deepEqual(scores,discoveryBonus(single,m,[],true))
+  assert.equal(discoveryBonus(live,m,[])[3],0,'playlist-only station ordering must stay unchanged')
+  const both = playlistTaste(pl(good),m,lib,{},[good])
+  assert.equal(discoveryBonus(both,m,[],true)[3],both.bonus[3])
+  const other = read(m,lib,{},'same',()=>[],[])
+  assert.deepEqual([...discoveryBonus(other,m,[],true)],[0,0,0,0])
+})
+
+test('metadata-only personal taste can bring a library artist into discovery, not the opening',async()=>{
+  const {playlistTaste,discoveryBonus} = await import('./playlist-taste.mjs')
+  const tracks = Array.from({length:12},(_,i)=>({...song(`Artist ${i+1}`,`Track ${i+1}`),id:i+1}))
+  const matrix = {...m,meta:tracks,count:12,ids:tracks.map(t=>t.id)}
+  const library = [{...song('Artist 8','Saved'),id:'local-1',size:100}]
+  const taste = playlistTaste([],matrix,{}, {},library)
+  const opts = {profile:null,limit:8,closeStart:3,playlistBonus:discoveryBonus(taste,matrix,[],true)}
+  const rows = rankMatrix(matrix,opts)
+  assert.deepEqual(rows.slice(0,6).map(t=>t.id),[5,10,2,7,12,4])
+  assert.ok(rows.slice(6).some(t=>t.id===8))
+  assert.equal(new Set(rows.map(t=>t.id)).size,8)
+  assert.ok(rows.every(t=>!t.closeOpening),'artist names are not an audio profile')
+  assert.notEqual(rankMatrix(matrix,{...opts,limit:1})[0].id,8,'a one-track opening cannot be a discovery slot')
 })
