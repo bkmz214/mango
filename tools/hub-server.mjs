@@ -496,6 +496,15 @@ function getCatalog() {
   }
 }
 
+// Предпочтения для ручного и фонового засева каталога.
+function seedPreferredGenres() {
+  try {
+    const choice = readChoice(path.join(DATA_DIR, 'onboarding.json'))
+    if (!choice) return []
+    return [...resolveChoiceTags(getCatalog(), choice), ...(choice.artists || [])]
+  } catch { return [] }
+}
+
 // Фоновые операции (прогрев, докачка) живут дольше своего запроса: если такая
 // цепочка упадёт без обработчика, Node 15+ по умолчанию валит процесс целиком.
 // Именно так хаб умирал на треке, для которого не нашлось ни одного ролика.
@@ -1781,14 +1790,6 @@ async function ndRestJson(base, auth, q) {
   }
 
 // --- засев каталога на первом запуске ---
-// Предпочтения для засева: теги выбранных плиток/кластеров + артисты из онбординга.
-function seedPreferredGenres() {
-  try {
-    const choice = readChoice(path.join(DATA_DIR, 'onboarding.json'))
-    if (!choice) return []
-    return [...resolveChoiceTags(getCatalog(), choice), ...(choice.artists || [])]
-  } catch { return [] }
-}
 // Друг получал 150 треков за сутки (/grow: GROW_CAP=150 раз в 24 часа) и до 2000
 // доходил за 13 дней. Волне на 150 треках не из чего строить цепочки, поэтому
 // на первом запуске засеиваем жанровый каталог из seeds.txt и считаем векторы.
@@ -7830,7 +7831,9 @@ setTimeout(function autoSeedTick() {
         }).catch((e) => console.error('[seed]', e && e.message))
       }
     }
-  } catch { /* засев не должен ронять хаб */ }
+  } catch (e) {
+    console.error('[seed] не удалось запустить автозасев:', e?.message || e)
+  }
 }, 60 * 1000).unref()
 
 // Сохраняем расписание в каталоге, чтобы перезапуск не сбрасывал паузу.
