@@ -1189,8 +1189,11 @@ export async function hubYtUrl(artist: string, title: string, ytId?: string): Pr
   } catch { return '' }
 }
 
-export async function hubStations(): Promise<Station[]> {
-  try { return (JSON.parse(await hubCall('/stations')).results ?? []) } catch { return [] }
+export async function hubStations(): Promise<Station[] | null> {
+  try {
+    const { results } = JSON.parse(await hubCall('/stations'))
+    return Array.isArray(results) ? results : null
+  } catch { return null }
 }
 
 export async function hubStation(id: string, limit = 25, exclude?: string[]): Promise<HubMedia[]> {

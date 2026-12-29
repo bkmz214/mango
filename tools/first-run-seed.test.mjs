@@ -90,6 +90,20 @@ test('runFirstRunSeed: сбой эмбеддера не отменяет зас�
   assert.equal(res.done, true);
 });
 
+test('runFirstRunSeed: неполный результат со сбоями объясняет, почему каталог не готов', async () => {
+  for (const [done, failed, remaining, error] of [[0, 3, 1, true], [0, 0, 1, false], [SEED_USABLE, 3, 1, false]]) {
+    fresh();
+    const res = await runFirstRunSeed({
+      db: {}, queries: ['fixture'], limit: 1,
+      seed: async () => ({ added: 1, skipped: 0, failed: 0 }),
+      embed: async () => ({ done, failed, remaining }),
+    });
+    assert.equal(res.done, true);
+    assert.equal(res.usable, done >= SEED_USABLE);
+    assert.equal(/векторы/.test(res.error), error);
+  }
+});
+
 test('runFirstRunSeed: сбой засева — ошибка в состоянии, а не исключение наружу', async () => {
   fresh();
   const res = await runFirstRunSeed({

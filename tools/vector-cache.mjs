@@ -28,7 +28,7 @@ export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
 
   const query = db
     .prepare(
-      `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.cover_url, t.deezer_id, t.popularity, t.genre, t.tag, COALESCE(t.trend_rank, 0) AS trend_rank, COALESCE(t.release_year, 0) AS release_year, v.dim, v.vec
+      `SELECT t.id, t.artist, t.title, t.album, t.preview_url, t.cover_url, t.deezer_id, t.popularity, t.genre, t.tag, t.duration, COALESCE(t.trend_rank, 0) AS trend_rank, COALESCE(t.release_year, 0) AS release_year, v.dim, v.vec
        FROM tracks t JOIN vectors v ON v.track_id = t.id
        ORDER BY t.id`,
     );
@@ -40,7 +40,7 @@ export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
 
   // Первый проход: сырые векторы и средний вектор по каталогу.
   let mean = CENTER ? new Float64Array(0) : null;
-  for (const [id, artist, title, album, preview_url, cover_url, deezer_id, popularity, genre, tag, trend, year, size, buf] of query.iterate()) {
+  for (const [id, artist, title, album, preview_url, cover_url, deezer_id, popularity, genre, tag, duration, trend, year, size, buf] of query.iterate()) {
     if (!n) {
       dim = size;
       if (mean) mean = new Float64Array(dim);
@@ -56,7 +56,7 @@ export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
       mat[off + k] = v;
       if (mean) mean[k] += v;
     }
-    meta.push({ id, artist, title, album, preview_url, cover_url, deezer_id, popularity, genre, tag,
+    meta.push({ id, artist, title, album, preview_url, cover_url, deezer_id, popularity, genre, tag, duration,
       trend_rank: Number(trend) || 0, release_year: Number(year) || 0 });
     n++;
   }

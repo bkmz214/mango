@@ -230,7 +230,7 @@ export async function runFirstRunSeed({
   if (s.running) return { already: true, ...publicSeed() }
   Object.assign(s, {
     running: true, phase: 'seed', added: 0, skipped: 0, failed: 0,
-    embedded: 0, total: 0, startedAt: Date.now(), done: false, error: '',
+    embedded: 0, remaining: 0, total: 0, startedAt: Date.now(), done: false, error: '',
     usable: false, pass: 1,
   })
 
@@ -262,7 +262,6 @@ export async function runFirstRunSeed({
           // Флаг ставим прямо здесь: иначе мастер узнает о готовом каталоге
           // только после возврата embed, то есть через весь проход.
           if (s.embedded >= SEED_USABLE) s.usable = true
-          if (s.embedded >= SEED_USABLE) s.usable = true
         },
       })
       doneTotal += Number((er && (er.done ?? er.embedded)) || 0)
@@ -270,6 +269,8 @@ export async function runFirstRunSeed({
       s.remaining = Number((er && er.remaining) || 0)
       // Каталог с этого момента рабочий: волна уже может строиться.
       if (doneTotal >= SEED_USABLE) s.usable = true
+      s.error = !s.usable && s.remaining > 0 && Number(er?.failed) > 0
+        ? 'векторы: не удалось завершить анализ записей' : ''
     } catch (e) {
       s.error = 'векторы: ' + String((e && e.message) || e).slice(0, 160)
     }

@@ -31,7 +31,8 @@ function waveBars(seed: number): number[] {
   return [0, 1, 2, 3, 4].map(i => base[(seed + i * 2) % base.length]);
 }
 
-export type OnboardingChoice = { clusterIds: number[]; artists: string[]; trackIds?: number[]; likedIds?: number[]; playlistIds?: number[] };
+export type OnboardingChoice = { clusterIds: number[]; tags?: string[]; artists: string[]; trackIds?: number[]; likedIds?: number[]; playlistIds?: number[] };
+type GenreChoice = number | string;
 type Track = ClusterSample & { preview?: string; cover?: string };
 
 type ClusterSample = { id: number; artist: string; title: string };
@@ -48,6 +49,10 @@ type Cluster = {
 const API = 'http://127.0.0.1:4540';
 const MIN_CLUSTERS = 0;
 const MAX_CLUSTERS = 5;
+// Hub может последовательно ждать артистов, жанры и уже запущенный анализ трека.
+const PROFILE_WAIT_MS = 5 * 60_000;
+
+function genreChoice(tile: Cluster): GenreChoice { return tile.tag || tile.id; }
 
 function toSamples(raw: unknown): ClusterSample[] {
   if (!Array.isArray(raw)) return [];
@@ -83,7 +88,7 @@ function toClusters(payload: unknown): Cluster[] {
     out.push({
       id,
       label,
-      tag: typeof r.tag === 'string' && r.tag ? r.tag : undefined,
+      tag: typeof r.tag === 'string' ? r.tag.trim().toLowerCase() || undefined : undefined,
       count: Number.isFinite(Number(r.count)) ? Number(r.count) : 0,
       cover_url: typeof r.cover_url === 'string' && r.cover_url ? r.cover_url : null,
       samples: toSamples(r.samples),
@@ -115,6 +120,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   const alive = useRef(true);
   const touched = useRef(false);
   const prefilled = useRef(false);
+  const profileRequest = useRef<{ choice: string; id: string } | null>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; preview.current?.pause() } }, []);
   useEffect(() => {
     if (firstRun || prefilled.current) return;
@@ -124,7 +130,9 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
       const c = d?.choice; 
       if (!c || cancelled || touched.current) return;
       prefilled.current = true;
-      if (Array.isArray(c.clusterIds)) setSelected(c.clusterIds);
+      const ids = Array.isArray(c.clusterIds) ? c.clusterIds.filter((id: unknown) => typeof id === 'number') : [];
+      const tags = Array.isArray(c.tags) ? c.tags.filter((tag: unknown) => typeof tag === 'string' && tag) : [];
+      setSelected([...ids, ...tags]);
       if (Array.isArray(c.artists)) setArtists(c.artists);
       if (Array.isArray(c.likedIds)) setLikedIds(c.likedIds);
       if (Array.isArray(c.playlistIds)) setPlaylistIds(c.playlistIds);
@@ -151,11 +159,11 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
     void check();
     return () => { active = false; clearTimeout(timer) };
   }, [step]);
-  const [selected, setSelected] = useState<number[]>([]);
+  const [genrePicks, setSelected] = useState<GenreChoice[]>([]);
   const [tileQuery, setTileQuery] = useState('');
   const [artists, setArtists] = useState<string[]>([]);
   const [draft, setDraft] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'import' | 'profile' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savedChoice, setSavedChoice] = useState<string | null>(null);
   const [sugg, setSugg] = useState<{ name: string; count: number }[]>([]);
@@ -196,16 +204,18 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
     if (step === 2) inputRef.current?.focus();
   }, [step]);
 
-  const toggle = useCallback((id: number) => {
-    touched.current = true;
-    setSelected((prev) => {
-      if (prev.includes(id)) return prev.filter((x) => x !== id);
-      if (prev.length >= MAX_CLUSTERS) return prev;
-      return [...prev, id];
-    });
-  }, []);
+  const selected = useMemo(() => {
+    const tagsById = new Map(clusters.filter(c => c.tag).map(c => [c.id, c.tag!]));
+    return [...new Set(genrePicks.map(key => typeof key === 'number' ? tagsById.get(key) || key : key))];
+  }, [clusters, genrePicks]);
 
-  const samples = useMemo(() => clusters.filter(c => selected.includes(c.id)).flatMap(c => c.samples), [selected, clusters]);
+  const toggle = useCallback((id: GenreChoice) => {
+    touched.current = true;
+    if (selected.includes(id)) setSelected(selected.filter(x => x !== id));
+    else if (selected.length < MAX_CLUSTERS) setSelected([...selected, id]);
+  }, [selected]);
+
+  const samples = useMemo(() => clusters.filter(c => selected.includes(genreChoice(c))).flatMap(c => c.samples), [selected, clusters]);
   const related = [...new Set(samples.map(s => s.artist).filter(Boolean))].slice(0, 12);
   const options = draft.trim() ? sugg : related.length ? related.map(name => ({ name, count: 1 })) : popular;
   useEffect(() => {
@@ -238,7 +248,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
     if (busy) return;
     const url = pending?.url ?? (kind === 'song' ? songLink : link).trim();
     touched.current = true;
-    setBusy(true); setError(null); setStage(pending ? 'Добавляем в Mango…' : kind === 'song' ? 'Проверяем песню…' : 'Проверяем плейлист…');
+    setBusy('import'); setError(null); setStage(pending ? 'Добавляем в Mango…' : kind === 'song' ? 'Проверяем песню…' : 'Проверяем плейлист…');
     try {
       if (!pending) {
         const list = await previewYandex(url, true, kind);
@@ -265,7 +275,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
       if (list.kind === 'song') setSongLink(''); else setLink('');
       if (!ids.length && !names.length) setError('Добавь любимого исполнителя, чтобы мы могли подобрать музыку.');
     } catch (e) { setError(e instanceof Error ? e.message : 'Не удалось обработать ссылку Яндекса.') }
-    finally { setBusy(false); setStage('') }
+    finally { setBusy(null); setStage('') }
   }
 
   const addArtist = useCallback(() => {
@@ -333,7 +343,8 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
 
   const canNext = selected.length >= MIN_CLUSTERS;
 
-  const choice: OnboardingChoice = { clusterIds: selected, artists, trackIds: picks.map(t => t.id), likedIds, playlistIds };
+  const choice: OnboardingChoice = { clusterIds: selected.filter(id => typeof id === 'number'),
+    tags: selected.filter(id => typeof id === 'string'), artists, trackIds: picks.map(t => t.id), likedIds, playlistIds };
   const choiceBody = JSON.stringify(choice);
   const canRetry = savedChoice === choiceBody;
   if (savedChoice !== null && !canRetry) setSavedChoice(null);
@@ -342,33 +353,45 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   async function submitChoice() {
     if (busy) return;
     preview.current?.pause();
-    setBusy(true);
+    setBusy('profile');
     setError(null);
     setStage(canRetry ? 'Подбираем первую волну…' : 'Сохраняем твой выбор…');
     setBuild(null);
     try {
       if (!canRetry) {
+        if (profileRequest.current?.choice !== choiceBody) profileRequest.current = { choice: choiceBody, id: crypto.randomUUID() };
+        const requestId = profileRequest.current.id;
         // Через Rust-прокси: webview не пропускает cross-origin POST на хаб.
-        const raw = await hubCall('/onboarding/choice', choiceBody);
+        const raw = await hubCall('/onboarding/choice', JSON.stringify({ ...choice, requestId }));
+        if (!alive.current) return;
         const parsed = JSON.parse(raw) as { ok?: boolean; error?: string };
         if (!parsed || parsed.ok !== true) throw new Error(parsed?.error || 'save failed');
         setStage('Изучаем твой музыкальный вкус…');
         let ready = false;
-        for (let i = 0; i < 60; i += 1) {
-          await new Promise((r) => setTimeout(r, 700));
+        const started = Date.now();
+        while (Date.now() - started < PROFILE_WAIT_MS) {
+          await new Promise((r) => setTimeout(r, Date.now() - started < 10_000 ? 700 : 2000));
           if (!alive.current) return;
           try {
-            const pRaw = JSON.parse(await hubCall('/onboarding/progress')) as { done?: number; total?: number; running?: boolean; artists?: number; saved?: boolean; error?: string };
+            const pRaw = JSON.parse(await hubCall('/onboarding/progress')) as { requestId?: string; done?: number; total?: number; running?: boolean; saved?: boolean; error?: string };
+            if (!alive.current) return;
+            if (pRaw.requestId !== requestId) {
+              setError('Не удалось продолжить анализ. Нажмите «Собрать волну», чтобы повторить запрос.');
+              return;
+            }
             setBuild(pRaw.running && pRaw.total && pRaw.total > 0 ? { done: Number(pRaw.done) || 0, total: pRaw.total } : null);
-            if (!pRaw.running) {
+            if (pRaw.running === false) {
+              profileRequest.current = null;
               ready = pRaw.saved === true && !pRaw.error;
+              if (!ready) { setError('Анализ не нашёл достаточно данных о вкусе. Повторите попытку или измените выбор.'); return }
               break;
             }
           } catch {
-            break;
+            // Потеря ответа не отменяет уже запущенный в Hub анализ.
           }
         }
-        if (!ready) { setError('Профиль пока не готов. Попробуйте ещё раз или измените выбор.'); return }
+        if (!alive.current) return;
+        if (!ready) { setError('Нет подтверждения, что анализ завершён. Повторите запрос — Mango продолжит тот же анализ, если он ещё идёт.'); return }
       }
       if (!alive.current) return;
       setStage('Подбираем первую волну…');
@@ -390,10 +413,9 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
       else if (typeof prepared === 'string') setError(`Профиль сохранён. ${prepared}`);
       else if (typeof prepared === 'object') setError('Профиль сохранён. Каталог ещё готовится — можно вернуться к подбору позже.');
     } catch {
-      setError('Не удалось сохранить выбор. Проверьте, что плеер запущен.');
+      if (alive.current) setError('Не удалось подтвердить сохранение. Проверьте, что плеер запущен, и повторите запрос.');
     } finally {
-      setBusy(false);
-      setBuild(null);
+      if (alive.current) { setBusy(null); setBuild(null); }
     }
   }
 
@@ -416,8 +438,8 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
           {build ? <>
             <progress aria-label={stage.startsWith('Вкус сохранён') ? 'Подготовка каталога' : 'Анализ исполнителей'} value={build.done} max={build.total} />
             <p className="onb-build-note">{stage.startsWith('Вкус сохранён') ? 'Треков для подбора' : 'Исполнители'}: {build.done} из {build.total}</p>
-            {stage.startsWith('Вкус сохранён') && <button type="button" className="onb-link" onClick={() => onDone(null)}>Перейти в приложение</button>}
           </> : <progress aria-label={stage} />}
+          {busy === 'profile' && <button type="button" className="onb-link" onClick={() => onDone(null)}>Перейти в приложение</button>}
         </div> : <>
         {step === 0 && <><div className="onb-intro"><p className="onb-kicker">Mango Music</p><h1 className="onb-title" id="onb-title">Давай познакомимся с твоей музыкой</h1>
           <p className="onb-sub">Подберём первую волну по твоей коллекции или любимым песням.</p></div>
@@ -599,7 +621,8 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
             )}
             <div className="onb-grid" role="group" aria-label="Подборки">
               {visibleTiles.map((c, idx) => {
-                const on = selected.includes(c.id);
+                const choice = genreChoice(c);
+                const on = selected.includes(choice);
                 const disabled = !on && selected.length >= MAX_CLUSTERS;
                 const tone = genreTone(c.label);
                 return (
@@ -610,7 +633,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                     aria-pressed={on}
                     aria-label={`${c.label}, треков: ${c.count}`}
                     disabled={disabled}
-                    onClick={() => toggle(c.id)}
+                    onClick={() => toggle(choice)}
                     style={{ '--tone': tone, '--i': Math.min(idx, 28) } as CSSProperties}
                   >
                     <span className="onb-tile-top">
@@ -635,10 +658,10 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
             {selected.length > 0 && (
               <div className="onb-picked" aria-label="Выбранные жанры">
                 {selected.map(id => {
-                  const c = clusters.find(x => x.id === id);
+                  const c = clusters.find(x => genreChoice(x) === id);
                   return (
                     <button type="button" key={id} className="onb-pick-chip" onClick={() => toggle(id)}>
-                      {c?.label || `Жанр ${id}`}<X size={13} strokeWidth={2.2} aria-hidden="true" />
+                      {c?.label || (typeof id === 'string' ? id : `Жанр ${id}`)}<X size={13} strokeWidth={2.2} aria-hidden="true" />
                     </button>
                   );
                 })}
@@ -767,7 +790,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                 Исполнителей: {artists.length}
               </p>
               <div className="onb-row">
-                <button type="button" className="onb-btn" onClick={() => setStep(1)} disabled={busy}>
+                <button type="button" className="onb-btn" onClick={() => setStep(1)}>
                   Назад
                 </button>
                 <button

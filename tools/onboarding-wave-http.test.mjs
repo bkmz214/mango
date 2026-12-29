@@ -19,7 +19,8 @@ test('first 20 use the imported taste even after a different listening history',
   const ids = [[], [], [], []]
   for (let group = 0; group < ids.length; group++) {
     for (let i = 0; i < 28; i++) {
-      const { id } = upsertTrack(db, { artist: `Fixture ${group}-${i}`, title: `Song ${group}-${i}` })
+      const duration = group === 0 && i < 3 ? 201.5 : null
+      const { id } = upsertTrack(db, { artist: `Fixture ${group}-${i}`, title: `Song ${group}-${i}`, duration })
       const vec = [0, 0, 0, 0]; vec[group] = 1
       setVector(db, id, vec)
       ids[group].push(id)
@@ -39,6 +40,14 @@ test('first 20 use the imported taste even after a different listening history',
     net.Socket.prototype.connect = function () { throw Error('Outbound socket in offline test'); };
     globalThis.fetch = async input => {
       const url = new URL(input);
+      if (url.pathname.endsWith('/getAlbumList2')) {
+        return Response.json({ 'subsonic-response': { albumList2: { album: [{ id: 'fixture' }] } } });
+      }
+      if (url.pathname.endsWith('/getAlbum')) {
+        const song = [[0, 'wrong', 245], [0, 'exact', 202], [1, 'short', 150], [2, 'similar-a', 201], [2, 'similar-b', 202], [3, 'unknown', 202]]
+          .map(([i, id, duration]) => ({ id: 'LibraryFixture_' + id, artist: 'Fixture 0-' + i, title: 'Song 0-' + i, duration, size: 1000 }));
+        return Response.json({ 'subsonic-response': { album: { song } } });
+      }
       if (url.origin === 'https://itunes.apple.com' && url.pathname === '/lookup') {
         return Response.json({ results: [{ trackId: 101, trackTimeMillis: 201500, artistName: 'Fixture artist', trackName: 'Fixture recording' }] });
       }
@@ -62,12 +71,13 @@ test('first 20 use the imported taste even after a different listening history',
       throw Error('Unexpected fetch in offline test');
     };
     globalThis.__ytBootWarm = 1;
+    globalThis.__firstSeed = { done: true, error: 'векторы: тестовый отказ анализа' };
     globalThis.__mangoTestListen = Object.assign(async server => {
       server.listen(0, '127.0.0.1'); await once(server, 'listening');
       process.stdout.write('OFFLINE-PORT ' + server.address().port + '\\n');
       process.stdin.resume(); await once(process.stdin, 'end');
       server.closeAllConnections(); server.close(); process.exit(0);
-    }, { realWaveRoute: true });
+    }, { realWaveRoute: true, realOnboardingRoute: true });
   `
   const child = spawn(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(setup),
     fileURLToPath(new URL('./hub-server.mjs', import.meta.url)), '--test-mode'], {
@@ -96,6 +106,23 @@ test('first 20 use the imported taste even after a different listening history',
       return reply.results.map(t => t.id)
     }
     const first = await wave()
+    const assertRecordingMatch = row => {
+      const index = ids[0].slice(0, 4).indexOf(Number(row.id?.slice(4)))
+      if (index < 0) return
+      assert.equal(row.duration, index < 3 ? 201.5 : undefined, 'carry catalog duration through the rank worker')
+      assert.equal(row.songId, index === 0 ? 'LibraryFixture_exact' : undefined,
+        'use a local file only for a unique compatible recording')
+    }
+    for (const onboarding of [false, true]) {
+      const params = new URLSearchParams({ limit: '4', novelty: '0', salt: '42' })
+      if (onboarding) params.set('onboarding', '1')
+      for (let group = 0; group < ids.length; group++) {
+        for (let i = group === 0 ? 4 : 0; i < ids[group].length; i++) params.append('exclude', `Fixture ${group}-${i}|Song ${group}-${i}`)
+      }
+      const checked = await (await fetch(`http://127.0.0.1:${port}/wave?${params}`, { signal: AbortSignal.timeout(6000) })).json()
+      assert.deepEqual(checked.results.map(row => row.id).sort(), ids[0].slice(0, 4).map(id => `cat:${id}`).sort())
+      checked.results.forEach(assertRecordingMatch)
+    }
     const unconfirmed = await fetch(`http://127.0.0.1:${port}/stream-url?exactRecording=1&id=${first[0]}`, { signal: AbortSignal.timeout(2000) })
     assert.equal(unconfirmed.status, 200)
     assert.equal((await unconfirmed.json()).code, 'CAT_NO_SOURCE')
@@ -159,11 +186,41 @@ test('first 20 use the imported taste even after a different listening history',
     assert.equal(top.length, 20)
     assert.ok(top.every(t=>!savedNames.has(t.title)), 'discovery must not replay the saved tracks')
     assert.ok(tasteGroups.every(group=>top.some(t=>group.has(t.id))), 'both directions should be represented in the first batch')
+    // A cold import can have no catalog matches and only a weak artist signal.
+    // After excluding already queued songs, leave the two close candidates intact.
+    fs.writeFileSync(playlistFile, JSON.stringify({ playlists: [{tracks:[{id:'ym:1',artist:'Not in catalog',title:'Unseen (Slowed)'}]}] }))
+    const sparse = new URLSearchParams({ onboarding: '1', limit: '20', novelty: '0.3', salt: '42' })
+    for (let i = 2; i < ids[2].length; i++) sparse.append('exclude', `Fixture 2-${i}|Song 2-${i}`)
+    const sparseWave = await (await fetch(`http://127.0.0.1:${port}/wave?${sparse}`, { signal: AbortSignal.timeout(6000) })).json()
+    assert.deepEqual(sparseWave.results.map(row => row.id).sort(), ids[2].slice(0, 2).map(id => `cat:${id}`).sort(),
+      'a weak import must not fill the first Wave with distant recordings')
     const empty = openCatalog(path.join(data, 'catalog.db'))
     try { empty.exec('DELETE FROM vectors') } finally { empty.close() }
     const idle = await (await fetch(`http://127.0.0.1:${port}/wave?${exclusions}`, { signal: AbortSignal.timeout(6000) })).json()
     assert.equal(idle.catalogPreparing, false, 'an idle Hub with no scheduled seed must not report progress')
-    assert.ok(idle.error)
+    assert.match(idle.error, /анализ треков/, 'the first wave should explain a stopped catalog analysis')
+
+    const get = async route => (await fetch(`http://127.0.0.1:${port}/onboarding/${route}`, { signal: AbortSignal.timeout(2000) })).json()
+    const cold = (await get('clusters')).clusters.find(tile => tile.tag === 'ambient')
+    assert.ok(cold, 'a new user can select a genre before catalog seeding')
+    const seeded = openCatalog(path.join(data, 'catalog.db'))
+    try {
+      const { id } = upsertTrack(seeded, { artist: 'Fixture', title: 'Ambient', tag: cold.tag })
+      setVector(seeded, id, [1, 0, 0, 0])
+    } finally { seeded.close() }
+    const submit = async requestId => (await fetch(`http://127.0.0.1:${port}/onboarding/choice`, {
+      method: 'POST', body: JSON.stringify({ requestId, clusterIds: [], tags: [cold.tag], artists: [] }), signal: AbortSignal.timeout(2000),
+    })).json()
+    const requestId = 'offline-fixture-1'
+    await submit(requestId)
+    const finished = await get('progress')
+    assert.equal(finished.saved, true)
+    assert.deepEqual((await get('status')).choice.tags, ['ambient'])
+    await submit(requestId)
+    assert.deepEqual(await get('progress'), finished, 'retrying a lost response must not run the job again')
+    assert.equal(finished.requestId, requestId)
+    await submit('offline-fixture-2')
+    assert.equal((await get('progress')).requestId, 'offline-fixture-2')
   } finally {
     child.stdin.end()
     const timer = setTimeout(() => child.kill(), 1000)

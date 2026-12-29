@@ -12,8 +12,8 @@
 //
 //   node tools/make-navidrome-seed.mjs --from <navidrome.db> --out navidrome-seed.db
 //
-// Из исходной базы переносится только схема и таблица версий миграций.
-// Всё пользовательское (пользователи, библиотеки, треки, история) стирается,
+// Сохраняем схему, историю миграций и служебные настройки. Пользовательские
+// данные стираем; библиотеку по умолчанию создаём без пути из исходной базы.
 // JWTSecret и InitialSetup удаляются: иначе Navidrome решит, что первичная
 // настройка уже пройдена, и не создаст администратора.
 
@@ -78,7 +78,10 @@ export function makeSeed(from, out) {
       db.prepare('delete from property where id = ?').run(id)
     }
 
-    // 4. Схлопнуть файл: в нём остаётся схема и 117 строк goose_db_version.
+    // Миграции уже применены: при запуске Navidrome лишь обновит путь ID 1.
+    db.exec("insert into library (id, name, path, default_new_users) values (1, 'Music Library', '', 1)")
+
+    // Схлопнуть файл после удаления пользовательских данных.
     db.exec('VACUUM')
 
     const version = db.prepare('select max(version_id) v from goose_db_version').get().v

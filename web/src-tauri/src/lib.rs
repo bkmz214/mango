@@ -1670,6 +1670,13 @@ fn ensure_embedder() {
                 // Без этого эмбеддер брал 2 потока из 16, и засев шёл втрое
                 // медленнее того, что мастер обещает в ETA.
                 .env("EMBEDDER_THREADS", embedder_threads().to_string());
+            // Упакованный эмбеддер находится в embedder/, а FFmpeg — в bin/.
+            if cfg!(windows) && std::env::var_os("FFMPEG").is_none_or(|v| v.is_empty()) {
+                let ffmpeg = dir.join("bin").join("ffmpeg.exe");
+                if ffmpeg.is_file() {
+                    cmd.env("FFMPEG", ffmpeg);
+                }
+            }
             let mode = data_dir()
                 .and_then(|d| std::fs::read_to_string(d.join("analysis-mode")).ok())
                 .unwrap_or_default();

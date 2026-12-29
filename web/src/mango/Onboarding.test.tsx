@@ -1,27 +1,127 @@
-import { fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react'
 import { it, expect, vi, afterEach } from 'vitest'
 import Onboarding from './Onboarding'
 import { hubCall, ymLogin, ymStatus } from '../api'
 
 vi.mock('../api', () => ({hubCall: vi.fn(), ymStatus: vi.fn(async () => ({authed:true,state:'ok'})), ymLogin:vi.fn(), createPlaylist:async () => ({playlist:{id:'new'}})}))
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 vi.mock('./FirstRunHardware',()=>({default:({onContinue}:{onContinue:()=>void})=><button onClick={onContinue}>Продолжить на процессоре</button>}))
-function setup(saved=true, firstRun=false) {
+function setup(saved=true, firstRun=false, style=false) {
   const track = {id:41,artist:'A',title:'Song (Nightcore)',preview:'https://example.invalid/preview'}
   const done=vi.fn(), prepare=vi.fn(async()=>true)
-  vi.stubGlobal('fetch',async()=>({ok:true,json:async()=>({clusters:[{id:5,label:'Synth',samples:[track]}]})}))
+  vi.stubGlobal('fetch',async()=>({ok:true,json:async()=>({clusters:[{id:5,label:'Synth',samples:[track],...(style ? {tag:'synth pop',kind:'style'} : {})}]})}))
   vi.mocked(hubCall).mockImplementation(async path=>{
     if(path.startsWith('/onboarding/tracks?')) return JSON.stringify({tracks:[track]})
-    if(path==='/onboarding/progress') return JSON.stringify({saved,running:false})
+    if(path==='/onboarding/progress') return JSON.stringify({saved,running:false,requestId:submissions().at(-1)?.requestId})
     if(path==='/onboarding/collections') return JSON.stringify({lists:[{title:'Мне нравится',url:'https://music.yandex.ru/users/1/playlists/3',liked:true}]})
     if(path==='/ym-import-preview') return JSON.stringify({count:1,title:'Likes',sourceId:'ym:1:3',tracks:[{...track,id:'72'}],matched:[track]})
     if(path==='/catalog-playlists') return JSON.stringify({playlists:[]})
     return '{"ok":true}'
   })
-  render(<Onboarding firstRun={firstRun} onDone={done} prepare={prepare} refresh={vi.fn()} />)
-  return {done,prepare}
+  const {unmount}=render(<Onboarding firstRun={firstRun} onDone={done} prepare={prepare} refresh={vi.fn()} />)
+  return {done,prepare,unmount}
 }
+
+async function chooseSynth() {
+  fireEvent.click(screen.getByText('Настроить самостоятельно'))
+  fireEvent.click(await screen.findByRole('button', { name: /Synth, треков/ }))
+  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+}
+
+const submissions = () => vi.mocked(hubCall).mock.calls.filter(([url]) => url === '/onboarding/choice').map(([,body]) => JSON.parse(body!))
+const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+it('передаёт выбранный жанр как стабильный тег, а не номер кластера', async () => {
+  const {done} = setup(true, true, true)
+  await chooseSynth()
+  vi.useFakeTimers()
+  fireEvent.click(screen.getByText('Собрать волну'))
+  await tick(2000)
+  expect(submissions()[0]).toMatchObject({ clusterIds: [], tags: ['synth pop'] })
+  expect(done).toHaveBeenCalledOnce()
+})
+
+it('показывает и позволяет убрать сохранённый жанр даже без его плитки', async () => {
+  vi.stubGlobal('fetch', async () => ({ok:true, json:async()=>({clusters:[{id:9,label:'Другая плитка',samples:[]}]})}))
+  vi.mocked(hubCall).mockImplementation(async path => path === '/onboarding/status'
+    ? JSON.stringify({ done: true, choice: { clusterIds: [], tags: ['synth pop'], artists: [] } }) : '{}')
+  render(<Onboarding onDone={vi.fn()} prepare={async () => true} refresh={vi.fn()} />)
+  fireEvent.click(screen.getByText('Настроить самостоятельно'))
+  const chip = await screen.findByRole('button', { name: 'synth pop' })
+  fireEvent.click(chip)
+  expect(screen.queryByRole('button', { name: 'synth pop' })).toBeNull()
+})
+
+it('продолжает анализ дольше 42 секунд, несмотря на потерю ответа о прогрессе', async () => {
+  const {done,prepare} = setup(true, true)
+  await chooseSynth()
+  vi.useFakeTimers()
+  const finish = Date.now() + 50_000
+  const call = vi.mocked(hubCall), base = call.getMockImplementation()!
+  let failedRead = false
+  call.mockImplementation(async (path, body) => {
+    if (!path.startsWith('/onboarding/progress')) return base(path, body)
+    if (!failedRead) { failedRead = true; throw new Error('connection lost') }
+    return JSON.stringify({ running: Date.now() < finish, saved: Date.now() >= finish, requestId: submissions()[0].requestId })
+  })
+  fireEvent.click(screen.getByText('Собрать волну'))
+  await tick(45_000)
+  expect(failedRead).toBe(true)
+  expect(screen.queryByText('Изучаем твой музыкальный вкус…')).not.toBeNull()
+  expect(prepare).not.toHaveBeenCalled()
+  await tick(8000)
+  expect(done).toHaveBeenCalledOnce()
+  expect(submissions()).toHaveLength(1)
+})
+
+it.each([false, true])('повтор анализа меняет ID только при подтверждённом отказе: %s', async confirmed => {
+  const {done} = setup(true, true)
+  await chooseSynth()
+  vi.useFakeTimers()
+  const call = vi.mocked(hubCall), base = call.getMockImplementation()!
+  call.mockImplementation(async (path, body) => {
+    if (submissions().length === 1) {
+      if (!confirmed && path === '/onboarding/choice') throw new Error('reply lost')
+      if (confirmed && path.startsWith('/onboarding/progress')) return JSON.stringify({running:false, saved:false, requestId: submissions()[0].requestId})
+    }
+    return base(path, body)
+  })
+  fireEvent.click(screen.getByText('Собрать волну'))
+  await tick(2000)
+  expect(screen.queryByRole('alert')).not.toBeNull()
+  fireEvent.click(screen.getByText('Собрать волну'))
+  await tick(2000)
+  const [first, retry] = submissions()
+  expect(typeof first.requestId).toBe('string')
+  expect(retry.requestId === first.requestId).toBe(!confirmed)
+  expect(done).toHaveBeenCalledOnce()
+})
+
+it('останавливает опрос анализа при уходе из мастера', async () => {
+  const {done,unmount} = setup(true, true)
+  await chooseSynth()
+  vi.useFakeTimers()
+  fireEvent.click(screen.getByText('Собрать волну'))
+  await tick(100)
+  unmount()
+  await tick(10_000)
+  expect(vi.mocked(hubCall).mock.calls.some(([p]) => p.startsWith('/onboarding/progress'))).toBe(false)
+  expect(done).not.toHaveBeenCalled()
+})
+
+it('разрешает перейти в приложение, не дожидаясь анализа', async () => {
+  const {done,prepare} = setup(true, true)
+  await chooseSynth()
+  vi.useFakeTimers()
+  fireEvent.click(screen.getByText('Собрать волну'))
+  await tick(100)
+  const next = screen.queryByRole('button', { name: 'Перейти в приложение' })
+  expect(next).not.toBeNull()
+  fireEvent.click(next!)
+  expect(done).toHaveBeenCalledWith(null)
+  expect(prepare).not.toHaveBeenCalled()
+})
 it('показывает архив до анкеты и возвращает к выбору без замены профиля', async () => {
   const invoke = vi.fn().mockResolvedValue({ fingerprint: 'test', appVersion: '1.2', createdUnix: 1800000000,
     profileBytes: 100, webHistory: 2, onlineLikes: 4, playlists: 3, audioCount: 0, audioBytes: 0 })
@@ -123,7 +223,8 @@ it('на первом запуске сразу готовит волну и ж�
   expect(vi.mocked(hubCall).mock.calls.some(([url])=>url==='/onboarding/choice')).toBe(true)
   const base=vi.mocked(hubCall).getMockImplementation()!
   let polls=0
-  vi.mocked(hubCall).mockImplementation(async(url,...rest)=>url==='/onboarding/progress' && !polls++ ? JSON.stringify({running:true,done:2,total:5}) : base(url,...rest))
+  vi.mocked(hubCall).mockImplementation(async(url,...rest)=>url==='/onboarding/progress' && !polls++
+    ? JSON.stringify({running:true,done:2,total:5,requestId:submissions()[0].requestId}) : base(url,...rest))
   prepare.mockResolvedValueOnce(false)
   const bar=await screen.findByRole('progressbar',{name:'Анализ исполнителей'},{timeout:2500}) as HTMLProgressElement
   expect([bar.value,bar.max]).toEqual([2,5])
@@ -226,6 +327,21 @@ it('первый запуск: проверка песни до записи и 
   expect(sent()[1].tracks).toEqual(tracks)
 })
 
+it('публичная ссылка доступна без входа и переносится без скачивания', async () => {
+  vi.mocked(ymStatus).mockResolvedValueOnce({authed:false,state:'none'})
+  setup(true,true)
+  fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
+  const url = 'https://music.yandex.ru/playlists/12345678-1234-1234-1234-123456789abc'
+  fireEvent.change(await screen.findByLabelText('Ссылка на плейлист'), {target:{value:url}})
+  fireEvent.click(screen.getByText('Добавить плейлист'))
+  fireEvent.click(await screen.findByText('Подтвердить перенос'))
+  await screen.findByText('Добавлено: 1')
+  expect(screen.getByRole('button', {name:'Собрать волну'})).toBeEnabled()
+  const calls = vi.mocked(hubCall).mock.calls.map(([p]) => p)
+  expect(calls).not.toContain('/onboarding/collections')
+  expect(calls).not.toContain('/ym-import')
+})
+
 it('повторная настройка (firstRun=false) предзаполняет кластеры, треки, артистов и лайки из /onboarding/status', async () => {
   const track = {id:41,artist:'A',title:'Song (Nightcore)',preview:'https://example.invalid/preview'}
   const done = vi.fn()
@@ -233,7 +349,7 @@ it('повторная настройка (firstRun=false) предзаполн�
   vi.mocked(hubCall).mockImplementation(async path => {
     if (path === '/onboarding/status') return JSON.stringify({ done:true, choice:{ clusterIds:[5], artists:['SavedBand'], trackIds:[41], likedIds:[77], playlistIds:[] } })
     if (path.startsWith('/onboarding/tracks?')) return JSON.stringify({ tracks:[track] })
-    if (path === '/onboarding/progress') return JSON.stringify({ saved:true, running:false })
+    if (path === '/onboarding/progress') return JSON.stringify({ saved:true, running:false, requestId:submissions().at(-1)?.requestId })
     return '{"ok":true}'
   })
   render(<Onboarding firstRun={false} onDone={done} prepare={vi.fn(async()=>true)} refresh={vi.fn()} />)

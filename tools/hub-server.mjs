@@ -71,7 +71,7 @@ import { savedArtwork } from './import-art.mjs'
 import { rankWaveAsync } from './wave-rank-client.mjs'
 import { ymTasteLists } from './hub.mjs'
 import { matchTasteTracks } from './onboarding.mjs'
-import { matrixFor, centerVector, profileCosine, cosinePair } from './vector-cache.mjs'
+import { matrixFor, centerVector, profileCosine, cosinePair, forgetMatrix } from './vector-cache.mjs'
 import { buildVersionTaste, addSpeedHints, arrangeVersions, capSpeedVersions } from './version-taste.mjs'
 import { spaceArtists } from './artist-spacing.mjs'
 import { withFallbackTimestamps } from './dislikes-time.mjs'
@@ -526,7 +526,10 @@ const server = http.createServer({ keepAliveTimeoutBuffer: 15000 }, (req, res) =
     const gain = req.url.startsWith('/yt-gain?') && /^[A-Za-z0-9_-]{11}$/.test(new URLSearchParams(req.url.slice(9)).get('ytId') || '')
     const profile = profileActions.has(req.url) && req.method === 'POST' && process.argv.includes('--test-profile')
     const wave = testListen.realWaveRoute && (req.url.startsWith('/wave?') || req.url.startsWith('/stream-url?exactRecording=1&'))
-    if (!profile && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain && !wave))) return json(res, 404, {})
+    const stations = testListen.realStationsRoute && req.url === '/stations'
+    const onboarding = testListen.realOnboardingRoute && ((req.method === 'POST' && req.url === '/onboarding/choice') ||
+      (req.method === 'GET' && ['/onboarding/clusters', '/onboarding/progress', '/onboarding/status'].includes(req.url)))
+    if (!profile && !onboarding && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain && !wave && !stations))) return json(res, 404, {})
   }
   if (restoring && !['/profile/decision', '/profile/commit', '/profile/rollback', '/health'].includes(req.url)) {
     return json(res, 409, { error: 'Идёт восстановление профиля' })
@@ -1165,8 +1168,8 @@ async function handle(req, res) {
     }
   }
   /** Сборка профиля онбординга в фоне: ответ отдаём сразу, векторы — по прогрессу. */
-  function startOnboardingProfile(db, choice) {
-    const job = { running: true, done: 0, total: (choice.artists || []).length, artists: 0, evidence: 0, saved: false, error: '', ts: Date.now() }
+  function startOnboardingProfile(db, choice, requestId) {
+    const job = { requestId, running: true, done: 0, total: (choice.artists || []).length, artists: 0, evidence: 0, saved: false, error: '', ts: Date.now() }
     globalThis.__onbJob = job
     ;(async () => {
       try {
@@ -3722,11 +3725,29 @@ const ND_TTL = 10 * 60 * 1000
 // На globalThis: TTL 10 минут иначе не работает вовсе — каждый запрос начинал
 // с пустого кэша и заново обходил весь Navidrome. См. CONSTRAINTS.md.
 const ndCache = (globalThis.__ndCache ||= { at: 0, map: null, pending: null })
+// Переиспользуем индекс только для полного снимка: в частичном не видны дубликаты.
+const waveRecordings = new WeakMap()
 // индекс по названию: в Navidrome часто только основной исполнитель, а в features — фиты
 const ndTitle = (globalThis.__ndTitle ||= new Map())
 
 function ndCall(qs) {
   return fetch(ND + qs + (qs.includes('?') ? '&' : '?') + NDQ, { signal: AbortSignal.timeout(8000) }).then((r) => r.json())
+}
+
+function waveRecordingBuckets(songs) {
+  if (!songs) return null
+  let index = waveRecordings.get(songs)
+  if (index) return index
+  index = new Map()
+  for (const song of songs) {
+    const key = waveRecordingKey(song)
+    if (!key || !normalizeSongId(song.id)) continue
+    const bucket = index.get(key)
+    if (bucket) bucket.push(song)
+    else index.set(key, [song])
+  }
+  waveRecordings.set(songs, index)
+  return index
 }
 
 async function fetchNavidromeSongs() {
@@ -3792,7 +3813,8 @@ async function navidromeSongMap() {
 
 // --- локальные станции: k-means по 28 мерам звука, без Яндекса ---
 const STATIONS_TTL = 10 * 60 * 1000
-const stationsCache = (globalThis.__stationsCache ||= { at: 0, list: null, clusters: null })
+const stationsCache = (globalThis.__stationsCache ||= { at: 0, localList: null, clusters: null })
+const catalogShelvesCache = { at: 0, db: null, tracks: 0, list: [] }
 const STATION_NAMES = ['Ночное', 'Спокойное', 'Медленное', 'Разное', 'Танцевальное', 'Энергичное', 'Быстрое', 'Тяжёлое']
 
 function ndCoverUrl(coverArt) {
@@ -4102,6 +4124,7 @@ function catalogMoodStations() {
   const now = Date.now()
   if (catalogMoodCache.list && now - catalogMoodCache.at < STATIONS_TTL) return catalogMoodCache.list
   try {
+    if (countWithVectors(db) < 200) return []
     const rows = listWithVectors(db)
     if (rows.length < 200) return []
     // Выборка: кластеры по всей истории не нужны, шаг держит пропорции жанров.
@@ -4621,13 +4644,34 @@ async function refreshTrending(db, { regions = DEFAULT_REGIONS, perChart = 50, m
   return TREND
 }
 
-// кластеры + имена + обложки; кэш 10 минут
-async function localStations() {
+// Каталожные полки меняются во время засева, независимо от локальных кластеров.
+function catalogShelves() {
+  const db = getCatalog()
+  if (!db) return []
   const now = Date.now()
-  if (stationsCache.list && stationsCache.clusters && now - stationsCache.at < STATIONS_TTL) return stationsCache
+  const tracks = countTracks(db)
+  if (catalogShelvesCache.db !== db || catalogShelvesCache.tracks !== tracks || now - catalogShelvesCache.at >= STATIONS_TTL) {
+    Object.assign(catalogShelvesCache, { db, tracks, at: now,
+      list: [...catalogGenreStations(), ...activityStations(), ...languageStations(), ...eraStations()] })
+  }
+  return catalogShelvesCache.list
+}
+
+async function localStations() {
+  const local = await localStationClusters()
+  const moods = catalogMoodStations()
+  return { clusters: local.clusters, list: (moods.length ? moods : local.localList).concat(catalogShelves()) }
+}
+
+// Локальные кластеры и обложки по-прежнему считаем раз в 10 минут.
+async function localStationClusters() {
+  const now = Date.now()
+  if (stationsCache.clusters && now - stationsCache.at < STATIONS_TTL) return stationsCache
   const clusters = kmeansRows(featureRows(), 8, 10, 42)
   let map = null
-  try { map = await navidromeSongMap() } catch { map = null }
+  if (clusters.length) {
+    try { map = await navidromeSongMap() } catch { map = null }
+  }
   const names = clusters.length ? nameClusters(clusters) : []
   const moodList = clusters.map((c, i) => {
     // «центральный» трек — максимальный косинус к центроиду; обложку берём у ближайшего,
@@ -4641,14 +4685,8 @@ async function localStations() {
     c.name = names[i] || 'Разное'
     return { id: 'local:' + (i + 1), name: c.name, kind: 'mood', cover, image: cover, count: c.members.length }
   })
-  // Жанры и занятия — из каталога (4701 трек), а не из 49 локальных файлов.
-  // Порядок важен: local:N индексирует clusters, поэтому настроения идут первыми.
-  // Настроения: сначала каталог (влияет на всю волну), локальные кластеры — только фолбэк.
-  const catMoods = catalogMoodStations()
-  const list = (catMoods.length ? catMoods : moodList).concat(catalogGenreStations(), activityStations(), languageStations(), eraStations())
   stationsCache.localList = moodList
   stationsCache.at = now
-  stationsCache.list = list
   stationsCache.clusters = clusters
   return stationsCache
 }
@@ -4757,13 +4795,19 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
   req.on('end', () => {
     try {
       const input = JSON.parse(raw || '{}')
+      const requestId = validTrace(input.requestId) ? input.requestId : undefined
+      // hubCall повторяет POST после обрыва, в том числе после завершения анализа.
+      if (requestId && globalThis.__onbJob?.requestId === requestId) {
+        const job = globalThis.__onbJob
+        return json(res, 200, { ok: true, pending: job.running, artists: job.artists, evidence: job.evidence, saved: job.saved })
+      }
       const db = getCatalog()
       // Снимок центроидов выбранных кластеров: id k-means плавают при росте каталога.
       const tags = resolveChoiceTags(db, input)
       let choiceInput = { clusterIds: Array.isArray(input.clusterIds) ? input.clusterIds.slice(0,5) : [], artists: Array.isArray(input.artists) ? input.artists.filter(a => typeof a === 'string' && a.trim()).slice(0,32) : [], trackIds: input.trackIds, likedIds: input.likedIds, playlistIds: input.playlistIds, ...(tags.length ? { tags } : {}) }
-      if (db) {
+      if (db && choiceInput.clusterIds.length) {
         try {
-          const chosen = new Set((Array.isArray(input.clusterIds) ? input.clusterIds : []).map(Number))
+          const chosen = new Set(choiceInput.clusterIds.map(Number))
           const snaps = buildClusters(db, {})
             .filter((c) => chosen.has(c.id))
             .map((c) => ({ id: c.id, tracks: c.count, vec: c.vec }))
@@ -4773,7 +4817,7 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
       const choice = choiceInput
       // Вкус из нескольких источников: артист может быть только в библиотеке/онлайне.
       // Эмбеддинги не держим в запросе — считаем фоном, интерфейс показывает прогресс.
-      startOnboardingProfile(db, choice)
+      startOnboardingProfile(db, choice, requestId)
       return json(res, 200, { ok: true, pending: true, artists: 0, evidence: 0, saved: false })
     } catch (e) {
       return json(res, 400, { error: String((e && e.message) || e).slice(0, 200) })
@@ -5825,21 +5869,15 @@ if (url.pathname === '/wave') {
       if (catalogReadyTracks < CATALOG_MIN) {
         const seed = publicSeed()
         const catalogPreparing = Boolean(db && (seed.running || GROW.running || (autoSeedPending && !seed.done && needsSeed(countTracks(db)))))
+        const catalogError = seed.error.startsWith('векторы:') ? 'Не удалось завершить анализ треков. Проверьте состояние каталога.'
+          : seed.error ? 'Не удалось подготовить каталог. Проверьте состояние каталога.'
+          : 'В каталоге пока недостаточно треков для подбора. Проверьте состояние каталога.'
         return json(res, 200, { results: [], catalogPreparing, catalogReadyTracks, catalogMinTracks: CATALOG_MIN,
-          error: catalogPreparing ? undefined : 'В каталоге пока недостаточно треков для подбора. Проверьте состояние каталога.' })
+          error: catalogPreparing ? undefined : catalogError })
       }
     }
-    const localRecordings = new Map()
-    if (onboarding) for (const song of ndCache.songs ?? []) {
-      const key = waveRecordingKey(song)
-      if (!key) continue
-      const bucket = localRecordings.get(key)
-      if (bucket) bucket.push(song)
-      else localRecordings.set(key, [song])
-    }
-    const waveLocalId = row => onboarding
-      ? matchWaveRecording(row, localRecordings.get(waveRecordingKey(row))).songId
-      : navSongIdOf(row.artist, row.title, navMap)
+    const localRecordings = waveRecordingBuckets(ndCache.songs)
+    const waveLocalId = row => matchWaveRecording(row, localRecordings?.get(waveRecordingKey(row))).songId
     const ladder = await buildWaveLadder({
       scope,
       onboarding,
@@ -5852,10 +5890,7 @@ if (url.pathname === '/wave') {
         heardDays: a.heardDays, heardEvents: events, noProfile: a.noProfile, excluded, onboardingProfile: onboarding ? onboardingProfile : null,
       }),
       // Для «Только моё» история влияет на подбор, но каталог не пополняет очередь.
-      local: async () => {
-        const mix = await localMix(events, want, { allowCatalog: scope !== 'own' })
-        return { ...mix, results: resolveSongIds(mix.results, navMap) }
-      },
+      local: () => localMix(events, want, { allowCatalog: scope !== 'own' }),
       // Ручные дизлайки (data/dislikes.json) отсекаем здесь: rankCatalog про них
       // не знает, и раньше трек с кнопки «дизлайк» спокойно возвращался в волну.
       clean: cleanWave,
@@ -5916,14 +5951,14 @@ if (url.pathname === '/wave') {
     perf.record('wave', Date.now() - tWave)
     perf.record('wave:' + scope, Date.now() - tWave)
     let results = applyTrackCovers(unplayableWave.filter(waveList).slice(0, limit))
-    // Трек, который уже лежит на диске, должен играть файлом: без songId фронт
-    // идёт в YouTube за 7 секунд и падает на 30-секундное превью. Локальный
-    // стрим отдаёт 4.8 МБ за 0.05 с — разница видна сразу.
+    // Локальный ID предпочтителен, если это та же запись, а не просто то же название.
     if (navMap && navMap.size) {
       results = results.map((it) => {
-        if (it.songId) return it
-        const id = waveLocalId(it)
-        return id ? { ...it, songId: id } : it
+        const songId = it.songId || waveLocalId(it)
+        if (!songId) return it
+        const hit = navMap.get(trackKey(it.artist, it.title))
+        const cover = !it.cover && hit?.songId === songId && hit.cover
+        return { ...it, songId, ...(cover ? { cover } : {}) }
       })
     }
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
@@ -7560,7 +7595,8 @@ const audsetLyricsCache = new Map()
               const duration = itunes ? Number(match?.trackTimeMillis) / 1000 : Number(match?.duration)
               if (String(itunes ? match?.trackId : match?.id) === id && artist && title &&
                   normalizeKey(artist, title) === normalizeKey(row.artist, row.title) && Number.isFinite(duration) && duration > 30) {
-                db.prepare('UPDATE tracks SET duration = ? WHERE id = ? AND deezer_id = ? AND duration IS NULL').run(duration, row.id, row.deezer_id)
+                const changed = db.prepare('UPDATE tracks SET duration = ? WHERE id = ? AND deezer_id = ? AND duration IS NULL').run(duration, row.id, row.deezer_id)
+                if (changed.changes) forgetMatrix(db)
                 row.duration = duration
               }
             } catch { /* Метаданные недоступны — запись остаётся неподтверждённой. */ }

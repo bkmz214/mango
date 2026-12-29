@@ -19,6 +19,20 @@ function addTrack(db, artist, title, vec, popularity = 0) {
   return id;
 }
 
+test('сохраняет длительность записи и в ранжированной выдаче, и без профиля', () => {
+  const db = openCatalog(':memory:');
+  try {
+    const { id } = upsertTrack(db, { artist: 'Fixture', title: 'Known', duration: 201.5 });
+    setVector(db, id, [1, 0]);
+    const unknown = addTrack(db, 'Other', 'Unknown', [0, 1]);
+    for (const profile of [null, { vec: [1, 0] }]) {
+      const rows = rankCatalog(db, { limit: 2, profile });
+      assert.equal(rows.find(row => row.id === id)?.duration, 201.5);
+      assert.equal(rows.find(row => row.id === unknown)?.duration, null);
+    }
+  } finally { db.close(); }
+});
+
 test('порция добирается из каталога после исключения уже выданных треков', () => {
   const db = freshDb('queue-exclude');
   try {

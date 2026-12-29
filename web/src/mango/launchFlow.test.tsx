@@ -1,5 +1,5 @@
 import { StrictMode } from 'react'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import App2 from './App2'
@@ -8,18 +8,23 @@ afterEach(() => {
   cleanup(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals()
 })
 
-async function launch(saved:boolean) {
+async function launch(saved:boolean, titles = ['First recommendation']) {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.stubGlobal('fetch', async (url:unknown) => {
     if (String(url).includes('/onboarding/clusters')) return Response.json({clusters:[{id:5,label:'Synth',samples:[]}]})
+    if (String(url).includes('&prepare=local')) return new Response(null, { status: 404 })
     throw new Error('offline')
   })
   vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{})
   vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue(undefined)
   vi.spyOn(api,'hubHealth').mockResolvedValue(true)
   vi.spyOn(api,'hubOnbStatus').mockResolvedValue({done:saved})
-  vi.spyOn(api,'hubCall').mockImplementation(async path=>path==='/onboarding/progress' ? '{"saved":true,"running":false}' : '{"ok":true,"tracks":[]}')
-  vi.spyOn(api,'hubWaveDetail').mockResolvedValue({results:[{id:'1',artist:'Band',title:'First recommendation'}],degraded:null})
+  let requestId: string | undefined
+  vi.spyOn(api,'hubCall').mockImplementation(async (path,body) => {
+    if (path === '/onboarding/choice') requestId = JSON.parse(body!).requestId
+    return path === '/onboarding/progress' ? JSON.stringify({ saved: true, running: false, requestId }) : '{"ok":true,"tracks":[]}'
+  })
+  vi.spyOn(api,'hubWaveDetail').mockResolvedValue({results:titles.map((title, i) => ({id:`cat:${i + 1}`,artist:'Band',title})),degraded:null})
   await act(async()=>{render(<StrictMode><App2 /></StrictMode>)})
 }
 
@@ -31,16 +36,57 @@ it('чистый запуск открывает волну без выбора 
   fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
   fireEvent.click(screen.getByText('Собрать волну'))
   expect(await screen.findByRole('heading',{name:'First recommendation'},{timeout:3000})).toBeTruthy()
+  expect(await screen.findByText('Профиль сохранён · подборка собрана')).toBeTruthy()
   expect(screen.queryByRole('heading',{name:'Как анализировать музыку?'})).toBeNull()
   expect(localStorage.getItem('mango.onb.pending')).toBeNull()
   expect(localStorage.getItem('onb-choice')).toContain('clusterIds')
   expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
   expect(api.hubWaveDetail).toHaveBeenCalledOnce()
 })
+it.each(['auto', 'manual', 'exhausted'] as const)('первая волна: отказ записи (%s)', async (mode) => {
+  const manual = mode === 'manual'
+  const resolve = vi.spyOn(api, 'hubStreamResolve').mockImplementation(async id => {
+    if ((id === 'cat:1' && manual) || (id === 'cat:3' && mode === 'auto')) return { url: 'http://127.0.0.1:4540/fixture.wav' }
+    return { url: '' }
+  })
+  vi.spyOn(api, 'hubGain').mockResolvedValue({ db: 0, factor: 1, lufs: null })
+  await launch(false, ['First recommendation', 'Second recommendation', 'Third recommendation', 'Fourth recommendation'])
+  fireEvent.click(await screen.findByText('Настроить самостоятельно'))
+  fireEvent.click(await screen.findByText('Synth'))
+  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+  fireEvent.click(screen.getByText('Собрать волну'))
+  await screen.findByRole('heading', { name: 'First recommendation' })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Играть$/ })) })
+  const audio = document.querySelector('audio')!
+  if (manual) {
+    await waitFor(() => expect(audio.src).toContain('/fixture.wav'))
+    const row = screen.getByRole('button', { name: 'Все версии: Second recommendation' }).closest('.track')!
+    await act(async () => { fireEvent.click(row) })
+    await screen.findByText(/Не удалось открыть выбранную запись/)
+    expect(screen.getByRole('heading', { name: 'Second recommendation' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^Играть$/ })).toBeTruthy()
+  } else if (mode === 'exhausted') {
+    await screen.findByText(/Три записи подряд не запустились/)
+    expect(screen.getByRole('button', { name: /^Играть$/ })).toBeTruthy()
+  } else {
+    await waitFor(() => expect(audio.src).toContain('/fixture.wav'))
+    expect(screen.getByRole('heading', { name: 'Third recommendation' })).toBeTruthy()
+  }
+  expect(resolve.mock.calls.map(([id]) => id)).toEqual(manual ? ['cat:1', 'cat:2'] : ['cat:1', 'cat:2', 'cat:3'])
+})
 it('профиль Hub без локальных настроек не проходит анкету повторно',async()=>{
   await launch(true)
   expect(await screen.findByRole('heading',{name:'First recommendation'})).toBeTruthy()
   expect(screen.queryByText('Настроить самостоятельно')).toBeNull()
+  expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
+})
+it('сохраняет открытую анкету и жанр при отключении сети', async () => {
+  await launch(false)
+  fireEvent.click(await screen.findByText('Настроить самостоятельно'))
+  const tile = await screen.findByRole('button', { name: /Synth, треков/ })
+  fireEvent.click(tile)
+  await act(async () => { window.dispatchEvent(new Event('offline')) })
+  expect(screen.queryByRole('button', { name: /Synth, треков/ })).toHaveAttribute('aria-pressed', 'true')
   expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
 })
 it('неполный отчёт об оборудовании не ломает выбор CPU',async()=>{

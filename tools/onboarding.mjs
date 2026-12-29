@@ -527,8 +527,10 @@ function normalizeChoice(input) {
     })
     .filter(Boolean);
   const tags = [...new Set((Array.isArray(raw.tags) ? raw.tags : []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))].slice(0, 32);
+  // Старые сохранения могли содержать одновременно тег и его числовой ID.
+  const styleIds = new Set(tags.map(tagHash));
   return {
-    clusterIds: [...new Set(ids.map(Number).filter((n) => Number.isFinite(n)))],
+    clusterIds: [...new Set(ids.map(Number).filter(n => Number.isFinite(n) && !styleIds.has(n)))],
     ...(tags.length ? { tags } : {}),
     ...(trackIds.length ? { trackIds } : {}),
     ...imported,
@@ -593,17 +595,17 @@ export function readChoice(path) {
  */
 /** Теги, выбранные пользователем: явные + из плиток стилей. */
 export function resolveChoiceTags(db, choice) {
-  const { clusterIds } = normalizeChoice(choice);
-  const explicitTags = Array.isArray(choice && choice.tags) ? choice.tags : [];
+  const { clusterIds, tags = [] } = normalizeChoice(choice);
+  if (!clusterIds.length) return tags;
   const tileByld = new Map(buildStyleTiles(db, { minCount: 1, limit: 999 }).map((t) => [t.id, t.tag]));
-  return [...explicitTags, ...clusterIds.map((id) => tileByld.get(id)).filter(Boolean)];
+  return [...new Set([...tags, ...clusterIds.map((id) => tileByld.get(id)).filter(Boolean)])];
 }
 
 export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistExtras = null, styleExtras = null } = {}) {
   const { clusterIds, artists, trackIds = [], likedIds = [], playlistIds = [] } = normalizeChoice(choice);
   const tags = resolveChoiceTags(db, choice);
   // id, которые не являются плиткой стиля, — это кластеры k-means.
-  const tileIds = new Set(buildStyleTiles(db, { minCount: 1, limit: 999 }).map((t) => t.id));
+  const tileIds = new Set(tags.map(tagHash));
   const kmClusterIds = clusterIds.filter((id) => !tileIds.has(id));
   const empty = { vec: null, evidence: 0, clusters: 0, artists: 0, styles: 0 };
   if (!clusterIds.length && !artists.length && !tags.length && !trackIds.length && !likedIds.length && !playlistIds.length) return empty;

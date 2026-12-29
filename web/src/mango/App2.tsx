@@ -1966,11 +1966,18 @@ export default function App2() {
   }, [offline, hubOk, onbDone, ymCode])
 
   useEffect(() => {
-    if (!hubOk || offline) return
+    if (!hubOk || offline || inTray || tab !== 'wave' || songOpen) return
     let alive = true
-    hubStations().then(rows => { if (alive && rows.length) setStations(rows) })
-    return () => { alive = false }
-  }, [hubOk, offline])
+    let timer: ReturnType<typeof setTimeout>
+    async function refreshStations() {
+      const rows = await hubStations()
+      if (!alive) return
+      if (rows) setStations(rows)
+      timer = setTimeout(refreshStations, 12000)
+    }
+    void refreshStations()
+    return () => { alive = false; clearTimeout(timer) }
+  }, [hubOk, offline, inTray, tab, songOpen])
 
   // --- suggestions ---
   const searchValue = suggOpen ? query : tab === 'search' ? submitted : ''
@@ -3478,9 +3485,14 @@ export default function App2() {
   }
 
   function failAudio(msg: string, slowStart = false) {
+    const manualPick = waitingForSelection() || (!!current && explicitPick.current === current.key)
     if (current?.exactRecording && waveQueue && !offlineRef.current) {
-      if (++failCountRef.current >= 2) {
-        stopFailedStart('Не удалось запустить записи подряд')
+      if (manualPick) {
+        stopFailedStart(`Не удалось открыть выбранную запись. ${msg}`)
+        return
+      }
+      if (++failCountRef.current >= 3) {
+        stopFailedStart('Три записи подряд не запустились')
         return
       }
       clearTimeout(startTimer.current)
@@ -3500,7 +3512,6 @@ export default function App2() {
     }
     if (recovering.current) return
     if (current?.songId) { stopFailedStart('Не удалось открыть скачанный файл'); return }
-    const manualPick = waitingForSelection() || (!!current && explicitPick.current === current.key)
     buffering.current = true
     if (!slowStart || manualPick || !waveQueue) traceStage('error')
     // A failed start is not evidence that every later entry is unavailable.
@@ -4587,7 +4598,7 @@ export default function App2() {
         <button className="btn" autoFocus onClick={()=>setVisualizer(false)} style={{position:'absolute', top:20, right:20}}>Закрыть · Esc</button>
         {current && <div style={{position:'absolute', bottom:24, left:24, right:24, color:'#fff', overflowWrap:'anywhere'}}><strong>{current.title}</strong> · {current.artist}</div>}
       </section>}
-      {!offline && (setup === 'first' || setup === 'manual') && (
+      {(setup === 'first' || setup === 'manual') && (
         <Onboarding firstRun={setup === 'first'}
           refresh={refreshYm}
           prepare={async () => {
@@ -4596,10 +4607,12 @@ export default function App2() {
               setWavePreview(null)
               return true
             }
+            const connectionError = 'Нет подключения. Повторите подбор после восстановления связи.'
+            if (offlineRef.current) return connectionError
             const salt = newSalt()
             const result = hubWaveDetail(24, undefined, 'all', novelty, undefined, salt, undefined, true)
             const response = await result
-            if (offlineRef.current) return false
+            if (offlineRef.current) return connectionError
             if (response.catalogProgress) return response.catalogProgress
             if (!response.results.length) return response.error || false
             const entry = { salt, result, until: Date.now() + 60000, onboarding: true, ready: new Set<string>(), stop: new AbortController(), quality }
@@ -4627,7 +4640,7 @@ export default function App2() {
             setSetup('done')
             if (c) {
               void hubTaste().then(setTaste)
-              setTab('wave'); setNote(setup === 'manual' && waveScope !== 'all' ? 'Профиль сохранён' : 'Профиль сохранён · волна готова')
+              setTab('wave'); setNote(setup === 'manual' && waveScope !== 'all' ? 'Профиль сохранён' : 'Профиль сохранён · подборка собрана')
             }
           }}
         />

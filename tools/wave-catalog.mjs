@@ -1009,6 +1009,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
         artist: row.artist,
         title: row.title,
         album: row.album,
+        duration: row.duration,
         preview_url: row.preview_url,
         cover_url: row.cover_url,
         score: Math.round(bestScore * 1000) / 1000,
