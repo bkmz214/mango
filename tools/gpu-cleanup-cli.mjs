@@ -9,7 +9,7 @@ if (isSea() && (command === '--gpu-cleanup-size' || command === '--gpu-cleanup-r
   try {
     const root = path.dirname(process.execPath)
     const remove = command === '--gpu-cleanup-remove'
-    const {gpuMb,weightsMb} = gpuCleanup(root,{remove,weights:true})
+    const {gpuMb,weightsMb} = gpuCleanup(root,{remove,weights:true,localBase:process.env.LOCALAPPDATA ?? process.env.APPDATA})
     if (!remove) fs.writeSync(1,String(gpuMb+weightsMb))
     process.exit(0)
   } catch { process.exit(1) }
