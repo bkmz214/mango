@@ -1049,6 +1049,7 @@ export type WaveReply = {
   /** Заполнено только когда пусто по-настоящему — с советом, что делать. */
   error?: string
   ready?: boolean
+  catalogProgress?: { done: number; total: number }
 }
 
 export async function hubWaveDetail(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[], salt?: number, previous?: string, onboarding = false): Promise<WaveReply> {
@@ -1062,6 +1063,8 @@ export async function hubWaveDetail(limit = 20, seed?: string | number, scope: '
       degraded: d && d.label ? { step: Number(d.step) || 0, label: String(d.label) } : null,
       error: j && typeof j.error === 'string' && j.error ? j.error : undefined,
       ready: Boolean(j && j.ready),
+      catalogProgress: j?.catalogPreparing === true && Number.isFinite(j.catalogReadyTracks) && j.catalogMinTracks > 0
+        ? { done: j.catalogReadyTracks, total: j.catalogMinTracks } : undefined,
     }
   } catch (e: any) {
     // Не пустой ответ, а сбой: пустой список значит «треков больше нет», и

@@ -92,7 +92,7 @@ function toClusters(payload: unknown): Cluster[] {
   return out;
 }
 
-export default function Onboarding({ firstRun = false, onDone, prepare, refresh }: { firstRun?: boolean; onDone: (choice: OnboardingChoice | null) => void; prepare: () => Promise<boolean>; refresh: () => void }) {
+export default function Onboarding({ firstRun = false, onDone, prepare, refresh }: { firstRun?: boolean; onDone: (choice: OnboardingChoice | null) => void; prepare: () => Promise<boolean | string | { done: number; total: number }>; refresh: () => void }) {
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -372,11 +372,23 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
       }
       if (!alive.current) return;
       setStage('Подбираем первую волну…');
-      let prepared = false;
-      try { prepared = await prepare(); } catch { /* сохранённый профиль можно использовать для повтора */ }
+      setSavedChoice(choiceBody);
+      let prepared: Awaited<ReturnType<typeof prepare>> = false;
+      const deadline = Date.now() + 90_000;
+      try {
+        while (alive.current) {
+          prepared = await prepare();
+          if (!alive.current || typeof prepared !== 'object') break;
+          setStage('Вкус сохранён. Готовим каталог…');
+          setBuild(prepared);
+          if (Date.now() >= deadline) break;
+          await new Promise(r => setTimeout(r, 2000));
+        }
+      } catch { /* сохранённый профиль можно использовать для повтора */ }
       if (!alive.current) return;
-      if (prepared) { setSavedChoice(null); onDone(choice); }
-      else setSavedChoice(choiceBody);
+      if (prepared === true) { setSavedChoice(null); onDone(choice); }
+      else if (typeof prepared === 'string') setError(`Профиль сохранён. ${prepared}`);
+      else if (typeof prepared === 'object') setError('Профиль сохранён. Каталог ещё готовится — можно вернуться к подбору позже.');
     } catch {
       setError('Не удалось сохранить выбор. Проверьте, что плеер запущен.');
     } finally {
@@ -402,8 +414,9 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
         {restoring ? <ProfileBackup onBack={() => setRestoring(false)} /> : busy ? <div className="onb-build" role="status" aria-live="polite" aria-atomic="true">
           <h1 id="onb-title" className="onb-title">{stage}</h1>
           {build ? <>
-            <progress aria-label="Анализ исполнителей" value={build.done} max={build.total} />
-            <p className="onb-build-note">Исполнители: {build.done} из {build.total}</p>
+            <progress aria-label={stage.startsWith('Вкус сохранён') ? 'Подготовка каталога' : 'Анализ исполнителей'} value={build.done} max={build.total} />
+            <p className="onb-build-note">{stage.startsWith('Вкус сохранён') ? 'Треков для подбора' : 'Исполнители'}: {build.done} из {build.total}</p>
+            {stage.startsWith('Вкус сохранён') && <button type="button" className="onb-link" onClick={() => onDone(null)}>Перейти в приложение</button>}
           </> : <progress aria-label={stage} />}
         </div> : <>
         {step === 0 && <><div className="onb-intro"><p className="onb-kicker">Mango Music</p><h1 className="onb-title" id="onb-title">Давай познакомимся с твоей музыкой</h1>

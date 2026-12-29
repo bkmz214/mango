@@ -150,7 +150,7 @@ export function playlistTaste(playlists, m, library = {}, seeds = {}, songs = []
       }
     })
   }
-  return {lists,total:seen.size,matched:covered.size,artists:artists.size,bonus,discoveries}
+  return {lists,total:seen.size,matched:covered.size,artists:artists.size,bonus,discoveries,axis}
 }
 
 // История меняется чаще, чем профиль плейлистов. Не меняем общий кэш.

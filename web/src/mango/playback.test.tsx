@@ -364,10 +364,10 @@ it('поздняя догрузка не снимает паузу на гран
   expect(screen.getByText('Включить')).toBeTruthy()
 })
 
-it('не пересоздаёт Play/Pause при движении прогресса, буферизации и смене песни', async () => {
+it('не пересоздаёт кнопки плеера при движении прогресса, буферизации и смене песни', async () => {
   const audio = await wave()
   fireEvent.click(document.querySelector('.expand-btn')!)
-  const icons = () => Array.from(document.querySelectorAll('.landscape-play svg, .play-btn svg'))
+  const icons = () => Array.from(document.querySelectorAll('.landscape-play, .play-btn'))
   const pause = icons()
   expect(pause).toHaveLength(3)
   const unchanged = (expected: Element[]) => {
@@ -391,7 +391,7 @@ it('не пересоздаёт Play/Pause при движении прогре�
   fireEvent.click(screen.getByText('Выключить'))
   const play = icons()
   expect(play).toHaveLength(3)
-  expect(play.every(icon => icon.classList.contains('lucide-play'))).toBe(true)
+  expect(play.every(button => button.querySelector('svg.lucide-play'))).toBe(true)
   fireEvent.timeUpdate(audio, { target: { currentTime: 2 } })
   unchanged(play)
 })

@@ -42,6 +42,11 @@ const nativeResize = Boolean(webview && process.env.MANGO_TEST_NATIVE_VISUAL ===
 for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave identity'] : realReserve ? ['catalog lookup'] : ['offline layout', 'proxy isolation', 'theme visuals', 'like queue', 'catalog lookup', 'error recovery', 'failed first track', 'silent first source', 'silent first source with ready replacement', 'local rapid next', 'local delayed refill', 'local cover fallback', 'local cold config', 'local retry', 'local MP3'])) test(`Mango: ${scenario}`, { skip: scenario === 'proxy isolation' ? !webview : scenario === 'local MP3' ? !webview || !process.env.MANGO_TEST_LOCAL_MP3 : !browser && !webview, timeout: 35000 }, async t => {
   const firstWave = scenario === 'first wave identity'
   const refineOwn = firstWave && process.env.MANGO_TEST_REFINE_OWN === '1'
+  const allUnavailable = firstWave && process.env.MANGO_TEST_UNAVAILABLE === '1'
+  const catalogPreparing = firstWave && process.env.MANGO_TEST_CATALOG_PREPARING === '1'
+  const readyFirst = firstWave && process.env.MANGO_TEST_READY_FIRST === '1'
+  const cancelFirst = readyFirst && process.env.MANGO_TEST_CANCEL_FIRST === '1'
+  let preparationRequests = 0
   const firstLookups = []
   const firstRefills = []
   const unsafeAudio = []
@@ -211,7 +216,7 @@ for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave
         if (track === delayedLocalTrack) repliedB = true
         return
       }
-      if (readyReplacement && u.origin === 'http://127.0.0.1:4540' && u.pathname === '/yt-audio' && u.searchParams.get('title') === 'B' && request.method === 'GET') {
+      if ((readyReplacement || readyFirst) && u.origin === 'http://127.0.0.1:4540' && u.pathname === '/yt-audio' && u.searchParams.get('title') === 'B' && request.method === 'GET') {
         const prefix = u.searchParams.get('prepare') === '1'
         {
           const range = prefix ? null : /^bytes=(\d+)-(\d*)$/.exec(request.headers.Range || request.headers.range || '')
@@ -298,6 +303,9 @@ for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave
            ? { songId: name, source: 'local', artist: 'Fixture', title: `Local ${name}`, duration: 12 }
           : { id: `cat:${i + 1}`, source: 'catalog', artist: 'Fixture', title: name, duration: 12 })
       }
+      if (catalogPreparing && u.pathname === '/wave' && u.searchParams.get('onboarding') === '1' && !u.searchParams.has('exclude') && request.method === 'GET' && ++preparationRequests === 1) {
+        body = { results: [], catalogPreparing: true, catalogReadyTracks: 10, catalogMinTracks: 100 }
+      }
       if (likeQueue && u.pathname === '/wave' && u.searchParams.get('seedTitle') === 'A' && request.method === 'GET') {
         seedRequests++
         body.results = [{ id: 'cat:duplicate', source: 'catalog', artist: 'Fixture', title: 'B' }, { id: 'cat:4', source: 'catalog', artist: 'Fixture', title: 'D', duration: 12 }]
@@ -311,8 +319,9 @@ for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave
           if (socket.readyState !== WebSocket.OPEN) return
         }
         if (!firstWave && !failedStart && !recovery && title === 'B') { requestedB = true; await blockedB }
-        body = firstWave && title === 'A' ? { code: 'CAT_NO_SOURCE', unavailable: true } : { url: `http://127.0.0.1:4540/tone/${title}` }
+        body = firstWave && (allUnavailable || title === 'A') ? { code: 'CAT_NO_SOURCE', unavailable: true } : { url: `http://127.0.0.1:4540/tone/${title}` }
         if (firstWave && request.method === 'GET') firstLookups.push([title, u.searchParams.get('exactRecording')])
+        if (firstWave && title === 'B') await delay(400)
       }
       if (recovery && u.pathname === '/yt-url' && u.searchParams.get('title') === 'B') {
         requestedB = true
@@ -580,10 +589,39 @@ for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave
         assert.equal(await evaluate(`localStorage.getItem('mango.waveScope')`), 'own')
         return
       }
+      if (readyFirst) {
+        await until(() => replacementProbed, 'second recommendation is probed before Play')
+        await delay(250) // Let Chromium deliver canplay after the intercepted probe response.
+        assert.equal((await state())?.time ?? 0, 0, 'preparation must not start playback')
+        await press('Включить')
+        if (cancelFirst) {
+          await until(() => firstLookups.length > 0, 'confirmed recording lookup starts')
+          assert.deepEqual(firstLookups[0], ['B', '1'])
+          assert.equal(await evaluate(`document.querySelector('.landscape-play')?.getAttribute('aria-busy')`), 'true')
+          await press('Выключить')
+          await delay(700) // Past the fixture's delayed response to the first lookup.
+          const audio = await state()
+          assert.equal(audio.time, 0, 'a late response must not start audio after cancellation')
+          assert.equal(audio.paused, true)
+          assert.equal(await evaluate(`document.querySelector('.landscape-play')?.getAttribute('aria-busy')`), 'false')
+          assert.deepEqual(firstLookups, [['B', '1']], 'cancellation must not switch recordings')
+          return
+        }
+        await until(async () => (await state())?.time > 0, 'prepared second recording plays')
+        assert.deepEqual(firstLookups[0], ['B', '1'], 'Play must not wait for the unprepared first recommendation')
+        return
+      }
       assert.deepEqual(firstLookups, [], 'no playback before the user starts the wave')
       await press('Включить')
+      if (allUnavailable) {
+        await until(async () => firstLookups.length >= 3 || await evaluate(`document.body.innerText.includes('Не удалось запустить записи подряд')`), 'player stops or attempts a third source')
+        assert.deepEqual(firstLookups, [['A', '1'], ['B', '1']], 'one Play must not drain the queue')
+        return
+      }
+      await until(() => evaluate(`document.querySelector('.landscape-play')?.getAttribute('aria-busy') === 'true'`), 'play button shows loading')
       await until(async () => { const a = await state(); return a?.src.endsWith('/tone/B') && a.time > 0 }, 'confirmed next track plays')
       assert.deepEqual(firstLookups.slice(0, 2), [['A', '1'], ['B', '1']])
+      await until(() => evaluate(`document.querySelector('.landscape-play')?.getAttribute('aria-busy') === 'false'`), 'play button leaves loading after playback starts')
       assert.equal(await click('[aria-label="Следующий трек"]'), true)
       await until(async () => { const a = await state(); return a?.src.endsWith('/tone/C') && a.time > 0 }, 'last initial track plays')
       assert.equal(await click('[aria-label="Следующий трек"]'), true)

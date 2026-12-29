@@ -1567,6 +1567,8 @@ export default function App2() {
   const [playRequested, setPlaying] = useState(false)
   const playing = playRequested && !inTray
   const [pos, setPos] = useState(0)
+  const openingAudio = playing && pos <= 0
+  const openingAudioLabel = 'Загружаю трек — нажмите, чтобы отменить'
   // Позиция меняется 4 раза в секунду, а pos живёт в корне: каждое setPos
   // перерисовывало всё дерево, включая список до 4700 строк. На экране видна
   // только секунда — по ней и обновляемся.
@@ -2765,8 +2767,35 @@ export default function App2() {
   }, [waveSeed])
 
   // --- wave ---
-  const firstWave = useRef<{ salt: ReturnType<typeof newSalt>; until: number; onboarding?: boolean; result: ReturnType<typeof hubWaveDetail> } | null>(null)
+  const firstWave = useRef<{ salt: ReturnType<typeof newSalt>; until: number; onboarding?: boolean; result: ReturnType<typeof hubWaveDetail>; ready?: Set<string>; stop?: AbortController; quality?: typeof quality } | null>(null)
   const [wavePreview, setWavePreview] = useState<Item | null>(null)
+  useEffect(() => () => firstWave.current?.stop?.abort(), [quality, waveScope, offline, inTray, tab])
+
+  async function probeFirstRecording(item: Item, signal: AbortSignal) {
+    if (!item.artist || !item.title || item.songId || item.scUrl || item.ymId || coolingDown(item)) return false
+    const url = recordingFile(item)
+    const response = await fetch(url + '&prepare=1', { headers: { Range: 'bytes=0-4095' }, signal })
+    if (response.status !== 206 || !/^audio\//i.test(response.headers.get('content-type') || '')) {
+      await response.body?.cancel()
+      return false
+    }
+    if ((await response.arrayBuffer()).byteLength !== 4096 || signal.aborted) return false
+    const probe = document.createElement('audio')
+    probe.muted = true
+    probe.preload = 'auto'
+    try {
+      return await new Promise<boolean>(resolve => {
+        probe.oncanplay = () => resolve(matchesPreparedDuration(probe.duration, item.duration))
+        probe.onerror = () => resolve(false)
+        signal.addEventListener('abort', () => resolve(false), { once: true })
+        probe.src = url + '&probe=1'
+      })
+    } finally {
+      probe.oncanplay = probe.onerror = null
+      probe.removeAttribute('src')
+      probe.load()
+    }
+  }
   useEffect(() => {
     if (offline) return
     if (inTray || !hubOk || current || playing || waveSeed || tab !== 'wave' || !onbDone) return
@@ -2809,6 +2838,7 @@ export default function App2() {
       setIdx(0)
     }
     const cached = firstWave.current
+    cached?.stop?.abort()
     firstWave.current = null
     setWavePreview(null)
     const initial = !seed && (!scopeArg || scopeArg === waveScope) && canStartPreparedWave(cached) ? cached : null
@@ -2831,6 +2861,10 @@ export default function App2() {
       }
       setWaveSeed(null)
       const nextItems = waveItems(items, recentRef.current)
+      if (initial?.ready && initial.quality === quality && rep === fromStartup) {
+        const ready = nextItems.slice(0, 2).findIndex(item => item.songId || initial.ready!.has(item.key))
+        if (ready > 0) nextItems.unshift(...nextItems.splice(ready, 1))
+      }
       scopeStartItem.current = scopeArg && scopeArg !== waveScope ? nextItems[0] : undefined
       sourcePool.current = nextItems.slice(-240)
       setQueue(nextItems)
@@ -3445,6 +3479,10 @@ export default function App2() {
 
   function failAudio(msg: string, slowStart = false) {
     if (current?.exactRecording && waveQueue && !offlineRef.current) {
+      if (++failCountRef.current >= 2) {
+        stopFailedStart('Не удалось запустить записи подряд')
+        return
+      }
       clearTimeout(startTimer.current)
       clearTimeout(stallRef.current)
       clearTimeout(retryTimer.current)
@@ -4561,10 +4599,23 @@ export default function App2() {
             const salt = newSalt()
             const result = hubWaveDetail(24, undefined, 'all', novelty, undefined, salt, undefined, true)
             const response = await result
-            if (!response.results.length || offlineRef.current) return false
-            firstWave.current = { salt, result, until: Date.now() + 60000, onboarding: true }
+            if (offlineRef.current) return false
+            if (response.catalogProgress) return response.catalogProgress
+            if (!response.results.length) return response.error || false
+            const entry = { salt, result, until: Date.now() + 60000, onboarding: true, ready: new Set<string>(), stop: new AbortController(), quality }
+            firstWave.current?.stop?.abort()
+            firstWave.current = entry
             if (setup === 'first') setWaveScope('all')
-            setWavePreview(waveItems(response.results.map(h => ({ ...hubToItem(h), exactRecording: true })), recentRef.current)[0])
+            const candidates = waveItems(response.results.map(h => ({ ...hubToItem(h), exactRecording: true })), recentRef.current)
+            setWavePreview(candidates[0])
+            if (setup === 'first' && waveScope === 'all') {
+              const signal = AbortSignal.any([entry.stop.signal, AbortSignal.timeout(5000)])
+              for (const item of candidates.slice(0, 2)) {
+                void probeFirstRecording(item, signal).then(ready => {
+                  if (ready && firstWave.current === entry && !signal.aborted) entry.ready.add(item.key)
+                }).catch(() => {})
+              }
+            }
             return true
           }}
           onDone={(c: OnboardingChoice | null) => {
@@ -4804,9 +4855,9 @@ export default function App2() {
                   <p>{featured ? <ArtistLinks artist={featured.artist || ''} visit={name => { setBig(true); setArtistPage(name) }} /> : 'Музыка по твоему вкусу'}</p>
                   <div className="landscape-buttons">
                     <button aria-label="Предыдущий в волне" disabled={!current} onClick={() => prev(true)}><SkipBack size={21} fill="currentColor" /></button>
-                    <button className="landscape-play" data-tip={playing ? 'Выключить' : 'Включить'} aria-label={playing ? 'Выключить' : 'Включить'} onClick={togglePlayOrStart}>
+                    <button className="landscape-play" aria-busy={openingAudio} data-tip={openingAudio ? openingAudioLabel : playing ? 'Выключить' : 'Включить'} aria-label={playing ? 'Выключить' : 'Включить'} onClick={togglePlayOrStart}>
                       <span style={{position:'absolute',clipPath:'inset(50%)',width:1,height:1,overflow:'hidden'}}>{playing ? 'Выключить' : 'Включить'}</span>
-                      <PlayGlyph playing={playing} size={26} />
+                      {openingAudio ? <RefreshCw size={26} aria-hidden="true" /> : <PlayGlyph playing={playing} size={26} />}
                     </button>
                     <button aria-label="Следующий в волне" disabled={!current} onClick={() => next(true)}><SkipForward size={21} fill="currentColor" /></button>
                   </div>
@@ -5366,7 +5417,7 @@ export default function App2() {
               <Shuffle size={18} strokeWidth={STROKE} />
             </button>
             <button className="round icon-btn" data-tip="Предыдущий" aria-label="Предыдущий трек" onClick={() => prev(true)}><SkipBack size={20} strokeWidth={STROKE} /></button>
-            <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}><PlayGlyph playing={playing} /></button>
+            <button className="play-btn" aria-busy={openingAudio} data-tip={openingAudio ? openingAudioLabel : playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}>{openingAudio ? <RefreshCw size={20} aria-hidden="true" /> : <PlayGlyph playing={playing} />}</button>
             <button className="round icon-btn" data-tip="Следующий" aria-label="Следующий трек" onClick={() => next(true)}><SkipForward size={20} strokeWidth={STROKE} /></button>
             <button className={'round icon-btn' + (repeat !== 'off' ? ' on' : '')} data-tip={repeat === 'one' ? 'Повтор трека' : repeat === 'all' ? 'Повтор очереди' : 'Повтор выкл'} aria-label={repeat === 'one' ? 'Повтор трека' : repeat === 'all' ? 'Повтор очереди' : 'Повтор выключен'} aria-pressed={repeat !== 'off'} onClick={() => setRepeat((v) => (v === 'off' ? 'all' : v === 'all' ? 'one' : 'off'))}>
               {repeat === 'one' ? <Repeat1 size={18} strokeWidth={STROKE} /> : <Repeat size={18} strokeWidth={STROKE} />}
@@ -6085,7 +6136,7 @@ export default function App2() {
               {playing && slowStart && <div className="slow-start-note" role="status">Загружаю поток… {waitSec} с — если трек не ответит, включу следующий</div>}
               <div className="controls">
                 <button className="round icon-btn" data-tip="Предыдущий" aria-label="Предыдущий трек" onClick={() => prev(true)}><SkipBack size={20} strokeWidth={STROKE} /></button>
-                <button className="play-btn" data-tip={playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}><PlayGlyph playing={playing} size={24} /></button>
+                <button className="play-btn" aria-busy={openingAudio} data-tip={openingAudio ? openingAudioLabel : playing ? 'Пауза' : 'Играть'} aria-label={playing ? 'Пауза' : 'Играть'} onClick={togglePlayOrStart}>{openingAudio ? <RefreshCw size={24} aria-hidden="true" /> : <PlayGlyph playing={playing} size={24} />}</button>
                 <button className="round icon-btn" data-tip="Следующий" aria-label="Следующий трек" onClick={() => next(true)}><SkipForward size={20} strokeWidth={STROKE} /></button>
               </div>
             </div>

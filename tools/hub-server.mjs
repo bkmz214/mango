@@ -5100,6 +5100,11 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   // Затравка трека — не вкус: её не выбрасываем даже на шаге «без профиля».
   const onboarding = Boolean(opts.onboardingProfile)
   let profile = opts.onboardingProfile || (opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : noProfile ? null : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs }))
+  // A weak artist-only import may represent fewer recordings than the saved collection.
+  // Use the confirmed collection recordings, not names or popularity, as the first-wave axis.
+  const collection = onboarding && profile.artists > 0 && !profile.clusters ? currentPlaylistTaste(db) : null
+  const useCollectionAxis = Boolean(collection && collection.matched >= Math.max(8, 2 * profile.evidence) && collection.axis.some(x => x !== 0))
+  if (useCollectionAxis) profile = { ...profile, vec: collection.axis, evidence: collection.matched }
   yield
   if (!onboarding && !noProfile && !seedId && !opts.seedVec && tasteEvents !== events) {
     // Своих событий в жанре может быть два-три: пока их мало, ведёт общий вкус.
@@ -5265,7 +5270,7 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     })(),
     genres: opts.genres || null,
     // Ось станции уже в центрированном пространстве — см. rankCatalog.
-    seedCentered: Boolean(opts.seedCentered),
+    seedCentered: useCollectionAxis || Boolean(opts.seedCentered),
     // Темп: только у станций-занятий, которым важно «быстрее / медленнее».
     // Не фильтр, а мягкая добавка — почему именно так, см. TEMPO_BONUS_MAX.
     tempoMults: opts.tempoTarget ? (() => {
@@ -5806,6 +5811,16 @@ if (url.pathname === '/wave') {
     // After an explicit refinement, only newer listening can compete with that choice.
     const rankingEvents = personal && onboardingProfile?.ts ? events.filter(event => event.ts >= onboardingProfile.ts * 1000) : events
     if (onboarding && (!personal || !onboardingProfile?.vec)) return json(res, 200, { results: [] })
+    if (onboarding) {
+      const db = getCatalog()
+      const catalogReadyTracks = db ? countWithVectors(db) : 0
+      if (catalogReadyTracks < CATALOG_MIN) {
+        const seed = publicSeed()
+        const catalogPreparing = Boolean(db && (seed.running || GROW.running || (!seed.done && needsSeed(countTracks(db)))))
+        return json(res, 200, { results: [], catalogPreparing, catalogReadyTracks, catalogMinTracks: CATALOG_MIN,
+          error: catalogPreparing ? undefined : 'В каталоге пока недостаточно треков для подбора. Проверьте состояние каталога.' })
+      }
+    }
     const localRecordings = new Map()
     if (onboarding) for (const song of ndCache.songs ?? []) {
       const key = waveRecordingKey(song)

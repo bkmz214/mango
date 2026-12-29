@@ -14,6 +14,7 @@ test('first 20 use the imported taste even after a different listening history',
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const data = path.join(root, 'data')
   fs.mkdirSync(data)
+  // All sources and the playlist store are isolated from the installed profile.
   const db = openCatalog(path.join(data, 'catalog.db'))
   const ids = [[], [], [], []]
   for (let group = 0; group < ids.length; group++) {
@@ -28,6 +29,8 @@ test('first 20 use the imported taste even after a different listening history',
   db.close()
   assert.ok(profile.vec?.[0] > 0 && profile.vec?.[1] > 0)
   saveProfile(path.join(data, 'taste-onboarding.json'), profile)
+  const playlistFile = path.join(data, 'catalog-playlists.json')
+  fs.writeFileSync(playlistFile, JSON.stringify({ playlists: [] }))
   const setup = `
     import { once } from 'node:events';
     import net from 'node:net';
@@ -92,6 +95,18 @@ test('first 20 use the imported taste even after a different listening history',
     const learned = await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=0&salt=42`, { signal: AbortSignal.timeout(6000) })
     assert.equal(learned.status, 200)
     assert.ok((await learned.json()).results.some(track => !tasteGroups.some(group => group.has(track.id))), 'new listening must still influence the wave')
+    // A weak artist-only profile points the wrong way; the imported collection
+    // supplies several confirmed recordings, while the recommendations stay new.
+    const known = ids[0].slice(0, 8)
+    fs.writeFileSync(profileFile, JSON.stringify({ ...saved, evidence: 3, artists: 1, vec: [0, 0, 1, 0] }))
+    fs.writeFileSync(path.join(data, 'onboarding.json'), JSON.stringify({ artists: ['Fixture 2-0'] }))
+    fs.writeFileSync(playlistFile, JSON.stringify({ playlists: [{ id: 'ym:fixture', ymSource: 'ym:fixture', tracks: known.map((id, i) => ({ id: `ym:${id}`, artist: `Fixture 0-${i}`, title: `Song 0-${i}` })) }] }))
+    const exclusions = new URLSearchParams({ onboarding: '1', limit: '20', novelty: '0', salt: '42' })
+    known.forEach((_, i) => exclusions.append('exclude', `Fixture 0-${i}|Song 0-${i}`))
+    const basedOnCollection = await (await fetch(`http://127.0.0.1:${port}/wave?${exclusions}`, { signal: AbortSignal.timeout(6000) })).json()
+    const newFromCollection = new Set(ids[0].slice(8).map(id => `cat:${id}`))
+    assert.ok(basedOnCollection.results.filter(row => newFromCollection.has(row.id)).length >= 12,
+      'first wave should use saved playlist recordings to find new tracks despite a weak unrelated artist profile')
   } finally {
     child.stdin.end()
     const timer = setTimeout(() => child.kill(), 1000)
