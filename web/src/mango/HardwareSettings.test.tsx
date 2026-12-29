@@ -25,6 +25,18 @@ it('подхватывает загрузку из мастера при отк�
   expect(await screen.findByText(/Загружаю модель.*1.0 ГБ/)).toBeTruthy()
   expect(screen.queryByText('Установить')).toBeNull()
 })
+it('показывает понятную ошибку, скрывает подробности и разрешает повтор', async () => {
+  await open(false)
+  cleanup()
+  vi.mocked(api.hubInstallState).mockResolvedValue({running:false, backend:'torch', startedAt:1, done:true, error:'pip завершился с кодом 1', needsRestart:false, tail:['Тестовая диагностика']})
+  const start = vi.spyOn(api,'hubInstallStart').mockResolvedValue({ok:true})
+  render(<HardwareSettings />)
+  expect((await screen.findByRole('alert')).textContent).toContain('Не удалось установить модуль NVIDIA')
+  expect(screen.getByText(/pip завершился с кодом 1/).closest('details')?.open).toBe(false)
+  fireEvent.click(screen.getByRole('button', {name:'Повторить'}))
+  expect(start).toHaveBeenCalledWith('torch')
+  expect(await screen.findByText('Скачиваю…')).toBeTruthy()
+})
 it('не позволяет удалить работающий модуль видеокарты', async () => {
   await open(true, 'torch')
   expect((screen.getByText('Удалить') as HTMLButtonElement).disabled).toBe(true)

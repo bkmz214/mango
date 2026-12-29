@@ -252,11 +252,12 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
       setPending(null);
       refresh();
       const rows = list.tracks as { artist?: string; title: string }[];
-      const names = [...new Set(rows.map(t => t.artist?.trim()).filter((s): s is string => !!s))].slice(0, 10);
+      const matchedArtists = new Set((list.matched || []).map(t => t.artist?.trim().toLowerCase()));
+      const names = [...new Set(rows.map(t => t.artist?.trim()).filter((s): s is string => !!s && !matchedArtists.has(s.toLowerCase())))].slice(0, 10);
       const add = lists.some(l => l.url === url && l.liked) ? setLikedIds : setPlaylistIds;
       const ids = (list.matched || []).map(t => t.id);
       add(prev => [...new Set([...prev, ...ids])].slice(0,100));
-      if (!ids.length) setArtists(prev => [...new Set([...prev, ...names])].slice(0, 20));
+      if (names.length) setArtists(prev => [...new Set([...prev, ...names])].slice(0, 20));
       const missed = (list.omitted || 0) + (list.missing?.length || 0);
       const title = list.kind === 'song' ? `${rows[0].artist} — ${rows[0].title}` : list.title;
       const repeated = list.count - (added ?? list.count);

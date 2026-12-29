@@ -4,6 +4,17 @@ import { waveAttempts, buildWaveLadder, EMPTY_HINT, HEARD_STEPS } from './wave-l
 
 const T = (n) => Array.from({ length: n }, (_, i) => ({ id: 'cat:' + i, artist: 'A' + i, title: 't' + i }));
 
+test('own uses saved Yandex playlists without local files or catalog recommendations', async () => {
+  const track = { id: 'ym:123:456', artist: 'Fixture', title: 'Song' };
+  const got = await buildWaveLadder({
+    scope: 'own', local: () => ({ results: [] }),
+    playlists: () => [{ tracks: [track, track] }, { tracks: [{...track, id:'ym:888:1', title:'Excluded'}] }],
+    catalog: () => ({ results: T(1) }), clean: rows => rows.filter(row => row.title !== 'Excluded'),
+  });
+  assert.deepEqual(got.results, [track]);
+  assert.equal(got.error, '');
+});
+
 test('waveAttempts: обычная волна идёт от 14 дней к 7, затем снимает фильтр', () => {
   const a = waveAttempts('all');
   assert.deepEqual(a.filter((x) => x.kind === 'catalog').map((x) => x.heardDays), [14, 7, 0, 0]);

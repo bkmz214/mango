@@ -3,6 +3,7 @@ import { hubHardware, hubInstallStart, hubInstallRemove, hubInstallState, type H
 import { fmtSize } from './HardwareCard'
 import SettingHint from './SettingHint'
 import { getAnalysisMode, setAnalysisMode } from './analysisMode'
+import './hardware.css'
 
 // Панель размонтируется при закрытии, а выбор применяется при следующем запуске.
 let pendingMode: 'onnx' | 'torch' | null = null
@@ -92,7 +93,7 @@ export default function HardwareSettings() {
         return (
           <div key={o.id} className={'set-hw-opt' + (current ? ' on' : '') + (o.available ? '' : ' off')}>
             <div className="set-hw-opt-head">
-              <span>{o.title}</span>
+              <span>{gpu ? 'Видеокарта NVIDIA' : o.title}</span>
               <span className="set-hw-opt-size">
                 {current ? 'Используется' : o.installed ? 'Установлено' : canInstall ? (o.torchInstalled && !o.weights ? 'скачать 2,5 ГБ' : `скачать ${fmtSize(o.downloadMb)}`) : 'Недоступно'}
               </span>
@@ -121,7 +122,7 @@ export default function HardwareSettings() {
                           {' · '}{((install.sizeMb || 0) / 1024).toFixed(1)} из {(install.expectedMb / 1024).toFixed(1)} ГБ
                         </span>
                       </>
-                    ) : <span>Скачиваю…</span>}
+                    ) : <span role="status">Скачиваю…</span>}
                   </div>
                 : install?.needsRestart && !install.error
                   ? <div className="set-hw-opt-done">
@@ -129,9 +130,16 @@ export default function HardwareSettings() {
                     </div>
                   : <button className="btn" disabled={busy} onClick={() => start('torch')}>
                       {/* torch уже стоит, а весов нет — 2.7 ГБ заново не качаем. */}
-                      {busy ? 'Подождите…' : o.torchInstalled && o.weights === false ? 'Продолжить установку' : 'Установить'}
+                      {busy ? 'Подождите…' : install?.error ? 'Повторить' : o.torchInstalled && o.weights === false ? 'Продолжить установку' : 'Установить'}
                     </button>
             )}
+            {gpu && install?.error && <div className="set-hw-failure">
+              <div className="set-hw-err" role="alert">Не удалось установить модуль NVIDIA</div>
+              <details className="set-note">
+                <summary>Подробности ошибки</summary>
+                <pre className="set-hw-log">{[install.error, ...install.tail].join('\n')}</pre>
+              </details>
+            </div>}
             {(canChoose || (gpu && canRemove)) && (
               <div className="set-hw-opt-on">
                 {canChoose && <button className="btn" disabled={busy || install?.running} onClick={() => choose(o.id)}>{current ? 'Отменить выбор' : 'Использовать'}</button>}
@@ -165,7 +173,7 @@ export default function HardwareSettings() {
         )
       })}
 
-      {(err || install?.error) && <div className="set-hw-err">{err || install?.error}</div>}
+      {err && <div className="set-hw-err" role="alert">{err}</div>}
       {!!ok && <div className="set-hw-ok">{ok}</div>}
       <details className="set-note"><summary>Подробнее</summary>
         <p>{hw.hardware.cpu} · {hw.hardware.cores} потоков{free !== null ? ` · свободно ${free} ГБ` : ''}</p>

@@ -2,6 +2,39 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { LyricReader } from './App2'
 
+it('shows static lyrics when two plausible recordings disagree on timestamps', async () => {
+  const first={artistName:'Version Fixture',trackName:'Same Title',duration:113,plainLyrics:'Same words',syncedLyrics:'[00:01]Same words'}
+  const second={...first,duration:114,syncedLyrics:'[00:08]Same words'}
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>[first,second]})))
+  render(<LyricReader audio={{current:document.createElement('audio')}} artist={first.artistName} title={first.trackName} duration={113} lookup={async()=>({synced:first.syncedLyrics})}/>)
+  expect(await screen.findByText('Версия записи не определена')).toBeTruthy()
+  expect(screen.getByText('Same words')).toBeTruthy()
+  expect(screen.queryByRole('button',{name:'Same words'})).toBeNull()
+})
+
+it('pauses lyric polling in a hidden window and resyncs immediately on return', async () => {
+  const el = document.createElement('audio')
+  let hidden = false
+  const visibility = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+  const position = vi.spyOn(el, 'currentTime', 'get')
+  vi.useFakeTimers()
+  try {
+    await act(async () => render(<LyricReader audio={{current:el}} artist="Fixture" title="Song" duration={100} lookup={async()=>({synced:'[00:01]First\n[00:10]Second'})}/>))
+    act(() => vi.advanceTimersByTime(350))
+    expect(position.mock.calls.length).toBeGreaterThan(1)
+    hidden = true
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    position.mockClear()
+    act(() => vi.advanceTimersByTime(1000))
+    expect(position).not.toHaveBeenCalled()
+    hidden = false
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    expect(position).toHaveBeenCalledTimes(1)
+  } finally {
+    cleanup(); vi.useRealTimers(); position.mockRestore(); visibility.mockRestore()
+  }
+})
+
 it.each([99, undefined, 88])('CONGASYATINA: не переносит текст 88 с на аудио 99 с (карточка %s)',async duration=>{
   const el=document.createElement('audio')
   const hit={artistName:'ASTXR',trackName:'CONGASYATINA',duration:88,plainLyrics:'Текст короткой версии'}

@@ -33,7 +33,7 @@ const HEARD_LABEL = {
 /**
  * Шаги для конкретного `scope`.
  *
- * `own` («только моё») ограничен локальной библиотекой.
+ * `own` («только моё») ограничен библиотекой и сохранёнными плейлистами.
  * `new` («только новое») сохраняет фильтр всей истории на каждой ступени.
  */
 export function waveAttempts(scope) {
@@ -68,7 +68,7 @@ export const EMPTY_HINT =
  * @param {(list: any[]) => any[]} [p.clean]  финальные фильтры (дизлайки, ИИ-метки, exclude)
  * @returns {Promise<{results: any[], degraded: null | {step: number, label: string}, meta: object, error: string}>}
  */
-export async function buildWaveLadder({ scope, catalog, local, clean } = {}) {
+export async function buildWaveLadder({ scope, catalog, local, playlists, clean } = {}) {
   const attempts = waveAttempts(scope)
   const filter = typeof clean === 'function' ? clean : (x) => x
   for (const a of attempts) {
@@ -78,7 +78,16 @@ export async function buildWaveLadder({ scope, catalog, local, clean } = {}) {
     } catch {
       got = null
     }
-    const raw = (got && Array.isArray(got.results)) ? got.results : []
+    let raw = (got && Array.isArray(got.results)) ? got.results : []
+    if (scope === 'own' && playlists) {
+      const seen = new Set(raw.map(track => String(track.id ?? track.songId)))
+      const saved = playlists().flatMap(list => list.tracks || []).filter(track => {
+        if (!track?.id || !track.title || seen.has(String(track.id))) return false
+        seen.add(String(track.id))
+        return true
+      })
+      raw = raw.concat(saved)
+    }
     const results = raw.length ? filter(raw) : []
     if (!results.length) continue
     return {
@@ -89,7 +98,7 @@ export async function buildWaveLadder({ scope, catalog, local, clean } = {}) {
       error: '',
     }
   }
-  const error = scope === 'own' ? 'В библиотеке нет подходящих треков для волны «Только моё».'
+  const error = scope === 'own' ? 'Нет подходящих треков в библиотеке и сохранённых плейлистах.'
     : scope === 'new' ? 'Нет подходящих новых треков.' : EMPTY_HINT
   return { results: [], degraded: null, meta: {}, error }
 }

@@ -166,6 +166,7 @@
 
 .set-hw-opt-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: var(--s-2);
@@ -202,7 +203,7 @@
 }
 
 /* Настоящий прогресс установки: байты на диске против ожидаемого объёма. */
-.set-hw-opt-progress { display: flex; flex-direction: column; gap: 6px; min-width: 220px; }
+.set-hw-opt-progress { display: flex; flex-direction: column; gap: 6px; margin-top: var(--s-2); }
 .set-hw-bar { height: 5px; border-radius: 3px; background: var(--bg-3); overflow: hidden; }
 .set-hw-bar i { display: block; height: 100%; background: var(--accent); transition: width .4s ease; }
 .set-hw-pct { font-size: 11.5px; color: var(--txt-2); font-variant-numeric: tabular-nums; }
@@ -211,14 +212,18 @@
   color: var(--orange);
 }
 
+.set-hw-opt > .btn { align-self: flex-start; margin-top: var(--s-2); }
+.set-hw-failure { margin-top: var(--s-2); }
+
 .set-hw-log {
   display: block;
   font-size: 11px;
   color: var(--txt-3);
   font-family: ui-monospace, monospace;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-height: 10rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .set-hw-err {

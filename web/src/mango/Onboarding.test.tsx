@@ -70,15 +70,22 @@ it.each(['desktop', 'failure', 'web'])('открывает страницу вх
   expect(screen.getByText('TEST')).toBeTruthy()
 })
 
-it('импортирует лайки как онлайн-плейлист и передаёт точный ID каталога',async()=>{
+it('при частичном импорте сохраняет точный ID и учитывает исполнителя вне каталога',async()=>{
   const {done}=setup()
+  const base=vi.mocked(hubCall).getMockImplementation()!
+  vi.mocked(hubCall).mockImplementation(async (path,...rest)=>{
+    const response=await base(path,...rest)
+    if(path!=='/ym-import-preview') return response
+    const list=JSON.parse(response)
+    return JSON.stringify({...list,count:2,tracks:[...list.tracks,{id:'73',artist:'Outside Catalog',title:'Another Song'}]})
+  })
   fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
   fireEvent.click(await screen.findByLabelText('Коллекция Яндекс Музыки'))
   fireEvent.click(await screen.findByRole('option',{name:/Мне нравится/}))
   fireEvent.click(screen.getByText('Добавить плейлист'))
   fireEvent.click(await screen.findByText('Подтвердить перенос'))
   fireEvent.click(await screen.findByText('Собрать волну'))
-  await waitFor(()=>expect(done).toHaveBeenCalledWith(expect.objectContaining({likedIds:[41],playlistIds:[]})),{timeout:2500})
+  await waitFor(()=>expect(done).toHaveBeenCalledWith(expect.objectContaining({likedIds:[41],playlistIds:[],artists:['Outside Catalog']})),{timeout:2500})
   expect(vi.mocked(hubCall).mock.calls.map(c=>c[0])).not.toContain('/ym-import')
 })
 it('не объявляет готовность при ошибке профиля и разрешает пропуск',async()=>{

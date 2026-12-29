@@ -5800,6 +5800,7 @@ if (url.pathname === '/wave') {
     const cleanWave = list => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
     const ladder = await buildWaveLadder({
       scope,
+      playlists: listCatalogPlaylists,
       // Шаг каталога: свой фильтр услышанного, свой пул и свой профиль.
       catalog: (a) => catalogWave(events, personal ? Math.max(want, limit + Math.ceil(limit / 2)) : want, url.searchParams.get('seed'), {
         backgroundRank: true, personal, visible: limit,

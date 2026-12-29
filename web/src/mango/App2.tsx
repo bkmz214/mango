@@ -149,7 +149,7 @@ export function parseEnhanced(raw: string) {
   }).sort((a,b)=>a.t-b.t)
 }
 
-type ReaderText = {plain?:string; synced?:string; original?:{lrc:string; duration:number; slower:boolean}}
+type ReaderText = {plain?:string; synced?:string; untimed?:boolean; original?:{lrc:string; duration:number; slower:boolean}}
 const lyricCache = new Map<string,ReaderText>()
 const latinLetters = 'a b v g d e e zh z i y k l m n o p r s t u f kh ts ch sh shch _ y _ e yu ya'.split(' ')
 const latinQuery = (s:string)=>s.replace(/[а-яё]/gi,c=>{
@@ -223,9 +223,13 @@ async function findText(artist:string,title:string,duration:number|undefined,loo
     const delta = (h:Hit)=>targetDuration ? Math.abs(h.duration-targetDuration) : 0
     const choices = sameArtist.filter(h=>[canonical(title),canonical(base)].includes(canonical(h.trackName)) && (h.syncedLyrics || h.plainLyrics) &&
       (delta(h)<4 || (speed && canonical(h.trackName)===canonical(base))))
+    const competing = choices.filter(h=>canonical(title)===canonical(h.trackName) && delta(h)<4 && h.syncedLyrics)
     const score = (h:Hit)=> (canonical(title)===canonical(h.trackName)?100:0) + (h.syncedLyrics && delta(h)<4?20:0) - Math.min(60,delta(h))
     const best = choices.sort((a,b)=>score(b)-score(a))[0]
     if (!best) return null
+    if (new Set(competing.map(h=>h.syncedLyrics)).size > 1) {
+      return { ambiguous: true, plain: best.plainLyrics || parseEnhanced(best.syncedLyrics || '').map(line=>line.text).join('\n') }
+    }
     const original = speed
       ? choices.find(h=>canonical(h.trackName)===canonical(base) && h.duration>0 && h.syncedLyrics && parseEnhanced(h.syncedLyrics).length>1)
       : undefined
@@ -234,8 +238,8 @@ async function findText(artist:string,title:string,duration:number|undefined,loo
   }
   const alternative = search().catch(()=>null)
   const exact = await direct
-  if (exact?.synced && !actual) return exact
   const other = await alternative
+  if (other?.ambiguous) return { plain:other.plain, untimed:true }
   if (other?.variant) return other
   if (exact?.synced) return exact
   if (other?.synced) return {synced:other.synced,plain:other.plain}
@@ -325,7 +329,7 @@ export function LyricReader({audio,artist,title,duration,lookup}:{audio:AudioRef
     }
   },[audio,duration])
   const lines = useMemo(()=>{
-    if (timed.length || !length || !song?.plain) return timed
+    if (timed.length || !length || !song?.plain || song.untimed) return timed
     const rows = song.plain.split(/\r?\n/).map(row=>row.trim()).filter(Boolean)
     return rows.map((text,i)=>({text,t:i*length/rows.length,words:[]}))
   },[timed,song,length])
@@ -336,11 +340,22 @@ export function LyricReader({audio,artist,title,duration,lookup}:{audio:AudioRef
     if (!lines.length) return
     const el = audio.current
     const sync=()=>setPosition(el?.currentTime || 0)
-    sync()
-    const seek = () => { seekPending.current=true; manualUntil.current=0; sync() }
+    let timer: number | undefined
+    const visibility = () => {
+      window.clearInterval(timer)
+      if (document.hidden) return
+      sync()
+      timer = window.setInterval(sync,byWord?35:approximate?250:100)
+    }
+    const seek = () => { seekPending.current=true; manualUntil.current=0; if (!document.hidden) sync() }
     el?.addEventListener('seeking',seek)
-    const timer=window.setInterval(sync,byWord?35:approximate?250:100)
-    return ()=>{clearInterval(timer);el?.removeEventListener('seeking',seek)}
+    document.addEventListener('visibilitychange',visibility)
+    visibility()
+    return ()=>{
+      window.clearInterval(timer)
+      el?.removeEventListener('seeking',seek)
+      document.removeEventListener('visibilitychange',visibility)
+    }
   },[audio,lines,byWord,approximate])
   let active=-1
   for(let i=0;i<lines.length && lines[i].t<=position;i++) active=i
@@ -360,7 +375,7 @@ export function LyricReader({audio,artist,title,duration,lookup}:{audio:AudioRef
     <div className="reader-tabs">{hasWords ? <>
       <button aria-pressed={!byWord} onClick={()=>setKaraoke(false)}>Текст</button>
       <button aria-pressed={byWord} onClick={()=>setKaraoke(true)}>Караоке</button>
-    </> : <strong>Текст</strong>}{approximate ? <small>Примерная синхронизация</small> : song?.original && timed.length > 0 && <small>По таймкодам оригинала</small>}</div>
+    </> : <strong>Текст</strong>}{song?.untimed ? <small>Версия записи не определена</small> : approximate ? <small>Примерная синхронизация</small> : song?.original && timed.length > 0 && <small>По таймкодам оригинала</small>}</div>
     <div className="verse-box" ref={view} onWheel={()=>{manualUntil.current=performance.now()+4000}} onTouchMove={()=>{manualUntil.current=performance.now()+4000}} onPointerDown={()=>{manualUntil.current=performance.now()+4000}}>
       {lines.length ? lines.map((l,i)=>(
         <button className="verse" key={i} aria-current={i===active} onClick={()=>{if(audio.current)audio.current.currentTime=Math.max(0,l.t)}}>
@@ -1562,6 +1577,7 @@ export default function App2() {
   const [volume, setVolume] = useState(0.85)
   const beforeMute = useRef(0.85)
   const [big, setBig] = useState(false)
+  const [visualizer, setVisualizer] = useState(false)
   const [videoId, setVideoId] = useState('')
   const [videoThumb, setVideoThumb] = useState('')
   const [artistPage, setArtistPage] = useState('')
@@ -2802,7 +2818,7 @@ export default function App2() {
         // Сбой и пустота — разные вещи: при сбое волна не «закончилась», её надо повторить.
         setWaveError(rep.error || '')
         // Хаб сам скажет, что делать, если пусто по-настоящему (каталог и библиотека пусты).
-        setNote(rep.error || (rep.results.length ? 'В этой подборке нет доступных треков. Попробуйте снова' : scopeArg === 'new' || waveScope === 'new' ? 'Новых треков не осталось — всё уже слушал' : 'Волна пуста — нет треков с векторами'))
+        setNote(rep.error ? '' : (rep.results.length ? 'В этой подборке нет доступных треков. Попробуйте снова' : scopeArg === 'new' || waveScope === 'new' ? 'Новых треков не осталось — всё уже слушал' : 'Волна пуста — нет треков с векторами'))
         return
       }
       setWaveSeed(null)
@@ -4353,7 +4369,8 @@ export default function App2() {
           // Нативный клик по сфокусированной кнопке важнее: иначе Space делал два дела сразу.
           if (el && el.closest && el.closest('button,summary,[role="button"]')) return
           e.preventDefault(); playerActionsRef.current.setPlaying(!playbackIntent.current.playing); return
-        case 'Escape': setBig(false); setEqOpen(false); setDlOpen(false); return
+        case 'Escape': setVisualizer(false); setBig(false); setEqOpen(false); setDlOpen(false); return
+        case 'KeyV': if (!e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) setVisualizer(open => !open); return
         case 'ArrowRight': e.preventDefault(); playerActionsRef.current.seekBy(step); return
         case 'ArrowLeft': e.preventDefault(); playerActionsRef.current.seekBy(-step); return
         case 'ArrowUp': e.preventDefault(); setVolume((v) => Math.min(1, Math.round((v + 0.05) * 100) / 100)); return
@@ -4507,6 +4524,11 @@ export default function App2() {
 
   return (
     <div className={waveHome ? 'shell wave-home' : 'shell'} style={{ '--wave-glow': 'color-mix(in srgb, var(--accent) 40%, transparent)' } as React.CSSProperties}>
+      {visualizer && <section aria-label="Визуализатор" style={{position:'fixed', inset:0, zIndex:10000, background:'#101019', overflow:'hidden'}}>
+        <WaveLandscape playing={playing} tone={tone} audio={audio} meter={waveMeter} />
+        <button className="btn" autoFocus onClick={()=>setVisualizer(false)} style={{position:'absolute', top:20, right:20}}>Закрыть · Esc</button>
+        {current && <div style={{position:'absolute', bottom:24, left:24, right:24, color:'#fff', overflowWrap:'anywhere'}}><strong>{current.title}</strong> · {current.artist}</div>}
+      </section>}
       {!offline && (setup === 'first' || setup === 'manual') && (
         <Onboarding firstRun={setup === 'first'}
           refresh={refreshYm}
@@ -4724,7 +4746,7 @@ export default function App2() {
               >
                 <div className="landscape-art" aria-hidden="true" key={JSON.stringify([featured?.key, featured?.cover])}
                   style={{ '--wave-tone': tone[0], '--wave-glow': tone[1] } as React.CSSProperties}>
-                  <WaveLandscape playing={playing && !big} tone={tone} audio={audio} meter={waveMeter} />
+                  {!visualizer && <WaveLandscape playing={playing && !big} tone={tone} audio={audio} meter={waveMeter} />}
                   <div className="landscape-sleeve" key={featured?.key}>
                      <Cover large src={featured?.coverLarge || featured?.cover} songId={featured?.songId} ytId={featured?.ytId} alternatives={[featured?.cover]} onWaveLoad={paintWave} fallback={<svg viewBox="0 0 500 500">{Array.from({length:23}, (_, i) => <path key={i} transform={`translate(250 250) rotate(${i*360/23})`} fill="#12111d" d="M8 15Q110 -90 292 12L133 -5Z" />)}</svg>} />
                   </div>
