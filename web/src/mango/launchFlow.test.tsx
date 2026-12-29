@@ -23,19 +23,15 @@ async function launch(saved:boolean) {
   await act(async()=>{render(<StrictMode><App2 /></StrictMode>)})
 }
 
-it.each([true,false])('чистый запуск → CPU → волна без звука, несовместимость подтверждена: %s',async(incompatible)=>{
-  vi.spyOn(api,'hubHardware').mockResolvedValue(incompatible ? {
-    hardware:{disk:{freeGb:30},gpus:[]}, recommendation:{backend:'onnx',gpu:''},
-    options:[{id:'torch',available:false}],
-  } as unknown as api.HardwareReport : null)
-  vi.spyOn(api,'hubInstallState').mockResolvedValue(null)
+it('чистый запуск открывает волну без выбора оборудования и без звука',async()=>{
+  vi.spyOn(api,'hubHardware').mockResolvedValue(null)
   await launch(false)
   fireEvent.click(await screen.findByText('Настроить самостоятельно'))
   fireEvent.click(await screen.findByText('Synth'))
   fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
   fireEvent.click(screen.getByText('Собрать волну'))
-  if (!incompatible) fireEvent.click(await screen.findByText('Продолжить'))
   expect(await screen.findByRole('heading',{name:'First recommendation'},{timeout:3000})).toBeTruthy()
+  expect(screen.queryByRole('heading',{name:'Как анализировать музыку?'})).toBeNull()
   expect(localStorage.getItem('mango.onb.pending')).toBeNull()
   expect(localStorage.getItem('onb-choice')).toContain('clusterIds')
   expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()

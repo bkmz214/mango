@@ -107,6 +107,11 @@ test('first 20 use the imported taste even after a different listening history',
     const newFromCollection = new Set(ids[0].slice(8).map(id => `cat:${id}`))
     assert.ok(basedOnCollection.results.filter(row => newFromCollection.has(row.id)).length >= 12,
       'first wave should use saved playlist recordings to find new tracks despite a weak unrelated artist profile')
+    const empty = openCatalog(path.join(data, 'catalog.db'))
+    try { empty.exec('DELETE FROM vectors') } finally { empty.close() }
+    const idle = await (await fetch(`http://127.0.0.1:${port}/wave?${exclusions}`, { signal: AbortSignal.timeout(6000) })).json()
+    assert.equal(idle.catalogPreparing, false, 'an idle Hub with no scheduled seed must not report progress')
+    assert.ok(idle.error)
   } finally {
     child.stdin.end()
     const timer = setTimeout(() => child.kill(), 1000)

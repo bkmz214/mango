@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
@@ -42,3 +44,30 @@ test('embedMissing stops when there is nothing left', async () => {
   const res = await embedMissing(db, { batch: 10, concurrency: 2, embed });
   assert.deepEqual(res, { done: 0, failed: 0, remaining: 0 });
 });
+
+for (const [status, limit] of [[500, 3], [503, 2]]) {
+  test(`embedMissing stops retrying persistent HTTP ${status} and leaves work for later`, async t => {
+    const db = openCatalog(':memory:');
+    t.after(() => db.close());
+    const track = upsertTrack(db, { artist: 'A', title: 'Done' });
+    setVector(db, track.id, [1, 0, 0], 'test');
+    const preview = 'https://fixture.invalid/silent';
+    upsertTrack(db, { artist: 'B', title: 'Pending', preview_url: preview });
+    let attempts = 0;
+    const server = http.createServer((req, res) => {
+      if (req.url === '/state') return res.end('{}');
+      // Let the old implementation finish so it fails an assertion, not a timer.
+      res.statusCode = ++attempts <= limit ? status : 200;
+      res.end(JSON.stringify({ ok: [{ url: preview, vec: [1, 0, 0] }] }));
+    });
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const timeout = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => timeout(fn, ms === 5000 || ms === 15000 ? 1 : ms, ...args));
+    const result = await embedMissing(db, { serviceUrl: `http://127.0.0.1:${server.address().port}`, maxPausedWaits: 1 });
+    assert.equal(result.remaining, 1);
+    assert.equal(countWithVectors(db), 1);
+    assert.equal(attempts, limit);
+  });
+}

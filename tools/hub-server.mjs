@@ -110,6 +110,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { listPlaylists as listCatalogPlaylists, getPlaylist as getCatalogPlaylist, registerPlaylist as registerCatalogPlaylist, deletePlaylist as deleteCatalogPlaylist, addTrack as addCatalogTrack, removeTrack as removeCatalogTrack, setOrder as setCatalogOrder, summary as catalogPlaylistSummary, renamePlaylist as renameCatalogPlaylist } from './catalog-playlists.mjs'
 
 const testListen = globalThis.__mangoTestListen
+let autoSeedPending = !testListen
 if (process.argv.slice(2).includes('--test-mode') && !testListen) throw Error('Missing isolated startup')
 const PORT = testListen ? 0 : Number(process.env.MANGO_HUB_PORT) || 4540
 
@@ -5817,7 +5818,7 @@ if (url.pathname === '/wave') {
       const catalogReadyTracks = db ? countWithVectors(db) : 0
       if (catalogReadyTracks < CATALOG_MIN) {
         const seed = publicSeed()
-        const catalogPreparing = Boolean(db && (seed.running || GROW.running || (!seed.done && needsSeed(countTracks(db)))))
+        const catalogPreparing = Boolean(db && (seed.running || GROW.running || (autoSeedPending && !seed.done && needsSeed(countTracks(db)))))
         return json(res, 200, { results: [], catalogPreparing, catalogReadyTracks, catalogMinTracks: CATALOG_MIN,
           error: catalogPreparing ? undefined : 'В каталоге пока недостаточно треков для подбора. Проверьте состояние каталога.' })
       }
@@ -7807,6 +7808,7 @@ setTimeout(function autoRuntimeTick() {
 // Автозасев: каталог почти пуст — значит человек здесь впервые. Ждём минуту,
 // чтобы старт приложения не спорил с засевом за процессор и сеть.
 setTimeout(function autoSeedTick() {
+  autoSeedPending = false
   try {
     const db = getCatalog()
     if (db && needsSeed(countTracks(db)) && !publicSeed().running && !publicSeed().done) {

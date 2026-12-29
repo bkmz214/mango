@@ -112,6 +112,7 @@ export async function embedMissing(db, { batch = 50, concurrency = 2, serviceUrl
   }
 
   const t0 = Date.now();
+  let batchErrors = 0;
   for (;;) {
     const rows = listMissingVectors(db, batch);
     if (rows.length === 0) break;
@@ -136,8 +137,6 @@ export async function embedMissing(db, { batch = 50, concurrency = 2, serviceUrl
       await sleep(15000);
       continue;
     }
-    pausedWaits = 0;
-
     const urls = rows.map((r) => r.preview_url).filter(Boolean);
     let body;
     try {
@@ -148,10 +147,20 @@ export async function embedMissing(db, { batch = 50, concurrency = 2, serviceUrl
       // UND_ERR_SOCKET, таймаут) лежит в err.cause и без неё не видна.
       const cause = err && err.cause ? ` (${err.cause.code || err.cause.name || ''}: ${String(err.cause.message || '').slice(0, 120)})` : ''
       log('батч не прошёл: ' + String(err.message).slice(0, 80) + cause + `, urls=${urls.length}`)
+      if (++batchErrors >= 3) break;
       await sleep(5000);
       continue;
     }
-    if (body.paused) { await sleep(15000); continue; }
+    if (body.paused) {
+      if (++pausedWaits > maxPausedWaits) {
+        log('эмбеддер отклоняет пачки слишком долго — останавливаюсь, остаток досчитается позже');
+        break;
+      }
+      await sleep(15000);
+      continue;
+    }
+    pausedWaits = 0;
+    batchErrors = 0;
 
     const byUrl = new Map();
     for (const item of body.ok || []) byUrl.set(item.url, item);
