@@ -85,21 +85,22 @@ export function openCatalog(path) {
  * Добавляет трек, если такого ключа ещё нет.
  * @returns {{ id: number, inserted: boolean }}
  */
-export function upsertTrack(db, { deezer_id = null, artist, title, album = null, preview_url = null, cover_url = null, genre = null, tag = null, popularity = 0, release_year = null }) {
+export function upsertTrack(db, { deezer_id = null, artist, title, album = null, preview_url = null, cover_url = null, genre = null, tag = null, popularity = 0, release_year = null, duration = null }) {
+  const seconds = Number.isFinite(duration) && duration > 0 ? duration : null;
   const source = findByDeezerId(db, deezer_id);
   if (source && normalizeKey(source.artist, source.title) !== normalizeKey(artist, title)) {
     return { id: source.id, inserted: false };
   }
   const { key, row: found } = source ? { row: source } : lookupRecording(db, artist, title);
   if (found) {
-    db.prepare('UPDATE tracks SET preview_url = COALESCE(?, preview_url), cover_url = COALESCE(?, cover_url), genre = COALESCE(?, genre), tag = COALESCE(?, tag), popularity = MAX(popularity, ?), release_year = COALESCE(?, release_year) WHERE id = ?')
-      .run(preview_url, cover_url, genre, tag, popularity, release_year, found.id)
+    db.prepare('UPDATE tracks SET preview_url = COALESCE(?, preview_url), cover_url = COALESCE(?, cover_url), genre = COALESCE(?, genre), tag = COALESCE(?, tag), popularity = MAX(popularity, ?), release_year = COALESCE(?, release_year), duration = COALESCE(?, duration) WHERE id = ?')
+      .run(preview_url, cover_url, genre, tag, popularity, release_year, source ? seconds : null, found.id)
     return { id: found.id, inserted: false };
   }
   const now = Math.floor(Date.now() / 1000);
   const info = db
-    .prepare('INSERT INTO tracks (deezer_id, artist, title, album, preview_url, cover_url, genre, tag, popularity, key, added_at, release_year) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(deezer_id, artist, title, album, preview_url, cover_url, genre, tag, popularity, key, now, Number(release_year) || 0);
+    .prepare('INSERT INTO tracks (deezer_id, artist, title, album, preview_url, cover_url, genre, tag, popularity, key, added_at, release_year, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(deezer_id, artist, title, album, preview_url, cover_url, genre, tag, popularity, key, now, Number(release_year) || 0, seconds);
   return { id: Number(info.lastInsertRowid), inserted: true };
 }
 

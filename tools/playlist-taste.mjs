@@ -53,6 +53,7 @@ export function playlistTaste(playlists, m, library = {}, seeds = {}, songs = []
   const seen = new Set(), covered = new Set(), artists = new Map()
   const bonus = new Float32Array(m.count)
   const axis = new Float64Array(m.dim)
+  const anchors = new Map()
   const index = new Map(), local = new Map()
   function add(map,t,value) {
     const k = key(t)
@@ -121,12 +122,14 @@ export function playlistTaste(playlists, m, library = {}, seeds = {}, songs = []
         if (local.has(k)) raw = local.get(k)
         if (valid(raw)) vec = centerVector(m,raw)
       }
-      if (vec) { covered.add(k); vectors.push([vec,credits]) }
+      if (vec) { covered.add(k); vectors.push([vec,credits,k]) }
       else for (const a of credits) missing.add(a)
     }
     // Sublinear influence: importing a long list is not a thousand likes.
     for (const [a,n] of counts) artists.set(a,Math.max(artists.get(a)||0,Math.min(1,Math.sqrt(n)/2)))
-    for (const [v,credits] of vectors) {
+    for (const [v,credits,k] of vectors) {
+      const weight = 1 / Math.sqrt(Math.max(1,...credits.map(a=>counts.get(a))))
+      if (!anchors.has(k)) anchors.set(k,{vec:v,weight,decay:1})
       const scale = 1 / Math.sqrt(vectors.length * Math.max(1,...credits.map(a=>counts.get(a))))
       for (let j=0;j<m.dim;j++) axis[j] += v[j]*scale
     }
@@ -150,7 +153,7 @@ export function playlistTaste(playlists, m, library = {}, seeds = {}, songs = []
       }
     })
   }
-  return {lists,total:seen.size,matched:covered.size,artists:artists.size,bonus,discoveries,axis}
+  return {lists,total:seen.size,matched:covered.size,artists:artists.size,bonus,discoveries,axis,anchors:[...anchors.values()],recordings:seen}
 }
 
 // История меняется чаще, чем профиль плейлистов. Не меняем общий кэш.

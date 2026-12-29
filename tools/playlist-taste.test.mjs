@@ -5,6 +5,39 @@ const song = (artist,title) => ({artist,title})
 const meta = [song('Other','First'),song('A, B','Song'),song('Near','Next'),song('C','Else')].map((x,i)=>({...x,id:i+1}))
 const m = {dim:2,meta,count:4,ids:[1,2,3,4],mat:Float32Array.of(0,1,1,0,1,0,0,1),invNorms:[1,1,1,1]}
 const pl = (...tracks) => [{tracks}]
+test('first Wave keeps both playlist directions ahead of the averaged decoys', async () => {
+  const {playlistTaste} = await import('./playlist-taste.mjs')
+  const {playlistDirections} = await import('./wave-catalog.mjs')
+  const tracks = Array.from({length: 12}, (_, i) => song(`Playlist artist ${i}`, `Anchor ${i}`))
+  const pairs = [[1,0],[0,1],[.707,.707]]
+  const candidates = Array.from({length: 60}, (_, i) => ({...song(`Candidate artist ${i}`, `Held out ${i}`), id:i+1}))
+  const matrix = {dim:2,meta:candidates,count:60,ids:candidates.map(t=>t.id),
+    mat:Float32Array.from(candidates.flatMap((_,i)=>pairs[Math.floor(i/20)])),invNorms:Array(60).fill(1),mean:[0,0]}
+  const library = Object.fromEntries(tracks.map((t,i)=>[String(i),{...t,vec:pairs[i%2]}]))
+  const taste = playlistTaste(pl(...tracks),matrix,library)
+  const options = {profile:{vec:taste.axis}, seedCentered:true, limit:20, salt:42}
+  const baseline = rankMatrix(matrix,options)
+  assert.ok(baseline.filter(t=>t.id>40).length>10)
+  const profiles = playlistDirections(taste.anchors)
+  const result = rankMatrix(matrix,{...options,profiles,minSimilarity:.8})
+  assert.equal(result.length,20)
+  assert.equal(new Set(result.map(t=>t.id)).size,20)
+  assert.equal(result.filter(t=>t.id<=20).length,10)
+  assert.equal(result.filter(t=>t.id>20&&t.id<=40).length,10)
+  const mixed = rankMatrix(matrix,{...options,limit:40,visible:20,profiles,minSimilarity:.8,mixDirections:true})
+  const primaryWithReserve = rankMatrix(matrix,{...options,limit:40,visible:20,minSimilarity:.8})
+  assert.deepEqual(mixed.slice(0,15).map(t=>t.id),primaryWithReserve.slice(0,15).map(t=>t.id))
+  assert.ok(mixed.slice(15,20).some(t=>t.id<=20))
+  assert.ok(mixed.slice(15,20).some(t=>t.id>20&&t.id<=40))
+  assert.equal(new Set(mixed.map(t=>t.id)).size,mixed.length)
+})
+
+test('first Wave does not pad missing directions with weak matches', () => {
+  const primary = {vec:[1,0],share:.5}
+  const secondary = {vec:[-1,0],share:.5}
+  const result = rankMatrix(m,{profile:primary,profiles:[primary,secondary],minSimilarity:.2,mixDirections:true,limit:20})
+  assert.deepEqual(result.map(t=>t.id).sort(),[2,3])
+})
 test('playlist: empty, repeated collaborations, alternate versions and ambiguous matches',async()=>{
   const {playlistTaste} = await import('./playlist-taste.mjs')
   assert.equal(playlistTaste([],m).matched,0)

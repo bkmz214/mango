@@ -55,7 +55,7 @@ import { isAiTagged } from '../web/src/ai-tags.ts'
 const fillStation = stationFill(itunesSearch)
 import { freshWave } from './wave-fresh.mjs'
 const blendNewReleases = freshWave(itunesSearch)
-import { buildProfile, buildProfiles, rankCatalog, profileFromSeed, blendProfiles, cosine, READY_EVIDENCE, sessionRows, TEMPO_FILTER_BPM } from './wave-catalog.mjs'
+import { buildProfile, buildProfiles, playlistDirections, rankCatalog, profileFromSeed, blendProfiles, cosine, READY_EVIDENCE, sessionRows, TEMPO_FILTER_BPM } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { createListenStore, buildListenEvent } from './listen-store.mjs'
 import { createDebouncedSave } from './debounced-save.mjs'
@@ -99,7 +99,7 @@ import { yearProfile, yearMultipliers, catalogYearShares } from './year-signal.m
 import { affinityMap, affinitySeeds, graphReserve } from './artist-affinity.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { mergeYandex, storePath as playlistStorePath } from './catalog-playlists.mjs'
-import { cachedPlaylistTaste, discoveryBonus } from './playlist-taste.mjs'
+import { cachedPlaylistTaste, discoveryBonus, playlistTrackKey } from './playlist-taste.mjs'
 import { matchWaveRecording, waveRecordingKey } from './wave-recording-identity.mjs'
 import { backgroundLibrary } from './library-background.mjs'
 const analyzeLocal = backgroundLibrary()
@@ -5104,8 +5104,8 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   let profile = opts.onboardingProfile || (opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : noProfile ? null : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs }))
   // A weak artist-only import may represent fewer recordings than the saved collection.
   // Use the confirmed collection recordings, not names or popularity, as the first-wave axis.
-  const collection = onboarding && profile.artists > 0 && !profile.clusters ? currentPlaylistTaste(db) : null
-  const useCollectionAxis = Boolean(collection && collection.matched >= Math.max(8, 2 * profile.evidence) && collection.axis.some(x => x !== 0))
+  const collection = onboarding ? currentPlaylistTaste(db) : null
+  const useCollectionAxis = Boolean(collection && !profile.clusters && collection.matched >= Math.max(8, 2 * profile.evidence) && collection.axis.some(x => x !== 0))
   if (useCollectionAxis) profile = { ...profile, vec: collection.axis, evidence: collection.matched }
   yield
   if (!onboarding && !noProfile && !seedId && !opts.seedVec && tasteEvents !== events) {
@@ -5140,7 +5140,7 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     if (prior && prior.vec) profile = blendProfiles(prior, profile)
   }
   // Несколько направлений вкуса: меломану один центроид даёт «среднее» по всем жанрам.
-  let multi = null
+  let multi = useCollectionAxis ? playlistDirections(collection.anchors) : null
   if (!onboarding && !noProfile && !seedId && !opts.seedVec) {
     yield
     try {
@@ -5249,7 +5249,9 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   const rankOptions = {
     profile, profiles: multi, prior, limit, visible: opts.visible, excluded: opts.excluded,
     versionTaste: onboarding || noProfile ? null : opts.versionTaste,
-    playlistBonus: !onboarding && opts.personal && !noProfile && !seedId && !opts.seedVec
+    minSimilarity: useCollectionAxis ? 0.2 : null,
+    mixDirections: Boolean(onboarding && multi),
+    playlistBonus: onboarding ? collection?.bonus : opts.personal && !noProfile && !seedId && !opts.seedVec
       ? discoveryBonus(currentPlaylistTaste(db),matrixFor(db),events) : null,
     trends, trendBoost: trends && trends.size ? 0.05 : 0,
     langMults,
@@ -5263,6 +5265,9 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     // days=null исключает всю историю; days=0 оставляет только дизлайки.
     excludeIds: (() => {
       const heard = heardIds(db, opts.heardEvents ?? events, opts.onlyNew ? null : (opts.heardDays === undefined ? 14 : opts.heardDays))
+      if (collection?.recordings.size) {
+        for (const row of matrixFor(db).meta) if (collection.recordings.has(playlistTrackKey(row))) heard.add(row.id)
+      }
       // extraExclude — не «услышано», а «не для этой станции»: край оси у
       // «Спокойного». Сливаем здесь, чтобы не плодить второй фильтр.
       if (!opts.extraExclude || !opts.extraExclude.size) return heard
@@ -7540,7 +7545,27 @@ const audsetLyricsCache = new Map()
         if (db && rowMatch) {
           try { row = db.prepare('SELECT * FROM tracks WHERE id = ?').get(Number(rowMatch[1])) || null } catch { row = null }
         }
-        if (url.searchParams.get('exactRecording') === '1' && !(Number(row?.duration) > 0)) {
+        const exactRecording = url.searchParams.get('exactRecording') === '1'
+        if (exactRecording && row && !(row.duration > 0)) {
+          const sourceId = /^(it:)?(\d+)$/.exec(row.deezer_id)
+          if (sourceId) {
+            try {
+              const [, itunes, id] = sourceId
+              const response = await fetch(itunes ? `https://itunes.apple.com/lookup?id=${id}&country=US` : `https://api.deezer.com/track/${id}`, { signal: AbortSignal.timeout(2500) })
+              const data = response.ok ? await response.json() : null
+              const match = itunes ? (Array.isArray(data?.results) ? data.results.find(t => String(t?.trackId) === id) : null) : data
+              const artist = itunes ? match?.artistName : match?.artist?.name
+              const title = itunes ? match?.trackName : match?.title
+              const duration = itunes ? Number(match?.trackTimeMillis) / 1000 : Number(match?.duration)
+              if (String(itunes ? match?.trackId : match?.id) === id && artist && title &&
+                  normalizeKey(artist, title) === normalizeKey(row.artist, row.title) && Number.isFinite(duration) && duration > 30) {
+                db.prepare('UPDATE tracks SET duration = ? WHERE id = ? AND deezer_id = ? AND duration IS NULL').run(duration, row.id, row.deezer_id)
+                row.duration = duration
+              }
+            } catch { /* Метаданные недоступны — запись остаётся неподтверждённой. */ }
+          }
+        }
+        if (exactRecording && !(Number(row?.duration) > 0)) {
           return json(res, 200, { error: 'Запись не подтверждена', code: 'CAT_NO_SOURCE', unavailable: true })
         }
         if (!row && db && url.searchParams.get('artist') && url.searchParams.get('title')) {
@@ -7566,7 +7591,7 @@ const audsetLyricsCache = new Map()
                 return s?.url ? { ...s, source: 'yandex', preview: false, ymId: tid } : null
               } catch { return null }
             })(),
-            new Promise(resolve => { timer = setTimeout(() => resolve(null), 6500); timer.unref?.() }),
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), 6000); timer.unref?.() }),
           ]).finally(() => clearTimeout(timer))
           if (exact?.url) return json(res, 200, exact)
           ymMiss = exact?.ymMiss

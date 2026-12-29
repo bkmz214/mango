@@ -60,3 +60,18 @@ test('failed query does not abort the batch', async () => {
   assert.equal(res.failed, 1);
   assert.equal(res.added, 1);
 });
+
+test('seeding records full duration in seconds, including for an existing source ID', async t => {
+  const db = openCatalog(':memory:');
+  t.after(() => db.close());
+  const seed = (ms) => searchSeeds(db, {
+    queries: ['fixture'], pauseMs: 0,
+    fetchJson: async () => ({ results: [track({ trackId: 123, trackTimeMillis: ms })] }),
+  });
+  await seed(201500);
+  assert.equal(db.prepare('SELECT * FROM tracks').get().duration, 201.5);
+  await seed(202000);
+  const rows = db.prepare('SELECT * FROM tracks').all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].duration, 202);
+});

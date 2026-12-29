@@ -31,10 +31,36 @@ test('first 20 use the imported taste even after a different listening history',
   saveProfile(path.join(data, 'taste-onboarding.json'), profile)
   const playlistFile = path.join(data, 'catalog-playlists.json')
   fs.writeFileSync(playlistFile, JSON.stringify({ playlists: [] }))
+  const fixtureAuth = path.join(root, 'fixture-auth.json')
+  fs.writeFileSync(fixtureAuth, JSON.stringify({ token: 'offline-fixture' }))
   const setup = `
     import { once } from 'node:events';
     import net from 'node:net';
     net.Socket.prototype.connect = function () { throw Error('Outbound socket in offline test'); };
+    globalThis.fetch = async input => {
+      const url = new URL(input);
+      if (url.origin === 'https://itunes.apple.com' && url.pathname === '/lookup') {
+        return Response.json({ results: [{ trackId: 101, trackTimeMillis: 201500, artistName: 'Fixture artist', trackName: 'Fixture recording' }] });
+      }
+      if (url.href === 'https://api.deezer.com/track/103') {
+        return Response.json({ id: 103, duration: 202, artist: { name: 'Fixture artist' }, title: 'Fixture Deezer' });
+      }
+      if (url.origin === 'https://api.music.yandex.net' && url.pathname === '/search') {
+        const title = url.searchParams.get('text').replace('Fixture artist ', '');
+        if (title === 'Fixture no stream') return new Response(null, { status: 503 });
+        const item = { title, artists: [{ name: 'Fixture artist' }] };
+        return Response.json({ result: { tracks: { results: [
+          { ...item, id: 70, durationMs: 145000 },
+          { ...item, id: 71, title: title + ' (Slowed)', durationMs: 202000 },
+          { ...item, id: 72, durationMs: 202000 },
+        ] } } });
+      }
+      if (url.href === 'https://api.music.yandex.net/tracks/72/download-info') {
+        return Response.json({ result: [{ codec: 'mp3', downloadInfoUrl: 'https://fixture.invalid/info' }] });
+      }
+      if (url.href === 'https://fixture.invalid/info') return new Response('<host>fixture.invalid</host><s>test</s><ts>1</ts><path>/exact</path>');
+      throw Error('Unexpected fetch in offline test');
+    };
     globalThis.__ytBootWarm = 1;
     globalThis.__mangoTestListen = Object.assign(async server => {
       server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -47,7 +73,7 @@ test('first 20 use the imported taste even after a different listening history',
     fileURLToPath(new URL('./hub-server.mjs', import.meta.url)), '--test-mode'], {
     cwd: root, windowsHide: true, env: { ...process.env, MANGO_DATA_DIR: data,
       MANGO_AUDIO_CACHE: path.join(root, 'audio'), MANGO_LIBRARY: path.join(root, 'library'),
-      MANGO_STAGING: path.join(root, 'staging'), YT_WARM_MAX: '0' },
+      MANGO_STAGING: path.join(root, 'staging'), MANGO_YM_TOKEN: fixtureAuth, YT_WARM_MAX: '0' },
   })
   const ended = once(child, 'close')
   let stderr = ''
@@ -73,6 +99,24 @@ test('first 20 use the imported taste even after a different listening history',
     const unconfirmed = await fetch(`http://127.0.0.1:${port}/stream-url?exactRecording=1&id=${first[0]}`, { signal: AbortSignal.timeout(2000) })
     assert.equal(unconfirmed.status, 200)
     assert.equal((await unconfirmed.json()).code, 'CAT_NO_SOURCE')
+    const legacy = openCatalog(path.join(data, 'catalog.db'))
+    try {
+      for (const [sourceId, title, expected] of [['it:101', 'Fixture recording', 201.5], ['it:102', 'Fixture alternate', null], ['103', 'Fixture Deezer', 202]]) {
+        const { id } = upsertTrack(legacy, { deezer_id: sourceId, artist: 'Fixture artist', title, preview_url: 'https://fixture.invalid/silent' })
+        const reply = await (await fetch(`http://127.0.0.1:${port}/stream-url?exactRecording=1&id=cat:${id}`, { signal: AbortSignal.timeout(4000) })).json()
+        assert.equal(legacy.prepare('SELECT * FROM tracks WHERE id = ?').get(id).duration, expected)
+        if (expected === null) assert.equal(reply.code, 'CAT_NO_SOURCE')
+        else assert.equal(reply.url, 'https://fixture.invalid/get-mp3/test/1/exact')
+      }
+    } finally { legacy.close() }
+    const noStream = openCatalog(path.join(data, 'catalog.db'))
+    try {
+      const { id } = upsertTrack(noStream, { artist: 'Fixture artist', title: 'Fixture no stream', duration: 202, preview_url: 'https://fixture.invalid/silent' })
+      const response = await fetch(`http://127.0.0.1:${port}/stream-url?exactRecording=1&id=cat:${id}`, { signal: AbortSignal.timeout(4000) })
+      const reply = await response.json()
+      assert.equal(reply.preview, true, 'the preview must never be marked as a full recording')
+      assert.equal(reply.source, 'preview')
+    } finally { noStream.close() }
     const tasteGroups = ids.slice(0, 2).map(group => new Set(group.map(id => `cat:${id}`)))
     assert.ok(tasteGroups.every(group => first.some(id => group.has(id))))
     assert.ok(first.every(id => tasteGroups.some(group => group.has(id))))
@@ -107,6 +151,14 @@ test('first 20 use the imported taste even after a different listening history',
     const newFromCollection = new Set(ids[0].slice(8).map(id => `cat:${id}`))
     assert.ok(basedOnCollection.results.filter(row => newFromCollection.has(row.id)).length >= 12,
       'first wave should use saved playlist recordings to find new tracks despite a weak unrelated artist profile')
+    const mixed = [0, 1].flatMap(group => ids[group].slice(0, 8).map((id,i) => ({ id:`ym:${id}`, artist:`Fixture ${group}-${i}`, title:`Song ${group}-${i}` })))
+    fs.writeFileSync(playlistFile, JSON.stringify({ playlists:[{id:'ym:mixed',ymSource:'ym:mixed',tracks:mixed}] }))
+    const mixedWave = await (await fetch(`http://127.0.0.1:${port}/wave?onboarding=1&limit=20&novelty=0&salt=42`, { signal: AbortSignal.timeout(6000) })).json()
+    const top = mixedWave.results.slice(0, 20)
+    const savedNames = new Set(mixed.map(t=>t.title))
+    assert.equal(top.length, 20)
+    assert.ok(top.every(t=>!savedNames.has(t.title)), 'discovery must not replay the saved tracks')
+    assert.ok(tasteGroups.every(group=>top.some(t=>group.has(t.id))), 'both directions should be represented in the first batch')
     const empty = openCatalog(path.join(data, 'catalog.db'))
     try { empty.exec('DELETE FROM vectors') } finally { empty.close() }
     const idle = await (await fetch(`http://127.0.0.1:${port}/wave?${exclusions}`, { signal: AbortSignal.timeout(6000) })).json()

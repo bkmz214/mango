@@ -282,6 +282,17 @@ function clusterVectors(rows, k, iters = 8) {
   return { centers, assign };
 }
 
+export function playlistDirections(rows = []) {
+  if (rows.length < 8) return null;
+  const sample = sampleRows(rows, 400);
+  const { centers } = clusterVectors(sample, Math.min(4, Math.floor(sample.length / 4)));
+  const counts = new Uint32Array(centers.length);
+  const weights = new Float64Array(centers.length);
+  assignToCenters(rows, centers).forEach((c, i) => { counts[c]++; weights[c] += rows[i].weight; });
+  const profiles = centers.map((vec, i) => ({vec, share:weights[i]})).filter((p, i) => counts[i] >= 3 && p.share > 0);
+  return profiles.length > 1 ? profiles : null;
+}
+
 /**
  * Вкус как несколько направлений, а не одна средняя точка: у меlомана «среднее» по всем
  * жанрам не значит ничего, а 3-5 центроидов дают каждому жанру своего кандидата.
@@ -483,6 +494,22 @@ export function rankCatalog(db, options) {
 
 export function rankMatrix(m, options) {
   const { playlistBonus, limit = 20, visible = limit, perArtist = MAX_PER_ARTIST } = options
+  if (options.mixDirections && options.profiles?.length > 1) {
+    const primary = rankBase(m, { ...options, profiles: null })
+    const directions = rankBase(m, options)
+    const keep = Math.floor(Math.min(visible, limit) * 0.75)
+    const rows = new Map()
+    const artists = new Map()
+    for (const row of [...primary.slice(0, keep), ...directions, ...primary]) {
+      const artist = artistKeyOf(row.artist)
+      const count = artists.get(artist) || 0
+      if (rows.has(row.id) || count >= perArtist) continue
+      rows.set(row.id, row)
+      artists.set(artist, count + 1)
+      if (rows.size >= limit) break
+    }
+    return [...rows.values()]
+  }
   if (playlistBonus?.length !== m.count || !playlistBonus.some(Boolean)) return rankBase(m, options)
   // Резерв для фильтров не должен увеличивать защищённую часть видимой очереди.
   const rows = rankBase(m, { ...options, playlistBonus: null })
@@ -503,7 +530,7 @@ export function rankMatrix(m, options) {
   return result
 }
 
-function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null, excluded = null }) {
+function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null, excluded = null, minSimilarity = null }) {
   // Приоритетные жанры станции: квота, а не добавка к оценке.
   //
   // Почему квота. Жанры в каталоге крайне неравны: Dance — 849 треков,
@@ -559,6 +586,8 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
   if (Array.isArray(profiles) && profiles.length > 1) {
     const out = [];
     const seen = new Set();
+    const buckets = [];
+    const artistCounts = new Map();
     const sorted = [...profiles].sort((a, b) => (b.share || 0) - (a.share || 0));
     // Доля направления важнее равенства: 70% рэпа и 30% техно — это 14 и 6 треков, не 10 и 10.
     // Но чистую пропорцию нельзя: у меломана с шестью направлениями главное забирает
@@ -590,17 +619,26 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       // влиял ни на что. Примешиваем его к каждому направлению, а не к общему
       // центроиду: так направления остаются раздельными и не сходятся в «среднее».
       const pv = prior && prior.vec ? blendProfiles(prior, p) : p;
-      const part = rankBase(m, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties });
+      const part = rankBase(m, { profile: pv, limit: take + seen.size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, excluded, minSimilarity });
       let added = 0;
+      const bucket = [];
+      buckets.push(bucket);
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
         if (seen.has(item.id)) continue;
+        const artist = artistKeyOf(item.artist);
+        const artistCount = artistCounts.get(artist) || 0;
+        if (minSimilarity != null && artistCount >= perArtist) continue;
+        artistCounts.set(artist, artistCount + 1);
         seen.add(item.id);
         out.push(item);
+        bucket.push(item);
         added += 1;
       }
     }
-    return out;
+    if (minSimilarity == null) return out;
+    return Array.from({length: Math.max(...buckets.map(b => b.length))}, (_, i) =>
+      buckets.map(b => b[i]).filter(Boolean)).flat();
   }
   const rawProfile = profile && profile.vec ? profile.vec : profile
   // Одна плоская матрица на каталог вместо чтения всех строк на каждый запрос:
@@ -745,6 +783,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
     if (excludeIds.has(m.ids[i])) { base[i] = Infinity; continue }
     if (!ok(m.meta[i])) { base[i] = Infinity; continue }
     base[i] = similarity(i)
+    if (minSimilarity != null && base[i] < minSimilarity) { base[i] = Infinity; continue }
     const signals = { cos: base[i], trend: 0, lang: '', langLabel: '', affinity: 0, year: 0, decade: 0 }
 
     // Язык: только подъём, никогда не штраф. Считаем добавкой, а не множителем:

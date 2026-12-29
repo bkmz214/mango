@@ -24,8 +24,9 @@ import path from 'node:path'
  *
  * 0 — профиль без поля schemaVersion (всё, что было до 2026-12-02).
  * 1 — колонки tracks: cover_url, genre, tag, trend_rank, trend_at, release_year.
+ * 2 — длительность полной записи в секундах.
  */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
 
 /** Профиль новее приложения: писать в него нельзя, читать — тоже рискованно. */
 export class SchemaTooNewError extends Error {
@@ -56,6 +57,13 @@ export function ensureTrackColumns(db) {
   add('ALTER TABLE tracks ADD COLUMN trend_rank INTEGER DEFAULT 0')
   add('ALTER TABLE tracks ADD COLUMN trend_at INTEGER DEFAULT 0')
   add('ALTER TABLE tracks ADD COLUMN release_year INTEGER DEFAULT 0')
+  ensureTrackDuration(db)
+}
+
+function ensureTrackDuration(db) {
+  if (db && !db.prepare('PRAGMA table_info(tracks)').all().some(column => column.name === 'duration')) {
+    db.exec('ALTER TABLE tracks ADD COLUMN duration REAL')
+  }
 }
 
 /**
@@ -71,6 +79,7 @@ export const MIGRATIONS = [
       ensureTrackColumns(db)
     },
   },
+  { version: 2, name: 'длительность записи', up: ensureTrackDuration },
 ]
 
 /** Версия формата в профиле. Нет файла, нет поля, мусор — 0. */
