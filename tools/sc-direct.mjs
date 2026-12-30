@@ -98,6 +98,9 @@ export function mapScCollection(collection, { splitScTitle } = {}) {
       url,
       title: parsed.title || rawTitle,
       artist: parsed.artist || uploader,
+      // Исходный uploader: splitScTitle мог забрать имя артиста из названия,
+      // и тогда канал — единственное место, где виден второй соавтор.
+      uploader,
       cover: String(t.artwork_url || t.user?.avatar_url || ''),
       duration: Math.max(0, Math.round(Number(t.duration || 0) / 1000)),
       policy: String(t.policy || ''),
@@ -181,6 +184,53 @@ export function scMatchTrack(items, artist, title, { release = null, verifiedRes
     let score = diceSim(wantBase, have) * 3
     if (allArtists) score += 2
     if (artist && normWords(it.artist).includes(normWords(String(artist).split(',')[0]))) score += 1
+    if (score > bestScore) { bestScore = score; best = it }
+  }
+  return best
+}
+
+const SEED_VARIANT_OK = new Set(['slowed', 'sped', 'speed', 'nightcore', 'reverb'])
+const SEED_RISKY = /\b(?:remix|cover|live|instrumental|extended|tiktok|mashup|bootleg|remake|karaoke|acapella|rework)\b/g
+const compactWords = (s) => normWords(s).replace(/ /g, '')
+const versionTags = (s) => new Set((normWords(s).match(VERSIONS) || []).map((t) => t.toLowerCase()))
+
+/**
+ * Подбор звука на SoundCloud для ВЕКТОРА сида, когда превью Deezer/iTunes нет
+ * (редкий/андеграунд-трек). Мягче scMatchTrack: замедленная/ускоренная версия
+ * того же релиза даёт близкий вектор, а разница «don't»/«dont» и суффикса в
+ * скобках не должна оставлять волну без затравки. При этом все заявленные
+ * артисты и базовое название обязательны, а ремикс/кавер/лайв отсекаются.
+ * Для доставки по-прежнему используется строгий scMatchTrack.
+ */
+export function scMatchSeed(items, artist, title) {
+  const wantBase = compactWords(String(title || '').replace(/[([{][^\])}]*[)\]}]/g, ' ')) || compactWords(title)
+  const wantArtists = tokensOf(artist)
+  if (!wantBase || !wantArtists.length) return null
+  const wantTags = versionTags(title)
+  let best = null
+  let bestScore = 0
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it?.url) continue
+    if (it.policy === 'SNIP') continue
+    if (it.duration != null && Number(it.duration) > 0 && Number(it.duration) < 35) continue
+    const all = [it.artist, it.title].join(' ')
+    const credits = new Set(tokensOf([all, it.uploader].filter(Boolean).join(' ')))
+    if (!wantArtists.every((w) => credits.has(w))) continue
+    const extraTags = (normWords(all).match(VERSIONS) || []).map((t) => t.toLowerCase())
+      .filter((t) => !wantTags.has(t))
+    if (extraTags.some((t) => !SEED_VARIANT_OK.has(t))) continue
+    const extraRisky = (normWords(all).match(SEED_RISKY) || []).map((t) => t.toLowerCase())
+      .filter((t) => !wantTags.has(t))
+    if (extraRisky.length) continue
+    const haveTags = versionTags(all)
+    const sameTags = haveTags.size === wantTags.size && [...haveTags].every((t) => wantTags.has(t))
+    const speedOnlyExtra = wantTags.size === 0 && extraTags.every((t) => SEED_VARIANT_OK.has(t))
+    if (!sameTags && !speedOnlyExtra) continue
+    const haveCompact = compactWords(all)
+    if (!haveCompact.includes(wantBase)) continue
+    let score = diceSim(wantBase, haveCompact) * 3
+    if (sameTags) score += 2
+    if (compactWords([it.title, it.artist].join(' ')).includes(wantBase)) score += 0.5
     if (score > bestScore) { bestScore = score; best = it }
   }
   return best

@@ -15,7 +15,7 @@ import fs from 'node:fs'
 import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, hasYmRecording, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { nodeJsRuntimeArgs } from './node-runtime.mjs'
-import { getScClientId, scYtDlpArgs, scMatchTrack } from './sc-direct.mjs'
+import { getScClientId, scYtDlpArgs, scMatchTrack, scMatchSeed } from './sc-direct.mjs'
 import { createTransfer, selectTracks } from './ym-transfer.mjs'
 import { fetchAudsetLyrics } from './audset-lyrics.mjs'
 import { resolveDownloadRequest, downloadYmWithFallback } from './download-request.mjs'
@@ -602,9 +602,10 @@ const server = http.createServer({ keepAliveTimeoutBuffer: 15000 }, (req, res) =
     const wave = testListen.realWaveRoute && (req.url.startsWith('/wave?') || req.url.startsWith('/stream-url?exactRecording=1&'))
     const playlist = testListen.realPlaylistRoute && req.url.startsWith('/wave-playlist?')
     const stations = testListen.realStationsRoute && req.url === '/stations'
+    const clip = testListen.realAudioRoute && req.url.startsWith('/sc-clip?')
     const onboarding = testListen.realOnboardingRoute && ((req.method === 'POST' && req.url === '/onboarding/choice') ||
       (req.method === 'GET' && ['/onboarding/clusters', '/onboarding/progress', '/onboarding/status'].includes(req.url)))
-    if (!profile && !onboarding && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain && !wave && !playlist && !stations))) return json(res, 404, {})
+    if (!profile && !onboarding && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain && !wave && !playlist && !stations && !clip))) return json(res, 404, {})
   }
   if (restoring && !['/profile/decision', '/profile/commit', '/profile/rollback', '/health'].includes(req.url)) {
     return json(res, 409, { error: 'Идёт восстановление профиля' })
@@ -6167,7 +6168,44 @@ async function resolveSeedVectorNow(artist, title, opts = {}) {
     const hit = pickMatchingPreview(it, { artist, title, duration: wantDur })
     if (hit) { preview = hit.preview; src = 'itunes' }
   }
-  if (!preview) return null
+  if (!preview) {
+    // Превью Deezer/iTunes нет (редкий или андеграунд-трек) — ищем звук на
+    // SoundCloud и считаем вектор по нему. Иначе «волна по треку» честно
+    // отказывала как раз для тех треков, для которых она нужнее всего.
+    // Подбор мягче доставки (scMatchSeed): slowed/sped того же релиза годится.
+    try {
+      // Фон (прогрев плейлиста) не начинает поиск и скачивание SC, пока идёт
+      // пользовательский запрос или воспроизведение: иначе холодный сид делит
+      // сеть и эмбеддер с фоновым прогревом и ждёт в разы дольше.
+      if (opts.background && (globalThis.__embedderPaused || (globalThis.__embedForegroundInFlight || 0) > 0 ||
+          Date.now() - (globalThis.__seedForegroundAt || 0) < 8000)) {
+        throw new Error('фон уступает воспроизведению')
+      }
+      // Если резерв SoundCloud уже признан больным (серия таймаутов в доставке),
+      // не тратим на него время в каждом холодном сиде и фоновом прогреве.
+      // Через globalThis: ранний запрос во время старта модуля может прийти
+      // до объявления scHealth ниже и словить TDZ.
+      const health = globalThis.__scHealth
+      if (health && typeof health.paused === 'function' && health.paused()) return null
+      const q = (artist + ' ' + title.replace(/[([{][^\])}]*[)\]}]/g, ' ')).replace(/\s*[&]\s*/g, ' ')
+        .replace(/\s+/g, ' ').trim()
+      const items = await scSearch(q, 8, SC_FALLBACK_BUDGET_MS)
+      const hit = scMatchSeed(items, artist, title)
+      if (hit && hit.url) {
+        // Первые 30 с вместо полного трека: на CPU это ~3 с против 20–40 с,
+        // а для жанра/тембра отрывка достаточно (как у превью 30 с).
+        // __hubPort — фактический порт в тестовом режиме (PORT=0, слушает ОС).
+        const clip = 'http://127.0.0.1:' + (globalThis.__hubPort || PORT) + '/sc-clip?u=' + encodeURIComponent(hit.url) + '&d=30'
+        const vec = await embedFromUrl(clip, 'soundcloud', { background: opts.background })
+        rememberSeedVec(key, vec, 'sc', 'soundcloud', artist, title)
+        return { vec, source: 'soundcloud', cached: false }
+      }
+    } catch (e) {
+      // SoundCloud не помог — ниже честный отказ, как раньше.
+      console.error('[wave] seed vector: SC-фолбэк «' + artist + ' — ' + title + '»: ' + String((e && e.message) || e))
+    }
+    return null
+  }
 
   // Эмбеддер не ходит по TLS к CDN напрямую: превью отдаём через собственный прокси.
   const proxied = 'http://127.0.0.1:' + PORT + '/audio?u=' + encodeURIComponent(preview)
@@ -6186,11 +6224,19 @@ async function embedFromUrl(url, srcTag, opts = {}) {
   // не вклинится между ними и не получит 503.
   return withEmbedderLock(async () => {
     globalThis.__embedInFlight = (globalThis.__embedInFlight || 0) + 1
+    if (!background) {
+      // Пользовательский эмбедд может идти дольше 8 с (холодный SC-фолбэк:
+      // скачивание + отрывок). Пока он в полёте, фон обязан ждать, даже если
+      // метка свежести уже устарела.
+      globalThis.__seedForegroundAt = Date.now()
+      globalThis.__embedForegroundInFlight = (globalThis.__embedForegroundInFlight || 0) + 1
+    }
     try {
       if (background) {
         // Фон не спорит с воспроизведением: пока эмбеддер на паузе (её ставит
         // syncEmbedderPause на пик старта трека), просто уступаем и повторим позже.
-        if (globalThis.__embedderPaused || Date.now() - (globalThis.__seedForegroundAt || 0) < 5000) {
+        if (globalThis.__embedderPaused || (globalThis.__embedForegroundInFlight || 0) > 0 ||
+            Date.now() - (globalThis.__seedForegroundAt || 0) < 5000) {
           throw new Error('фон уступает воспроизведению')
         }
       } else {
@@ -6211,6 +6257,7 @@ async function embedFromUrl(url, srcTag, opts = {}) {
       if (!Array.isArray(body.vec) || !body.vec.length) throw new Error('пустой вектор')
       return body.vec
     } finally {
+      if (!background) globalThis.__embedForegroundInFlight = Math.max(0, (globalThis.__embedForegroundInFlight || 1) - 1)
       globalThis.__embedInFlight = Math.max(0, (globalThis.__embedInFlight || 1) - 1)
     }
   })
@@ -6305,12 +6352,14 @@ async function playlistWarmLoop() {
         if (seedVecs[key] && seedVecs[key].vec) continue
         // Уступаем воспроизведению, засеву и другим тяжёлым фоновым задачам.
         let waits = 0
-        while (globalThis.__embedderPaused || Date.now() - (globalThis.__seedForegroundAt || 0) < 8000 ||
+        while (globalThis.__embedderPaused || (globalThis.__embedForegroundInFlight || 0) > 0 ||
+               Date.now() - (globalThis.__seedForegroundAt || 0) < 8000 ||
                GROW.running || TREND.running || publicSeed().running) {
           if (++waits > 90) break
           await new Promise((r) => setTimeout(r, 2000))
         }
-        if (globalThis.__embedderPaused || Date.now() - (globalThis.__seedForegroundAt || 0) < 8000) {
+        if (globalThis.__embedderPaused || (globalThis.__embedForegroundInFlight || 0) > 0 ||
+            Date.now() - (globalThis.__seedForegroundAt || 0) < 8000) {
           // Человек всё ещё слушает — оставляем плейлист в очереди до следующего раза.
           st.queued.add(plId)
           st.queue.push(plId)
@@ -7259,6 +7308,41 @@ function ensureScFile(trackUrl) {
   return job
 }
 
+const scClipJobs = (globalThis.__scClipJobs ||= new Map())
+function scClipFile(trackUrl, seconds) {
+  return scCacheFile(trackUrl).replace(/\.m4a$/, '.clip' + seconds + '.m4a')
+}
+
+/**
+ * Короткий отрывок SC-трека для вектора сида/прогрева. Полный трек на CPU
+ * эмбеддится 20–40 с, 30-секундный отрывок — ~3 с; для жанра и тембра этого
+ * достаточно, как и у 30-секундных превью Deezer/iTunes.
+ */
+async function ensureScClip(trackUrl, seconds) {
+  const clip = scClipFile(trackUrl, seconds)
+  const active = scClipJobs.get(clip)
+  if (active) return active
+  if (cacheFileOk(clip)) return Promise.resolve(clip)
+  const job = (async () => {
+    const full = await ensureScFile(trackUrl)
+    const tmp = clip.replace(/\.m4a$/, '.part.m4a')
+    try {
+      await new Promise((resolve, reject) => {
+        execFile(C.paths.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-t', String(seconds), '-i', full,
+          '-vn', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp],
+        { timeout: 30000, windowsHide: true }, (err) => (err ? reject(err) : resolve()))
+      })
+      fs.renameSync(tmp, clip)
+      return clip
+    } catch (e) {
+      try { fs.rmSync(tmp, { force: true }) } catch { /* ignore */ }
+      throw e
+    }
+  })().finally(() => scClipJobs.delete(clip))
+  scClipJobs.set(clip, job)
+  return job
+}
+
 async function scDownload(trackUrl, file) {
   // Без client_id yt-dlp падает на SoundCloud с «Unable to extract client id».
   const cid = await getScClientId({ timeoutMs: 4000 }).catch(() => '')
@@ -7337,6 +7421,20 @@ if (url.pathname === '/sc-audio') {
     }
   }
   return streamFile(res, req, file)
+}
+
+if (url.pathname === '/sc-clip') {
+  // Отрывок для эмбеддера: markPlayback не зовём — может быть фоновый прогрев.
+  const trackUrl = url.searchParams.get('u') || ''
+  if (!/^https?:\/\//i.test(trackUrl)) return json(res, 400, { error: 'нужен url трека' })
+  const seconds = Math.max(10, Math.min(45, Number(url.searchParams.get('d')) || 30))
+  let clip = ''
+  try {
+    clip = await ensureScClip(trackUrl, seconds)
+  } catch (e) {
+    return json(res, 502, { error: 'не удалось подготовить отрывок: ' + String((e && e.message) || e).slice(0, 140) })
+  }
+  return streamFile(res, req, clip)
 }
 
 if (url.pathname === '/yt-stream') {

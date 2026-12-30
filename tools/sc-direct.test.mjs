@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { resolveNodeExe, nodeJsRuntimeArgs } from './node-runtime.mjs'
-import { findScClientId, mapScCollection, getScClientId, scSearchDirect, resetScClientCache, scMatchTrack } from './sc-direct.mjs'
+import { findScClientId, mapScCollection, getScClientId, scSearchDirect, resetScClientCache, scMatchTrack, scMatchSeed } from './sc-direct.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -116,4 +116,42 @@ test('scMatchTrack: отсекает policy=SNIP и понимает «Трек 
     { url: 'https://sc/orig', artist: 'Night Dancer', title: 'Imase', duration: 222 },
   ]
   assert.equal(scMatchTrack(speedUp, 'imase', 'Night Dancer')?.url, 'https://sc/orig')
+})
+
+test('scMatchSeed: slowed-вариант того же артиста годится для вектора сида, чужой — нет', () => {
+  const items = [
+    { url: 'https://sc/other', artist: 'Random', title: 'CURE FOR ME HARDTEKK (SLOWED)', duration: 240 },
+    { url: 'https://sc/cover', artist: 'Baidani', uploader: 'MEZZIA, Mohamed Al', title: 'CURE FOR ME HARDTEKK (Cover)', duration: 200 },
+    { url: 'https://sc/ok', artist: 'Baidani', uploader: 'MEZZIA, Mohamed Al', title: 'CURE FOR ME HARDTEKK (SLOWED)', duration: 242 },
+  ]
+  const best = scMatchSeed(items, 'MEZZIA, Mohamed Al-Baidani', 'CURE FOR ME HARDTEKK')
+  assert.equal(best?.url, 'https://sc/ok')
+  // Строгий подбор доставки этот slowed-вариант по-прежнему не берёт.
+  assert.equal(scMatchTrack(items, 'MEZZIA, Mohamed Al-Baidani', 'CURE FOR ME HARDTEKK'), null)
+})
+
+test('scMatchSeed: апострофы и суффикс в скобках не мешают, точное совпадение лучше варианта', () => {
+  const items = [
+    { url: 'https://sc/slow', artist: '1NZZiDENT', title: 'i dont know (hoodtrap) (slowed)', duration: 110 },
+    { url: 'https://sc/ok', artist: '1NZZiDENT', title: 'i dont know(hoodtrap)', duration: 92 },
+  ]
+  const best = scMatchSeed(items, '1NZZiDENT', "i don't know (hoodtrap 2)")
+  assert.equal(best?.url, 'https://sc/ok')
+})
+
+test('scMatchSeed: remix/cover/live постороннего артиста и сниппеты отклоняются', () => {
+  const risky = [
+    { url: 'https://sc/remix', artist: 'MEZZIA', title: 'CURE FOR ME HARDTEKK (Remix)', duration: 200 },
+    { url: 'https://sc/live', artist: 'MEZZIA', title: 'CURE FOR ME HARDTEKK Live', duration: 200 },
+  ]
+  assert.equal(scMatchSeed(risky, 'MEZZIA', 'CURE FOR ME HARDTEKK'), null)
+  const short = [{ url: 'https://sc/snip', artist: 'MEZZIA', title: 'CURE FOR ME HARDTEKK', duration: 20 }]
+  assert.equal(scMatchSeed(short, 'MEZZIA', 'CURE FOR ME HARDTEKK'), null)
+  const snip = [{ url: 'https://sc/snip', artist: 'MEZZIA', title: 'CURE FOR ME HARDTEKK', duration: 200, policy: 'SNIP' }]
+  assert.equal(scMatchSeed(snip, 'MEZZIA', 'CURE FOR ME HARDTEKK'), null)
+})
+
+test('scMatchSeed: все заявленные артисты должны быть в кредитах', () => {
+  const items = [{ url: 'https://sc/one', artist: 'MEZZIA', title: 'CURE FOR ME HARDTEKK (SLOWED)', duration: 242 }]
+  assert.equal(scMatchSeed(items, 'MEZZIA, Mohamed Al-Baidani', 'CURE FOR ME HARDTEKK'), null)
 })
