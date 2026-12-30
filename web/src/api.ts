@@ -99,6 +99,12 @@ export type Album = {
 export type Song = {
   autoCover?: boolean
   ytId?: string
+  /** Идентификатор трека Яндекса: по нему лайкнутый онлайн-трек можно воспроизвести. */
+  ymId?: string
+  /** Прямая ссылка SoundCloud для лайкнутого онлайн-трека. */
+  scUrl?: string
+  /** Исходный ключ элемента (cat:…, ym:…, yt:…): нужен лайку, чтобы не терять catalogId. */
+  sourceKey?: string
   path?: string
   id: string
   title: string

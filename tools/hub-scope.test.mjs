@@ -76,6 +76,27 @@ test('нулевая новизна сохраняет очередь и рез�
   assert.deepEqual(run(0.5, queue, blend), ['fresh'])
 })
 
+test('волна, микс, недельный микс и станции используют общую шкалу старой истории', () => {
+  for (const route of ['/wave', '/mix', '/weekly', '/station']) {
+    const marker = `url.pathname === '${route}'`
+    const start = SRC.indexOf(marker)
+    assert.ok(start >= 0, `не найден маршрут ${route}`)
+    const next = SRC.indexOf("url.pathname === '", start + marker.length)
+    const block = SRC.slice(start, next > 0 ? next : SRC.length)
+    assert.match(block, /rankingEventsFor\(/, `${route} не применяет вес старой истории после онбординга`)
+  }
+})
+
+test('догрузка волны соблюдает режим «Только новое»', () => {
+  const start = SRC.indexOf('// Добор после всех фильтров:')
+  const end = SRC.indexOf('// Разрядка первичного артиста', start)
+  assert.ok(start > 0 && end > start)
+  const block = SRC.slice(start, end)
+  assert.match(block, /const onlyNew = scope === 'new'/)
+  assert.match(block, /onlyNew,\s*\n/)
+  assert.match(block, /heardDays: onlyNew \? null : 14/)
+})
+
 /**
  * Границы функции по балансу скобок: { start, end } в номерах строк (1-based).
  * Скобки внутри строк ('{'), шаблонных литералов и комментариев не считаем:

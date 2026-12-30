@@ -792,6 +792,59 @@ function artUrl(cover?: string): string {
   return /^https?:\/\//i.test(s) ? hubImg(s) : coverUrl(s)
 }
 
+/**
+ * Обложка лайкнутого трека. У библиотечных песен это coverArt Navidrome,
+ * у онлайн-лайков (Яндекс, YouTube, каталог) — cover: URL или прокси хаба.
+ */
+export function likedCover(s?: Pick<Song, 'coverArt' | 'cover'>): string | undefined {
+  if (!s) return undefined
+  if (s.coverArt) return coverUrl(s.coverArt)
+  return s.cover ? artUrl(s.cover) : undefined
+}
+
+export function onlineId(s: { artist?: string; title?: string }) {
+  return 'online:' + JSON.stringify([s.artist, s.title].map(x => (x || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')))
+}
+
+/**
+ * Онлайн-трек для «Мне нравится»: сохраняем обложку и всё, чем его можно
+ * воспроизвести. Раньше здесь оставались только artist/title/duration, поэтому
+ * лайкнутый трек из поиска или волны навсегда оставался с заглушкой.
+ */
+export function onlineLikedSong(item: PickItem): Song {
+  const ytId = videoOf(item)
+  const cover = item.cover ? artUrl(item.cover) : undefined
+  return {
+    id: onlineId(item),
+    artist: item.artist || '',
+    title: item.title,
+    ...(item.duration ? { duration: item.duration } : {}),
+    ...(cover ? { cover } : {}),
+    ...(ytId ? { ytId } : {}),
+    ...(item.ymId ? { ymId: item.ymId } : {}),
+    ...(item.source ? { source: item.source } : {}),
+    ...(item.scUrl ? { scUrl: item.scUrl } : {}),
+    ...(item.key ? { sourceKey: String(item.key) } : {}),
+  }
+}
+
+/**
+ * Полезная нагрузка события лайка для /listen. Раньше для онлайн- и
+ * каталожных треков терялись ymId и catalogId: профиль находил вектор только
+ * по artist|title, а при другом написании лайк молча выпадал из обучения.
+ */
+export function tasteLikePayload(s: Song): { key: string; songId?: string; ymId?: string } {
+  const k = ((s.artist || '') + '|' + (s.title || '')).trim().toLowerCase()
+  const rawKey = String(s.sourceKey || '')
+  const key = s.ytId ? 'yt:' + s.ytId : (rawKey || (s.id.startsWith('online:') ? k : s.id))
+  const ymId = s.ymId || rawKey.match(/^(?:cat:)?ym:(\d+)/)?.[1] || s.id.match(/^(?:cat:)?ym:(\d+)/)?.[1]
+  return {
+    key,
+    ...(s.id.startsWith('online:') ? {} : { songId: s.id }),
+    ...(ymId ? { ymId } : {}),
+  }
+}
+
 /** Время обновления чарта: «сегодня 14:20» / «27.11 14:20». Пусто — строки нет. */
 /** Приветствие по времени суток — крупная строка в начале главной. */
 function greetFor(hour = new Date().getHours()): string {
@@ -1546,6 +1599,11 @@ export default function App2() {
     const seen = new Set(libraryLikes.map(onlineId))
     return [...onlineLikes.filter(s => !seen.has(s.id)), ...libraryLikes]
   }, [onlineLikes,libraryLikes])
+  // Пользовательские обложки (coverMap) имеют приоритет и в мозаике «Мне нравится».
+  const likedCoverSongs = useMemo(() => likedList.map(s => {
+    const own = coverMap[coverKeyOf(s.artist || '', s.title || '')]
+    return own ? { ...s, cover: own, coverArt: undefined } : s
+  }), [likedList, coverMap])
   const stars = useMemo<Record<string,boolean>>(() => Object.fromEntries(likedList.map(s=>[s.id,true])),[likedList])
   const [mix, setMix] = useState<MixState | null>(null)
   const [taste, setTaste] = useState<Awaited<ReturnType<typeof hubTaste>>>(null)
@@ -4267,16 +4325,70 @@ export default function App2() {
       ...extra,
     })
   }
-  function onlineId(s:{artist?:string;title?:string}) {
-    return 'online:' + JSON.stringify([s.artist,s.title].map(x=>(x || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ')))
-  }
   function likedItem(s:Song):Item {
-    return s.id.startsWith('online:') ? {key:s.ytId ? 'yt:' + s.ytId : s.id,artist:s.artist || '',title:s.title,duration:s.duration} : songToItem(s)
+    return s.id.startsWith('online:')
+      ? { key: s.ytId ? 'yt:' + s.ytId : s.id, artist: s.artist || '', title: s.title, duration: s.duration,
+          cover: coverMap[coverKeyOf(s.artist || '', s.title || '')] || likedCover(s), source: s.source, ymId: s.ymId, scUrl: s.scUrl }
+      : { ...songToItem(s), cover: coverMap[coverKeyOf(s.artist || '', s.title || '')] || likedCover(s) }
   }
   function saveOnline(rows:Song[]){
     localStorage.setItem('mango.onlineLikes.v1',JSON.stringify(rows))
     setOnlineLikes(rows)
   }
+  // Старые онлайн-лайки сохранялись без обложки. Один раз ищем её по паре
+  // артист+название через хаб и записываем обратно, чтобы не искать каждый раз.
+  const likedCoverTried = useRef(new Set<string>())
+  useEffect(() => {
+    // Ищем только тем, у кого нет обложки. ymId у новых лайков уже сохранён,
+    // а YouTube/каталожным лайкам он не нужен — иначе каждый запуск слал бы
+    // лишние поисковые запросы ради идентификатора, которого у них не бывает.
+    const missing = onlineLikes.filter(s => !s.cover && !likedCoverTried.current.has(s.id))
+    if (!missing.length) return
+    const patch = (id: string, cover: string, ymId: string) => {
+      if (!cover && !ymId) return
+      setOnlineLikes(list => {
+        const cur = list.find(x => x.id === id)
+        if (!cur || (cur.cover || !cover) && (cur.ymId || !ymId)) return list
+        const next = list.map(x => x.id === id
+          ? { ...x, ...(x.cover || !cover ? {} : { cover }), ...(x.ymId || !ymId ? {} : { ymId }) }
+          : x)
+        try { localStorage.setItem('mango.onlineLikes.v1', JSON.stringify(next)) } catch { /* нет хранилища — не беда */ }
+        return next
+      })
+    }
+    const exact = (h: { artist?: string; title?: string }, nArtist: string, nTitle: string) =>
+      normWords(h.artist || '') === nArtist && normWords(h.title || '') === nTitle
+    // Сначала история: в ней уже есть и обложка, и ymId прослушанного трека —
+    // это работает даже без сети. Поиск через хаб нужен только для старых
+    // записей, которых в локальной истории не осталось.
+    for (const s of missing) {
+      const nArtist = normWords(s.artist || ''), nTitle = normWords(s.title)
+      const h = hist.find(x => x.cover && exact(x, nArtist, nTitle))
+      if (!h) continue
+      likedCoverTried.current.add(s.id)
+      patch(s.id, artUrl(h.cover), String(h.ymId || '').match(/^\d{1,20}/)?.[0] || '')
+    }
+    const needSearch = missing.filter(s => !likedCoverTried.current.has(s.id))
+    if (hubOk !== true || !needSearch.length) return
+    let active = true
+    void (async () => {
+      for (const s of needSearch.slice(0, 5)) {
+        likedCoverTried.current.add(s.id)
+        try {
+          const rows = await hubSearch([s.artist, s.title].filter(Boolean).join(' '))
+          if (!active) return
+          const nArtist = normWords(s.artist || ''), nTitle = normWords(s.title)
+          const matches = (h: HubMedia) => normWords(h.artist) === nArtist && normWords(h.title) === nTitle
+          // Предпочитаем Яндекс: его id позволяет играть лайкнутый трек напрямую.
+          const hit = rows.find(h => /^(?:cat:)?ym:/.test(String(h.id || '')) && matches(h)) || rows.find(matches)
+          const cover = hit?.cover ? artUrl(hit.cover) : ''
+          const ymId = String(hit?.id || '').match(/^(?:cat:)?ym:(\d+)/)?.[1]
+          patch(s.id, cover, ymId || '')
+        } catch { /* офлайн или хаб не ответил — попробуем в следующий раз */ }
+      }
+    })()
+    return () => { active = false }
+  }, [hist, hubOk, onlineLikes])
   const likeSentRef = useRef(new Map<string, number>())
   const likeProbe = useRef<Item | null>(null)
   const likeProbePending = useRef(false)
@@ -4312,11 +4424,9 @@ export default function App2() {
     const last = likeSentRef.current.get(k) || 0
     if (now - last < 10 * 60 * 1000) return
     likeSentRef.current.set(k, now)
-    const key = s.ytId ? 'yt:' + s.ytId : (s.id.startsWith('online:') ? k : s.id)
     const saved = hubListen({
       type: 'like',
-      key,
-      ...(s.id.startsWith('online:') ? {} : { songId: s.id }),
+      ...tasteLikePayload(s),
       artist: s.artist || '',
       title: s.title,
       pos: 0,
@@ -4722,7 +4832,7 @@ export default function App2() {
     if(saved)return saved
     const local=item.songId || (!videoOf(item) && searchLibrary.get(searchKey(item.artist || '',item.title))?.songId)
     if(local)return lib.find(s=>s.id===local) || {id:local,artist:item.artist || '',title:item.title}
-    return {id,artist:item.artist || '',title:item.title,duration:item.duration,ytId:videoOf(item)}
+    return onlineLikedSong(item)
   }
   const currentStar = starSong(current ?? undefined)
   const liked = !!currentStar && !!stars[currentStar.id]
@@ -5397,7 +5507,7 @@ export default function App2() {
                   {likedList.map((s, i) => (
                     <div key={s.id} className={'track' + (current?.key === likedItem(s).key ? ' current' : '')} {...rowKeys(() => playItem(likedList.map(likedItem), i, {label:"Любимые треки"}))} onClick={() => playItem(likedList.map(likedItem), i, {label:"Любимые треки"})} onContextMenu={e=>openCtx(e,likedItem(s))}>
                       <div className="track-num">{i + 1}</div>
-                       <button className="cover cover-btn" aria-label={'Все версии: ' + s.title} data-tip="Все версии трека" onClick={(e) => { e.stopPropagation(); void openSong(s.artist || '', s.title || '', s.coverArt ? coverUrl(s.coverArt) : undefined, likedItem(s).songId) }}><Cover src={s.coverArt ? coverUrl(s.coverArt) : undefined} songId={likedItem(s).songId} /></button>
+                       <button className="cover cover-btn" aria-label={'Все версии: ' + s.title} data-tip="Все версии трека" onClick={(e) => { e.stopPropagation(); void openSong(s.artist || '', s.title || '', likedItem(s).cover, likedItem(s).songId) }}><Cover src={likedItem(s).cover} songId={likedItem(s).songId} /></button>
                       <div className="track-main">
                         <div className="track-title">{s.title}</div>
                         <div className="track-sub">{s.artist}</div>
@@ -5504,7 +5614,7 @@ export default function App2() {
                   <div className="rail">
                     <button className="card" aria-label="Мне нравится" onClick={() => { setLikedOpen(true); setPlOpen(null) }}>
                       <div className="card-art pl-art">
-                        <Cover songs={likedList} src="http://127.0.0.1:4540/playlist-cover?liked=1" fallback={<span className="pl-mono">♥</span>} />
+                        <Cover songs={likedCoverSongs} src="http://127.0.0.1:4540/playlist-cover?liked=1" fallback={<span className="pl-mono">♥</span>} />
                         <span className="card-play" aria-hidden="true" />
                       </div>
                       <div className="card-title">Мне нравится</div>

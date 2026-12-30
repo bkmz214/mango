@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs'
 import { rankCatalog, CORE_GENRE_SHARE } from './wave-catalog.mjs'
+import { waveKeyOf } from './wave-exclude.mjs'
 
 /**
  * Каталог, где большой жанр не только многочисленнее, но и релевантнее —
@@ -76,6 +77,19 @@ test('coreGenres: ядро получает свою квоту, а не тон�
     // Квота — нижняя граница, а не потолок: если ядро и так релевантно,
     // его может оказаться больше. Меньше квоты — вот это ошибка.
     assert.ok(coreHit >= want, `ядро обязано занять хотя бы ${want} мест из 20, заняло ${coreHit}`)
+  } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('coreGenres: исключения не теряются в рекурсии ядра и добивки', () => {
+  const { db, dir } = makeLopsided(100, 10)
+  try {
+    const excluded = new Set([waveKeyOf('Artist 0', 'Track 0'), waveKeyOf('Artist 1', 'Track 1')])
+    const res = rankCatalog(db, {
+      profile: PROFILE, limit: 20, novelty: 0, perArtist: 99,
+      genres: ['Dance', 'Hardcore'], coreGenres: ['Hardcore'], excluded,
+    })
+    assert.equal(res.length, 20)
+    assert.ok(res.every((r) => !excluded.has(waveKeyOf(r.artist, r.title))), 'исключённые треки вернулись через ветку ядра')
   } finally { db.close?.(); rmSync(dir, { recursive: true, force: true }) }
 })
 

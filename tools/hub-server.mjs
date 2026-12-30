@@ -58,6 +58,7 @@ const blendNewReleases = freshWave(itunesSearch)
 import { buildProfile, buildProfiles, playlistDirections, rankCatalog, profileFromSeed, blendProfiles, cosine, READY_EVIDENCE, sessionRows, TEMPO_FILTER_BPM } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { createListenStore, buildListenEvent } from './listen-store.mjs'
+import { onboardingWeightedEvents } from './onboarding-weight.mjs'
 import { createDebouncedSave } from './debounced-save.mjs'
 import { readTempoCache } from './tempo-scan.mjs'
 import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf, heardIdsFromEvents } from './wave-exclude.mjs'
@@ -3848,6 +3849,11 @@ function tempoMap() {
   return map
 }
 const readListen = () => listenStore.read()
+/** История с весом старой части относительно последнего онбординга. */
+function rankingEventsFor(events, now = Date.now()) {
+  const prof = readProfile(path.join(DATA_DIR, 'taste-onboarding.json'))
+  return onboardingWeightedEvents(events, prof?.ts ? prof.ts * 1000 : 0, now)
+}
 const writeListen = (state) => listenStore.write(state)
 
 if (url.pathname === '/taste') {
@@ -5358,6 +5364,10 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   const onboarding = Boolean(opts.onboardingProfile)
   let profile = opts.onboardingProfile ? { ...opts.onboardingProfile, onboarding: true }
     : (opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : noProfile ? null : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs }))
+  // Evidence поведения до примешивания онбординг-prior: по нему решаем, можно ли
+  // доверить волну коллекции вместо истории. Раньше сравнивали с уже blended
+  // evidence (prior + поведение), и порог 2× становился недостижимым.
+  const behaviorEvidence = Number(profile?.evidence) || 0
   // A weak artist-only import may represent fewer recordings than the saved collection.
   // Use the confirmed collection recordings, not names or popularity, as the first-wave axis.
   const personalTaste = opts.personal && !noProfile && !seedId && !opts.seedVec
@@ -5521,7 +5531,7 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   // Keep its centered vectors separate from the raw vectors of the live profile.
   const usePersonalCollection = !onboarding && personalTaste && collectionCovered &&
     collection.matched >= (profile?.vec ? 8 : 1) && !prior?.clusters &&
-    collection.matched >= 2 * (profile?.evidence || 0) && collection.axis.some(Boolean)
+    collection.matched >= 2 * behaviorEvidence && collection.axis.some(Boolean)
   if (usePersonalCollection) {
     profile = { ...profile, vec: collection.axis, evidence: collection.matched }
     multi = playlistDirections(collection.anchors)
@@ -6071,6 +6081,8 @@ if (url.pathname === '/wave') {
   const tWave = Date.now()
   try {
     const { events } = readListen()
+    // Одна шкала старой истории для всей волны, включая «Только новое» и догрузку.
+    const rankingEvents = rankingEventsFor(events)
     // scope=own — «только моё»: фонд не участвует, волна целиком из библиотеки и истории.
     const scopeRaw = url.searchParams.get('scope')
     const scope = scopeRaw === 'own' ? 'own' : scopeRaw === 'new' ? 'new' : 'all'
@@ -6101,27 +6113,12 @@ if (url.pathname === '/wave') {
     let versionTaste
     if (personalDb) {
       const matrix = matrixFor(personalDb)
-      versionTaste = buildVersionTaste(events,matrix.meta)
+      versionTaste = buildVersionTaste(rankingEvents,matrix.meta)
       if (versionTaste.size) addSpeedHints(versionTaste,matrix.meta,tempoMap(),(i,j)=>cosinePair(matrix,i,j))
     }
     const cleanWave = list => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
     const onboarding = url.searchParams.get('onboarding') === '1'
     const onboardingProfile = onboarding || personal ? readProfile(path.join(DATA_DIR, 'taste-onboarding.json')) : null
-    // После явного уточнения вкуса старая история не выбрасывается навсегда:
-    // сразу после онбординга её вес минимален (20%), затем за ~месяц плавно
-    // возвращается к полному. Свежие события всегда идут с полным весом.
-    const onboardingTs = onboardingProfile?.ts ? onboardingProfile.ts * 1000 : 0
-    const rankingEvents = personal && onboardingTs
-      ? events.map((event) => {
-        const ts = Number(event.ts) || 0
-        if (!(ts < onboardingTs)) return event
-        const daysSince = Math.max(0, (Date.now() - onboardingTs) / 86400000)
-        // Первую неделю после уточнения старый вкус не звучит вовсе, дальше
-        // возвращается плавно: через месяц ~80%, через два — почти полностью.
-        const scale = daysSince <= 7 ? 0 : 1 - Math.exp(-(daysSince - 7) / 14)
-        return { ...event, weightScale: scale }
-      })
-      : events
     if (onboarding && (!personal || !onboardingProfile?.vec)) return json(res, 200, { results: [] })
     if (onboarding) {
       const db = getCatalog()
@@ -6221,10 +6218,14 @@ if (url.pathname === '/wave') {
           have.add(trackKey(r.artist, r.title))
         }
         const need = limit - waveList.length
+        // Догрузка обязана соблюдать выбранный режим: «Только новое» не имеет
+        // права вернуть слышанное больше 14 дней назад (лестница для scope=new
+        // держит onlyNew:true, heardDays:null на всех ступенях).
+        const onlyNew = scope === 'new'
         const top = await catalogWave(rankingEvents, need + 12, null, {
-          backgroundRank: true, personal, closeStart: 0, visible: limit, onlyNew: false,
+          backgroundRank: true, personal, closeStart: 0, visible: limit, onlyNew,
           seedVec, genres, novelty, salt: (Number(salt) || 0) + 7919, versionTaste,
-          heardDays: 14, heardEvents: events, excluded,
+          heardDays: onlyNew ? null : 14, heardEvents: events, excluded,
           onboardingProfile: onboarding ? onboardingProfile : null,
         })
         if (top && Array.isArray(top.results)) {
@@ -6296,7 +6297,7 @@ if (url.pathname === '/wave') {
 
 if (url.pathname === '/mix') {
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
-  const { events } = readListen()
+  const events = rankingEventsFor(readListen().events)
   // Пул — локальные файлы, профиль — из каталога (см. localMix). features.json больше не читаем:
   // он 28-мерный, это другая модель эмбеддингов, с каталогом (512) несравнимо.
   const mix = await localMix(events, limit)
@@ -6348,7 +6349,7 @@ if (url.pathname === '/weekly') {
   // Основной путь — тот же каталожный скорер, что у /wave: профиль по
   // событиям, онбординг-приор, направления, skip/fatigue и cap артиста.
   try {
-    const { events } = readListen()
+    const events = rankingEventsFor(readListen().events)
     const w = catalogWave(events, Math.max(limit * 2, 24), null, {
       personal: true, visible: limit, closeStart: 0, novelty: 0.35, heardDays: 14,
     })
@@ -7616,7 +7617,7 @@ if (url.pathname === '/yt-url') {
       }
       return catalogWave(events, size, null, { ...options, extraExclude, backgroundRank: true })
     }
-    const history = readListen().events
+    const history = rankingEventsFor(readListen().events)
     const events = stationHistory(history, id)
     let affinity
     const order = stationOrder(eventsWithDislikes(history), id, t => {

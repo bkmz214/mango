@@ -264,6 +264,32 @@ test('выдача делится по доле направления, а не 
   assert.ok(fromHeavy > fromLight, `heavy=${fromHeavy} light=${fromLight}`);
 });
 
+test('buildProfiles: доли выживших направлений нормируются без отброшенных кластеров', () => {
+  const db = freshDb('profiles-share-sum');
+  const now = Date.now();
+  const warm = [];
+  const cool = [];
+  const rejected = [];
+  for (let i = 0; i < 5; i += 1) {
+    warm.push(addTrack(db, 'Warm' + i, 'w' + i, [1, 0.02 * i, 0, 0]));
+    cool.push(addTrack(db, 'Cool' + i, 'c' + i, [0, 1, 0, 0]));
+    rejected.push(addTrack(db, 'Rej' + i, 'x' + i, [0, 0, 1, 0]));
+  }
+  // В отброшенном кластере один лайк и четыре дизлайка: positive-масса есть,
+  // net отрицательный. Раньше она попадала в знаменатель долей выживших.
+  const events = [
+    ...warm.map((id, i) => ({ type: 'like', catalogId: id, artist: 'Warm' + i, title: 'w' + i, ts: now })),
+    ...cool.map((id, i) => ({ type: 'like', catalogId: id, artist: 'Cool' + i, title: 'c' + i, ts: now })),
+    { type: 'like', catalogId: rejected[0], artist: 'Rej0', title: 'x0', ts: now },
+    ...rejected.slice(1).map((id, i) => ({ type: 'dislike', catalogId: id, artist: 'Rej' + (i + 1), title: 'x' + (i + 1), ts: now })),
+  ];
+  const { profiles, count } = buildProfiles(db, events, { maxProfiles: 5 });
+  assert.equal(count, 2, 'отрицательное направление не должно попасть в профили');
+  const sum = profiles.reduce((a, p) => a + p.share, 0);
+  assert.ok(Math.abs(sum - 1) < 0.02, `доли выживших должны суммироваться в 1, получили ${sum}`);
+  assert.ok(profiles.every((p) => cosine(p.vec, [0, 0, 1, 0]) < 0.5), 'отброшенный кластер не должен определять направление');
+});
+
 test('buildProfiles кэшируется: тот же журнал — тот же объект, новый журнал — пересчёт', () => {
   const db = freshDb('profiles-memo');
   const now = Date.now();
@@ -351,6 +377,36 @@ test('prior (онбординг) влияет на многопрофильну�
   const withPrior = rankCatalog(db, { profiles, prior, limit: 12, perArtist: 2 });
   assert.notDeepEqual(withPrior.map((r) => r.id), plain.map((r) => r.id), 'prior не повлиял на выдачу');
   assert.ok(withPrior.filter((r) => r.artist.startsWith('Tec')).length > 0, 'prior должен подтянуть техно');
+});
+
+test('tasteGuard: пока evidence направления мал, личная волна остаётся у prior', () => {
+  const db = freshDb('profiles-guard-prior');
+  try {
+    const priorIds = [];
+    const likeIds = [];
+    const finishIds = [];
+    for (let i = 0; i < 16; i += 1) {
+      priorIds.push(addTrack(db, 'Prior' + i, 'p' + i, [1 + i * 0.005, 0, 0, 0]));
+      likeIds.push(addTrack(db, 'Like' + i, 'l' + i, [0, 0, 1 + i * 0.005, 0]));
+      finishIds.push(addTrack(db, 'Finish' + i, 'f' + i, [0, 1 + i * 0.005, 0, 0]));
+    }
+    const prior = { vec: Float32Array.from([1, 0, 0, 0]), evidence: 43, topArtists: [] };
+    // Один лайк и редкие дослушивания создают два направления вдали от онбординга.
+    const weak = [
+      { vec: Float32Array.from([0, 1, 0, 0]), evidence: 0.5, share: 0.63, topArtists: [] },
+      { vec: Float32Array.from([0, 0, 1, 0]), evidence: 2.15, share: 0.37, topArtists: ['Like artist'] },
+    ];
+    const rows = rankCatalog(db, { profile: prior, profiles: weak, prior, tasteGuard: true, limit: 16, perArtist: 1 });
+    assert.deepEqual(new Set(rows.map((r) => r.id)), new Set(priorIds), 'слабые направления не должны отбирать квоту у онбординга');
+
+    // Когда поведение накопилось, направление законно вытесняет prior.
+    const strong = weak.map((p) => ({ ...p, evidence: 40 }));
+    const learned = rankCatalog(db, { profile: prior, profiles: strong, prior, tasteGuard: true, limit: 16, perArtist: 1 });
+    assert.ok(learned.some((r) => likeIds.includes(r.id)), 'сильное направление должно вернуться в выдачу');
+    assert.ok(learned.some((r) => finishIds.includes(r.id)), 'второе направление тоже должно вернуться');
+  } finally {
+    db.close();
+  }
 });
 
 test('skipPenalties сдвигают скипнутые ниже, но не удаляют их из выдачи при нехватке', () => {

@@ -636,10 +636,19 @@ function buildProfilesImpl(db, events, { maxProfiles = 8, minShare = 0.05, recen
       evidence: round2(evidence),
       pos: round2(posEvidence),
       neg: round2(negEvidence),
-      share: round2(netEvidence / totalNet),
+      // net нужен только для нормировки долей ниже. Раньше share считался от
+      // положительной массы ВСЕХ строк, включая отброшенные кластеры с net≤0:
+      // доли выживших не суммировались в 1, а направление могло провалиться
+      // ниже minShare и увезти единственное оставшееся направление в fallback.
+      net: netEvidence,
       recentShare: round2(clusterRecent / (clusterEvidence || 1)),
       topArtists: [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n]) => n),
     });
+  }
+  const keptNet = profiles.reduce((a, p) => a + p.net, 0) || 1;
+  for (const p of profiles) {
+    p.share = round2(p.net / keptNet);
+    delete p.net;
   }
 
   // Склеиваем направления, которые смотрят почти в одну сторону.
@@ -841,6 +850,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
         genres: coreList, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
         langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
         affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue,
+        excluded, minSimilarity, tasteGuard, tasteWindows,
       }) || []
       for (const item of corePart) {
         if (out.length >= quota) break
@@ -857,6 +867,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
           genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
           langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
           affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue,
+          excluded, minSimilarity, tasteGuard, tasteWindows,
         }) || []
         for (const item of rest) {
           if (out.length >= limit) break
@@ -904,9 +915,11 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       // внешний profile раньше выбрасывался целиком, и первый выбор вкуса не
       // влиял ни на что. Примешиваем его к каждому направлению, а не к общему
       // центроиду: так направления остаются раздельными и не сходятся в «среднее».
-      // In a guarded personal queue use the actual directions, not blends
-      // that smooth a distinct preference back toward the overall average.
-      const pv = !tasteGuard && prior?.vec ? blendProfiles(prior, p) : p;
+      // В защищённой личной волне (tasteGuard) поступаем так же: иначе один лайк
+      // создавал направление с отдельной квотой и перебивал онбординг, пока
+      // поведения ещё мало. Вес prior задаёт blendProfiles по evidence направления:
+      // накопятся события — направление само вытеснит prior (12 evidence ≈ 63%).
+      const pv = prior?.vec ? blendProfiles(prior, p) : p;
       return rankBase(m, { profile: pv, limit: size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, excluded, minSimilarity, tasteGuard, tasteWindows });
     }
     function takeFrom(part, take, bucket) {
