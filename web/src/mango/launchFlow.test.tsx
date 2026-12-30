@@ -28,12 +28,17 @@ async function launch(saved:boolean, titles = ['First recommendation']) {
   await act(async()=>{render(<StrictMode><App2 /></StrictMode>)})
 }
 
+async function chooseSynth() {
+  fireEvent.click(await screen.findByText('Выбрать жанры и артистов'))
+  fireEvent.click(await screen.findByRole('button', { name: /Synth, треков/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'К артистам' }))
+  fireEvent.click(screen.getByRole('button', { name: 'К песням' }))
+}
+
 it('чистый запуск открывает волну без выбора оборудования и без звука',async()=>{
   vi.spyOn(api,'hubHardware').mockResolvedValue(null)
   await launch(false)
-  fireEvent.click(await screen.findByText('Настроить самостоятельно'))
-  fireEvent.click(await screen.findByText('Synth'))
-  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+  await chooseSynth()
   fireEvent.click(screen.getByText('Собрать волну'))
   expect(await screen.findByRole('heading',{name:'First recommendation'},{timeout:3000})).toBeTruthy()
   expect(await screen.findByText('Профиль сохранён · подборка собрана')).toBeTruthy()
@@ -46,9 +51,7 @@ it('чистый запуск открывает волну без выбора 
 
 it('первая волна собирается, даже если проверка внешней сети успела сказать «офлайн»', async () => {
   await launch(false)
-  fireEvent.click(await screen.findByText('Настроить самостоятельно'))
-  fireEvent.click(await screen.findByText('Synth'))
-  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+  await chooseSynth()
   // Раньше подбор сразу возвращал «Нет подключения», хотя локальный Hub жив.
   await act(async () => { window.dispatchEvent(new Event('offline')) })
   fireEvent.click(screen.getByText('Собрать волну'))
@@ -64,9 +67,7 @@ it.each(['auto', 'manual', 'exhausted'] as const)('первая волна: от
   })
   vi.spyOn(api, 'hubGain').mockResolvedValue({ db: 0, factor: 1, lufs: null })
   await launch(false, ['First recommendation', 'Second recommendation', 'Third recommendation', 'Fourth recommendation'])
-  fireEvent.click(await screen.findByText('Настроить самостоятельно'))
-  fireEvent.click(await screen.findByText('Synth'))
-  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+  await chooseSynth()
   fireEvent.click(screen.getByText('Собрать волну'))
   await screen.findByRole('heading', { name: 'First recommendation' })
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Играть$/ })) })
@@ -107,7 +108,7 @@ it.each(['auto', 'manual', 'exhausted'] as const)('первая волна: от
 it('профиль Hub без локальных настроек не проходит анкету повторно',async()=>{
   await launch(true)
   expect(await screen.findByRole('heading',{name:'First recommendation'})).toBeTruthy()
-  expect(screen.queryByText('Настроить самостоятельно')).toBeNull()
+  expect(screen.queryByText('Выбрать жанры и артистов')).toBeNull()
   expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
 })
 it('повторяет загрузку библиотеки после позднего старта Navidrome', async () => {
@@ -127,7 +128,7 @@ it('повторяет загрузку библиотеки после позд
 })
 it('сохраняет открытую анкету и жанр при отключении сети', async () => {
   await launch(false)
-  fireEvent.click(await screen.findByText('Настроить самостоятельно'))
+  fireEvent.click(await screen.findByText('Выбрать жанры и артистов'))
   const tile = await screen.findByRole('button', { name: /Synth, треков/ })
   fireEvent.click(tile)
   await act(async () => { window.dispatchEvent(new Event('offline')) })

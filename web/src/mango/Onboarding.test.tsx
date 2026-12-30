@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, cleanup, within } from '@testing-library/react'
 import { it, expect, vi, afterEach } from 'vitest'
 import Onboarding from './Onboarding'
 import { hubCall, ymLogin, ymStatus } from '../api'
@@ -24,9 +24,10 @@ function setup(saved=true, firstRun=false, style=false) {
 }
 
 async function chooseSynth() {
-  fireEvent.click(screen.getByText('Настроить самостоятельно'))
+  fireEvent.click(screen.getByText('Выбрать жанры и артистов'))
   fireEvent.click(await screen.findByRole('button', { name: /Synth, треков/ }))
-  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+  fireEvent.click(screen.getByRole('button', { name: 'К артистам' }))
+  fireEvent.click(screen.getByRole('button', { name: 'К песням' }))
 }
 
 const submissions = () => vi.mocked(hubCall).mock.calls.filter(([url]) => url === '/onboarding/choice').map(([,body]) => JSON.parse(body!))
@@ -47,10 +48,10 @@ it('показывает и позволяет убрать сохранённы
   vi.mocked(hubCall).mockImplementation(async path => path === '/onboarding/status'
     ? JSON.stringify({ done: true, choice: { clusterIds: [], tags: ['synth pop'], artists: [] } }) : '{}')
   render(<Onboarding onDone={vi.fn()} prepare={async () => true} refresh={vi.fn()} />)
-  fireEvent.click(screen.getByText('Настроить самостоятельно'))
-  const chip = await screen.findByRole('button', { name: 'synth pop' })
+  fireEvent.click(screen.getByText('Выбрать жанры и артистов'))
+  const chip = await screen.findByRole('button', { name: 'Убрать жанр synth pop' })
   fireEvent.click(chip)
-  expect(screen.queryByRole('button', { name: 'synth pop' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Убрать жанр synth pop' })).toBeNull()
 })
 
 it('продолжает анализ дольше 42 секунд, несмотря на потерю ответа о прогрессе', async () => {
@@ -133,16 +134,14 @@ it('показывает архив до анкеты и возвращает к
   fireEvent.click(await screen.findByText('Восстановить из файла'))
   fireEvent.click(screen.getByText('Отмена'))
   fireEvent.click(screen.getByText('К выбору способа'))
-  expect(screen.getByText('Настроить самостоятельно')).toBeTruthy()
+  expect(screen.getByText('Выбрать жанры и артистов')).toBeTruthy()
   expect(invoke.mock.calls).toEqual([['inspect_profile_archive']])
   expect(done).not.toHaveBeenCalled()
   expect(prepare).not.toHaveBeenCalled()
 })
 it('один жанр и конкретная запись готовят первую волну без автопрослушивания',async()=>{
   const {done,prepare}=setup()
-  fireEvent.click(screen.getByText('Настроить самостоятельно'))
-  fireEvent.click(await screen.findByText('Synth'))
-  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+  await chooseSynth()
   fireEvent.click(await screen.findByText('A — Song (Nightcore)'))
   expect(screen.getByText('Фрагмент')).toBeTruthy()
   fireEvent.click(screen.getByText('Собрать волну'))
@@ -205,20 +204,16 @@ it('не показывает ошибку после успешного пер�
 })
 it('не объявляет готовность при ошибке профиля и разрешает пропуск',async()=>{
   const {done,prepare}=setup(false)
-  fireEvent.click(screen.getByText('Настроить самостоятельно'))
-  fireEvent.click(await screen.findByText('Synth'))
-  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+  await chooseSynth()
   fireEvent.click(screen.getByText('Собрать волну'))
   await screen.findByRole('alert',{}, {timeout:2500})
   expect(prepare).not.toHaveBeenCalled(); expect(done).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByText('Пропустить и начать слушать')); expect(done).toHaveBeenCalledWith(null)
+  fireEvent.click(screen.getByText('Пропустить и слушать')); expect(done).toHaveBeenCalledWith(null)
 })
 it('на первом запуске сразу готовит волну и ждёт реального прогресса',async()=>{
   const {done,prepare}=setup(true,true)
-  expect(screen.getByRole('dialog',{name:'Давай познакомимся с твоей музыкой'})).toBeTruthy()
-  fireEvent.click(screen.getByText('Настроить самостоятельно'))
-  fireEvent.click(await screen.findByText('Synth'))
-  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+  expect(screen.getByRole('dialog',{name:'Просто слушай.'})).toBeTruthy()
+  await chooseSynth()
   fireEvent.click(screen.getByText('Собрать волну'))
   expect(vi.mocked(hubCall).mock.calls.some(([url])=>url==='/onboarding/choice')).toBe(true)
   const base=vi.mocked(hubCall).getMockImplementation()!
@@ -268,9 +263,7 @@ it('после сбоя подбора повторяет только подг�
 it('после изменения песен сохраняет новый выбор перед подготовкой',async()=>{
   const {done,prepare}=setup()
   prepare.mockResolvedValueOnce(false)
-  fireEvent.click(screen.getByText('Настроить самостоятельно'))
-  fireEvent.click(await screen.findByText('Synth'))
-  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+  await chooseSynth()
   fireEvent.click(screen.getByText('Собрать волну'))
   await screen.findByRole('alert')
   expect(screen.getByRole('button',{name:'Повторить подбор волны'})).toBeTruthy()
@@ -353,11 +346,131 @@ it('повторная настройка (firstRun=false) предзаполн�
     return '{"ok":true}'
   })
   render(<Onboarding firstRun={false} onDone={done} prepare={vi.fn(async()=>true)} refresh={vi.fn()} />)
-  fireEvent.click(screen.getByText('Настроить самостоятельно'))
+  fireEvent.click(screen.getByText('Выбрать жанры и артистов'))
   await waitFor(() => {
-    const tile = document.querySelector('.onb-tile') || screen.getAllByText('Synth')[0].closest('button')
+    const tile = document.querySelector('.pr-tile') || screen.getAllByText('Synth')[0].closest('button')
     expect(tile?.getAttribute('aria-pressed')).toBe('true')
   })
   expect(vi.mocked(hubCall).mock.calls.some(([p]) => typeof p === 'string' && p.startsWith('/onboarding/tracks?') && new URLSearchParams(p.split('?')[1]).getAll('id').includes('41'))).toBe(true)
-  expect(await screen.findByText(/SavedBand/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'К артистам' }))
+  expect((await screen.findAllByText(/SavedBand/)).length).toBeGreaterThan(0)
+})
+
+it('старт: две равные карточки выбора, реальные обложки и пропуск', async () => {
+  const done = vi.fn()
+  vi.stubGlobal('fetch', async (url: unknown) => ({
+    ok: true,
+    json: async () => String(url).includes('/artists')
+      ? { artists: [] }
+      : {
+          clusters: [
+            { id: 5, label: 'Synth', count: 4, cover_url: 'https://img/synth.jpg', samples: [] },
+            { id: 6, label: 'Jazz', count: 2, samples: [] },
+          ],
+        },
+  }))
+  vi.mocked(hubCall).mockResolvedValue('{"ok":true}')
+  const { container } = render(<Onboarding firstRun onDone={done} prepare={async () => true} refresh={vi.fn()} />)
+  expect(screen.getByRole('dialog', { name: 'Просто слушай.' })).toBeTruthy()
+  const choices = Array.from(container.querySelectorAll<HTMLButtonElement>('.pr-choice'))
+  expect(choices).toHaveLength(2)
+  expect(choices[0].className).toBe(choices[1].className)
+  expect(choices[0].querySelector('.pr-btn-primary')).toBeNull()
+  expect(choices[1].querySelector('.pr-btn-primary')).toBeNull()
+  expect(screen.queryByRole('button', { name: /Восстановить профиль из \.mango/ })).toBeNull()
+  await waitFor(() => expect(container.querySelector('.pr-deck-hero img')?.getAttribute('src')).toBe('https://img/synth.jpg'))
+  expect(container.querySelectorAll('.pr-deck-hero .pr-cover')).toHaveLength(5)
+  expect(container.querySelectorAll('.pr-deck-hero .pr-proc').length).toBeGreaterThan(0)
+  fireEvent.click(screen.getByRole('button', { name: /Пропустить и слушать/ }))
+  expect(done).toHaveBeenCalledWith(null)
+})
+
+it('ярлык «Собрать волну» на шаге жанров появляется только при выборе и отправляет один запрос', async () => {
+  const { done, prepare } = setup(true, true)
+  fireEvent.click(screen.getByText('Выбрать жанры и артистов'))
+  const tile = await screen.findByRole('button', { name: /Synth, треков/ })
+  expect(screen.queryByRole('button', { name: 'Собрать волну' })).toBeNull()
+  fireEvent.click(tile)
+  expect(screen.getAllByRole('button', { name: 'Собрать волну' })).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Собрать волну' }))
+  await waitFor(() => expect(done).toHaveBeenCalledWith(expect.objectContaining({ clusterIds: [5] })), { timeout: 2500 })
+  expect(submissions()).toHaveLength(1)
+  expect(prepare).toHaveBeenCalledOnce()
+})
+
+it('ярлык «Собрать волну» на шаге артистов работает без жанров', async () => {
+  const { done } = setup(true, true)
+  fireEvent.click(screen.getByText('Выбрать жанры и артистов'))
+  fireEvent.click(await screen.findByRole('button', { name: 'К артистам' }))
+  expect(screen.queryByRole('button', { name: 'Собрать волну' })).toBeNull()
+  const input = await screen.findByLabelText('Имя исполнителя')
+  fireEvent.change(input, { target: { value: 'Кино' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(screen.getAllByRole('button', { name: 'Собрать волну' })).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Собрать волну' }))
+  await waitFor(() => expect(done).toHaveBeenCalledWith(expect.objectContaining({ artists: ['Кино'], clusterIds: [] })), { timeout: 2500 })
+  expect(submissions()).toHaveLength(1)
+})
+
+it('подсказки артистов показывают реальные счётчики, «уже в волне» и удаляются из титров', async () => {
+  vi.stubGlobal('fetch', async (url: unknown) => ({
+    ok: true,
+    json: async () => {
+      const u = String(url)
+      if (u.includes('/onboarding/clusters')) return { clusters: [{ id: 5, label: 'Synth', samples: [] }] }
+      if (u.includes('/artists')) return { artists: [{ name: 'Кино', count: 42 }] }
+      return {}
+    },
+  }))
+  vi.mocked(hubCall).mockResolvedValue('{"ok":true}')
+  render(<Onboarding firstRun onDone={vi.fn()} prepare={async () => true} refresh={vi.fn()} />)
+  fireEvent.click(screen.getByText('Выбрать жанры и артистов'))
+  fireEvent.click(await screen.findByRole('button', { name: 'К артистам' }))
+  const input = await screen.findByLabelText('Имя исполнителя') as HTMLInputElement
+  fireEvent.change(input, { target: { value: 'Ки' } })
+  const option = await screen.findByRole('option', { name: /Кино.*42 трека/ })
+  fireEvent.mouseDown(option)
+  const cast = screen.getByRole('complementary', { name: 'В твоей волне' })
+  expect(within(cast).getByText('Кино')).toBeTruthy()
+  fireEvent.change(input, { target: { value: 'Ки' } })
+  expect(await screen.findByText('уже в волне')).toBeTruthy()
+  fireEvent.click(within(cast).getByRole('button', { name: 'Убрать Кино' }))
+  expect(within(cast).queryByText('Кино')).toBeNull()
+})
+
+it('финал «Премьеры»: обложки выбранного жанра и каталога, переход в приложение', async () => {
+  const done = vi.fn(), prepare = vi.fn(async () => true)
+  const track = { id: 41, artist: 'A', title: 'Song', preview: '' }
+  vi.stubGlobal('fetch', async (url: unknown) => ({
+    ok: true,
+    json: async () => {
+      const u = String(url)
+      if (u.includes('/onboarding/clusters')) return {
+        clusters: [
+          { id: 5, label: 'Synth', count: 4, cover_url: 'https://img/synth.jpg', samples: [track] },
+          { id: 6, label: 'Jazz', count: 2, cover_url: 'https://img/jazz.jpg', samples: [] },
+          { id: 7, label: 'Rock', count: 1, cover_url: 'https://img/rock.jpg', samples: [] },
+        ],
+      }
+      if (u.includes('/onboarding/tracks')) return { tracks: [track] }
+      return { artists: [] }
+    },
+  }))
+  vi.mocked(hubCall).mockImplementation(async path => {
+    if (path === '/onboarding/progress') return JSON.stringify({ saved: true, running: false, requestId: submissions().at(-1)?.requestId })
+    return '{"ok":true}'
+  })
+  const { container } = render(<Onboarding firstRun onDone={done} prepare={prepare} refresh={vi.fn()} />)
+  fireEvent.click(screen.getByText('Выбрать жанры и артистов'))
+  fireEvent.click(await screen.findByRole('button', { name: /Synth, треков/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Собрать волну' }))
+  expect(screen.getByRole('heading', { name: 'Премьера начинается.' })).toBeTruthy()
+  expect(screen.getByText('Сохраняем твой выбор…')).toBeTruthy()
+  expect(container.querySelectorAll('.pr-deck-finale .pr-cover')).toHaveLength(4)
+  const imgs = Array.from(container.querySelectorAll('.pr-deck-finale img')).map(i => i.getAttribute('src'))
+  expect(imgs).toEqual(['https://img/synth.jpg', 'https://img/jazz.jpg', 'https://img/rock.jpg'])
+  expect(container.querySelectorAll('.pr-deck-finale .pr-proc')).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: /Перейти в приложение/ }))
+  expect(done).toHaveBeenCalledWith(null)
+  expect(prepare).not.toHaveBeenCalled()
 })
