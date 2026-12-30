@@ -268,6 +268,8 @@ const MUST_BE_GLOBAL = [
   // копии, а /perf читал свою — всегда false. Диагностика врала ровно тогда,
   // когда её спрашивают: «эмбеддер работает», пока он на паузе (2026-12-12).
   { name: 'флаг паузы эмбеддера', re: /globalThis\.__embedderPaused = shouldPause/ },
+  { name: 'очередь управления эмбеддером', re: /globalThis\.__embedderLock = / },
+  { name: 'счётчик эмбедда в полёте', re: /globalThis\.__embedInFlight = / },
   { name: 'путь к certifi', re: /globalThis\.__sslCertFile = found/ },
   { name: 'кэш результата certifi', re: /^const sslCert = \(globalThis\.__sslCert \|\|= /m },
   { name: 'дедупликация раннего поиска', re: /^const earlySearchBusy = \(globalThis\.__earlySearchBusy \|\|= /m },
@@ -296,6 +298,11 @@ test('код входа Яндекса живёт в замыкании синг
   assert.ok(letPos > 0 && createPos > letPos, 'pending/current должны жить в замыкании deviceLogin выше create()')
   assert.match(SRC, /return json\(res, 200, await ymDevice\.start\(\)\)/)
   assert.match(SRC, /\.\.\.ymDevice\.status\(\)/)
+})
+
+test('волна по треку не молчит и не подменяется личным профилем при сбое seed-вектора', () => {
+  assert.match(SRC, /withEmbedderLock\(async \(\) => \{\s*globalThis\.__embedInFlight =/)
+  assert.match(SRC, /if \(!seedVec\) return json\(res, 200, \{ results: \[\], error: 'не удалось определить вектор трека', degraded: 'seed' \}\)/)
 })
 
 test('локальных объявлений этого состояния не осталось', () => {

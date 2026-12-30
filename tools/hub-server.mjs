@@ -2312,17 +2312,38 @@ function timeIt(name, fn) {
 // карте звуку не мешают; решение и обоснование — tools/playback-pause.mjs.
 function markPlayback() { globalThis.__playbackAt = Date.now() }
 
+// Пользовательский эмбедд (волна по треку) и фоновый таймер паузы делят один
+// эмбеддер. Раньше /wave успевал отправить /resume, а тик syncEmbedderPause
+// тут же слал /pause — /embed получал 503, и волна молча падала в личный
+// профиль (фонк вместо русского трека). Сериализуем управление паузой: пока
+// идёт пользовательский эмбедд, таймер не трогает эмбеддер.
+function withEmbedderLock(fn) {
+  const prev = globalThis.__embedderLock || Promise.resolve()
+  const run = prev.then(fn, fn)
+  globalThis.__embedderLock = run.then(() => {}, () => {})
+  return run
+}
+
 // На globalThis, а не в области handle: тело handle выполняется заново на
 // каждый запрос, и локальная копия всегда false — /perf показывал «эмбеддер
 // работает», пока таймер держал его на паузе (тот же класс, что кнопка
 // «Стоп» и кэш Navidrome в чате №30).
 async function syncEmbedderPause() {
-  const shouldPause = embedderShouldPause(Date.now(), globalThis.__playbackAt)
-  if (shouldPause === globalThis.__embedderPaused) return
+  if (globalThis.__embedSyncBusy) return
+  globalThis.__embedSyncBusy = true
   try {
-    const result = await fetch(EMBED_URL + (shouldPause ? '/pause' : '/resume'), { method: 'POST', signal: AbortSignal.timeout(4000) })
-    if (result.ok) globalThis.__embedderPaused = shouldPause
-  } catch { /* эмбеддер не запущен — не наша печаль */ }
+    await withEmbedderLock(async () => {
+      if ((globalThis.__embedInFlight || 0) > 0) return
+      const shouldPause = embedderShouldPause(Date.now(), globalThis.__playbackAt)
+      if (shouldPause === globalThis.__embedderPaused) return
+      try {
+        const result = await fetch(EMBED_URL + (shouldPause ? '/pause' : '/resume'), { method: 'POST', signal: AbortSignal.timeout(4000) })
+        if (result.ok) globalThis.__embedderPaused = shouldPause
+      } catch { /* эмбеддер не запущен — не наша печаль */ }
+    })
+  } finally {
+    globalThis.__embedSyncBusy = false
+  }
 }
 // Один таймер на процесс, а не один на запрос: тело handle выполняется
 // заново на каждый запрос, и раньше после N запросов работали N интервалов,
@@ -2821,7 +2842,7 @@ function tryIds(ids, run) {
           return next(i + 1)
         }
         resolve(value)
-      }, i + 1 < queue.length)
+      }, i + 1 < queue.length, i + 1 === queue.length)
     }
     next(0)
   })
@@ -2830,7 +2851,7 @@ function tryIds(ids, run) {
 /** Если кэш знал только один ролик и он умер — один раз переискиваем, уже без мёртвых. */
 async function withFallback(artist, title, run, prio = YT_PRIO_PLAY, videoId = null, publishing = false, deadline = Infinity) {
   if (videoId) return new Promise((resolve, reject) => run(videoId, (err, value) => err ? reject(err) : resolve(value)))
-  const attempt = selection => tryIds([selection.id, ...(selection.alt || [])], (id, done, more) => {
+  const attempt = selection => tryIds([selection.id, ...(selection.alt || [])], (id, done, more, allowNonMusic) => {
     run(id, (err, value) => {
       // Только завершённая запись файла меняет выбор, не извлечение ссылки.
       if (!err && publishing && id !== selection.id) {
@@ -2839,7 +2860,7 @@ async function withFallback(artist, title, run, prio = YT_PRIO_PLAY, videoId = n
         if (winner && current?.id === selection.id) rememberResolve(artist, title, winner)
       }
       done(err, value)
-    }, more)
+    }, more, allowNonMusic)
   })
   const hit = await ytPick(artist, title, prio, deadline)
   try {
@@ -2875,7 +2896,7 @@ class NotMusicError extends Error {
 }
 
 /** Ссылка на аудио + расширение. Сначала android, при отказе — клиент по умолчанию. */
-function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null, deadline = Infinity, clientOpt = '') {
+function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null, deadline = Infinity, clientOpt = '', allowNonMusic = false) {
   // Формат задаёт CLI; живой процесс всегда берёт bestaudio m4a — этого достаточно
   // для воспроизведения и для «экономного» качества тоже (это тот же поток).
   function extractFailureCode(err) {
@@ -2922,7 +2943,7 @@ function ytExtractUrl(id, fmt, prio = YT_PRIO_PLAY, videoId = null, queue = null
     // висело 13 python-процессов. Один запрос вместо двух решил и то, и другое.
     // Автор может опубликовать музыку в People & Blogs. Метка отсеивает
     // случайные совпадения при поиске, но не отменяет явный выбор ролика.
-    if (id !== videoId && Array.isArray(r.categories) && r.categories.length && !isMusicCategory(r.categories)) {
+    if (!allowNonMusic && id !== videoId && Array.isArray(r.categories) && r.categories.length && !isMusicCategory(r.categories)) {
       throw new NotMusicError(id)
     }
     if (queue) queue.started = true
@@ -2980,8 +3001,8 @@ function rememberUrl(artist, title, url, videoId, id = videoId, headers = null) 
 }
 
 function ytDirect(artist, title, prio = YT_PRIO_PLAY, videoId = null) {
-  return withFallback(artist, title, (id, done) => {
-    ytExtractUrl(id, 'bestaudio[ext=m4a]/bestaudio', prio, videoId)
+  return withFallback(artist, title, (id, done, _more, allowNonMusic) => {
+    ytExtractUrl(id, 'bestaudio[ext=m4a]/bestaudio', prio, videoId, null, Infinity, '', allowNonMusic)
       .then((x) => { rememberUrl(artist, title, x.url, videoId, id, x.headers); done(null, x.url) }, (e) => done(e))
   }, prio, videoId)
 }
@@ -3206,7 +3227,7 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
   const expired = () => Object.assign(new Error('Истёк срок запуска'), { code: 'YT_QUEUE_EXPIRED', budgetExpired: true })
   const queue = videoId && !warm ? { waiters: 0, started: false, expired: false } : null
   let previousEnd = tSearch, attemptNo = 0
-  const job = withFallback(artist, title, (id, complete, hasAlternative) => {
+  const job = withFallback(artist, title, (id, complete, hasAlternative, allowNonMusic) => {
     const attemptStart = Date.now()
     if (attemptStart >= expires) return complete(expired())
     const done = (err, value) => {
@@ -3277,7 +3298,7 @@ function ytDownload(artist, title, out, quality, prio = YT_PRIO_PLAY, sink = nul
     const extractUrl = (client = '') => {
       const t = Date.now()
       const extractUntil = typeof ytExtractDeadline === 'function' ? ytExtractDeadline(prio, Date.now(), expires) : (prio >= 5 ? Math.max(expires, Date.now() + directBudget) : expires)
-      return ytExtractUrl(id, ytFormat(quality), prio, videoId, queue, extractUntil, client).then((x) => {
+      return ytExtractUrl(id, ytFormat(quality), prio, videoId, queue, extractUntil, client, allowNonMusic).then((x) => {
         if (Date.now() >= expires) throw expired()
         activeHeaders = x.headers || null
         webmMeta = x.webm ? { ...x.webm, headers: x.webm.headers || activeHeaders } : undefined
@@ -6015,7 +6036,7 @@ async function resolveSeedVector(artist, title, opts = {}) {
   // SoundCloud: звук уже есть — качаем через собственный /sc-audio и эмбеддим.
   if (scUrl) {
     try {
-      const vec = await embedFromUrl('http://127.0.0.1:4540/sc-audio?u=' + encodeURIComponent(scUrl), 'soundcloud')
+      const vec = await embedFromUrl('http://127.0.0.1:' + PORT + '/sc-audio?u=' + encodeURIComponent(scUrl), 'soundcloud')
       rememberSeedVec(key, vec, 'sc', 'soundcloud', artist, title)
       return { vec, source: 'soundcloud', cached: false }
     } catch { /* SC не отдал — падаем на превью ниже */ }
@@ -6037,7 +6058,7 @@ async function resolveSeedVector(artist, title, opts = {}) {
   if (!preview) return null
 
   // Эмбеддер не ходит по TLS к CDN напрямую: превью отдаём через собственный прокси.
-  const proxied = 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(preview)
+  const proxied = 'http://127.0.0.1:' + PORT + '/audio?u=' + encodeURIComponent(preview)
   const vec = await embedFromUrl(proxied, src)
   rememberSeedVec(key, vec, 'preview', src, artist, title)
   return { vec, source: src, cached: false }
@@ -6048,18 +6069,30 @@ async function resolveSeedVector(artist, title, opts = {}) {
  * Вынесено из resolveSeedVector, потому что источников звука теперь два.
  */
 async function embedFromUrl(url, srcTag) {
-  // Это действие пользователя, а не фон: снимаем паузу, иначе /embed ответит 503.
-  try { await fetch('http://127.0.0.1:8090/resume', { method: 'POST', signal: AbortSignal.timeout(3000) }); globalThis.__embedderPaused = false } catch { /* эмбеддер не поднят */ }
-  const er = await fetch('http://127.0.0.1:8090/embed', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url }),
-    signal: AbortSignal.timeout(180000),
+  // Держим блокировку на оба запроса (resume → embed): фоновый таймер паузы
+  // не вклинится между ними и не получит 503.
+  return withEmbedderLock(async () => {
+    globalThis.__embedInFlight = (globalThis.__embedInFlight || 0) + 1
+    try {
+      // Это действие пользователя, а не фон: снимаем паузу, иначе /embed ответит 503.
+      try {
+        const rr = await fetch(EMBED_URL + '/resume', { method: 'POST', signal: AbortSignal.timeout(3000) })
+        if (rr.ok) globalThis.__embedderPaused = false
+      } catch { /* эмбеддер не поднят */ }
+      const er = await fetch(EMBED_URL + '/embed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+        signal: AbortSignal.timeout(180000),
+      })
+      if (!er.ok) throw new Error('эмбеддер: ' + er.status + ' (' + srcTag + ')')
+      const body = await er.json()
+      if (!Array.isArray(body.vec) || !body.vec.length) throw new Error('пустой вектор')
+      return body.vec
+    } finally {
+      globalThis.__embedInFlight = Math.max(0, (globalThis.__embedInFlight || 1) - 1)
+    }
   })
-  if (!er.ok) throw new Error('эмбеддер: ' + er.status + ' (' + srcTag + ')')
-  const body = await er.json()
-  if (!Array.isArray(body.vec) || !body.vec.length) throw new Error('пустой вектор')
-  return body.vec
 }
 
 if (url.pathname === '/seed-vector') {
@@ -6280,11 +6313,19 @@ if (url.pathname === '/wave') {
     const seedTitle = (url.searchParams.get('seedTitle') || '').trim()
     const seedScUrl = (url.searchParams.get('scUrl') || '').trim()
     let seedVec = null
-    if (!url.searchParams.get('seed') && seedArtist && seedTitle) {
+    const seedRequested = Boolean(!url.searchParams.get('seed') && seedArtist && seedTitle)
+    if (seedRequested) {
       try {
         const hit = await resolveSeedVector(seedArtist, seedTitle, { scUrl: seedScUrl, duration: Number(url.searchParams.get('seedDuration')) || Number(url.searchParams.get('duration')) || 0 })
         if (hit && hit.vec) seedVec = Float32Array.from(hit.vec)
-      } catch { seedVec = null }
+        else console.error('[wave] seed vector: нет превью для «' + seedArtist + ' — ' + seedTitle + '»')
+      } catch (e) {
+        seedVec = null
+        console.error('[wave] seed vector: «' + seedArtist + ' — ' + seedTitle + '»: ' + String((e && e.message) || e))
+      }
+      // Не подменяем «волну по треку» личным профилем: иначе вместо русского
+      // трека приходит сплошной фонк, и человек думает, что волна по треку врёт.
+      if (!seedVec) return json(res, 200, { results: [], error: 'не удалось определить вектор трека', degraded: 'seed' })
     }
     const genres = (url.searchParams.get('genre') || '').trim() || null
     const salt = Number(url.searchParams.get('salt')) || 0

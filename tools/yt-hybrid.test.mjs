@@ -291,6 +291,21 @@ test('People & Blogs is rejected for automatic matching, not for explicit YouTub
   const extract = vm.runInContext(section('class NotMusicError', 'function rememberUrl(')+'\nytExtractUrl',ctx)
   await assert.rejects(extract('yhLEPbWvOJE','m4a',0),{code:'NOT_MUSIC'})
   assert.equal((await extract('yhLEPbWvOJE','m4a',0,'yhLEPbWvOJE')).url,'selected')
+  // Последний кандидат без альтернатив: не-музыкальная метка не должна оставлять трек без звука.
+  assert.equal((await extract('yhLEPbWvOJE','m4a',0,null,null,Infinity,'',true)).url,'selected')
+})
+
+test('NOT_MUSIC: последний кандидат получает разрешение играть не-музыкальную метку',async()=>{
+  const ctx = context()
+  const tryIds = vm.runInContext(section('const YT_TRY_MAX =', 'async function withFallback(')+'\ntryIds',ctx)
+  const seen = []
+  const value = await tryIds(['music-candidate','indie-upload'], (id, done, more, allowNonMusic) => {
+    seen.push([id, more, allowNonMusic])
+    if (id === 'music-candidate') return done(Object.assign(new Error('busy'), { code: 'ESLOWNODE' }))
+    done(null, { id, allowNonMusic })
+  })
+  assert.deepEqual(seen, [['music-candidate', true, false], ['indie-upload', false, true]])
+  assert.deepEqual(value, { id: 'indie-upload', allowNonMusic: true })
 })
 
 for (const fail of [false,true]) test(`cold stream rejected: refresh same ID and forget failed URL (fail=${fail})`, async()=>{
