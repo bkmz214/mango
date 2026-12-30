@@ -49,7 +49,8 @@ for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave
   let preparationRequests = 0
   const firstLookups = []
   const firstRefills = []
-  const unsafeAudio = []
+  const fallbackAudio = []
+  let firstRequestId
   const likeQueue = scenario === 'like queue'
   let seedRequests = 0
   const refill = scenario === 'local delayed refill'
@@ -177,6 +178,9 @@ for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave
       if (m.method !== 'Fetch.requestPaused') return
       const { requestId, request } = m.params
       const u = new URL(request.url)
+      if (firstWave && u.pathname === '/onboarding/choice' && request.postData) {
+        try { firstRequestId = JSON.parse(request.postData).requestId } catch { /* ignore */ }
+      }
       if (scenario === 'offline layout' && (u.hostname !== '127.0.0.1' || ['/wave','/mix','/stream-url','/yt-url','/yt-audio'].includes(u.pathname))) errors.push(`Unexpected offline request: ${u.origin}${u.pathname}`)
       // Leave only A's playback requests pending until the browser closes the test tab.
       if (silent && request.method !== 'OPTIONS' && u.origin === 'http://127.0.0.1:4540' &&
@@ -275,8 +279,8 @@ for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave
       let body = { ok: true, results: [] }
       if (firstWave && u.pathname === '/onboarding/status') body = { done: refineOwn }
       if (firstWave && u.pathname === '/onboarding/clusters') body = { clusters: [{ id: 1, name: 'Fixture Genre', label: 'Fixture Genre', count: 24 }] }
-      if (firstWave && u.pathname === '/onboarding/progress') body = { running: false, saved: true }
-      if (firstWave && request.method === 'GET' && ['/yt-audio', '/yt-url', '/yt-warm'].includes(u.pathname) && !u.searchParams.has('exactRecording')) unsafeAudio.push(u.pathname)
+      if (firstWave && u.pathname === '/onboarding/progress') body = { running: false, saved: true, requestId: firstRequestId }
+      if (firstWave && request.method === 'GET' && ['/yt-audio', '/yt-url', '/yt-warm'].includes(u.pathname) && !u.searchParams.has('exactRecording')) fallbackAudio.push(u.pathname)
       if (manualFallback && u.pathname === '/history') body.results = [{ artist: 'Fixture', title: 'Selected', ...(localFirst ? { source: 'catalog' } : {}), duration: 12, preview: 'https://fixture.invalid/preview.wav' }]
       if (cold && u.pathname === '/config' && request.method === 'GET') {
         await blockedB
@@ -584,7 +588,10 @@ for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave
       assert.equal(await evaluate(`(() => { const el = document.querySelector('.onb-add input'); if (!el) return false; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, 'Fixture'); el.dispatchEvent(new Event('input', { bubbles: true })); return true })()`), true)
       await press('Далее')
       await press('Собрать волну')
-      await until(() => evaluate('!document.querySelector(".onb-title")'), 'wizard closed')
+      await until(() => evaluate('!document.querySelector(".onb-title")'), 'wizard closed').catch(async error => {
+        const text = await evaluate('document.body.innerText.slice(0, 600)').catch(() => '')
+        throw new Error(`${error.message}: text=${JSON.stringify(text)} errors=${JSON.stringify(errors).slice(0, 600)} firstLookups=${JSON.stringify(firstLookups)} fallback=${JSON.stringify(fallbackAudio)}`)
+      })
       if (refineOwn) {
         assert.equal(await evaluate(`localStorage.getItem('mango.waveScope')`), 'own')
         return
@@ -614,8 +621,8 @@ for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave
       assert.deepEqual(firstLookups, [], 'no playback before the user starts the wave')
       await press('Включить')
       if (allUnavailable) {
-        await until(async () => firstLookups.length >= 3 || await evaluate(`document.body.innerText.includes('Не удалось запустить записи подряд')`), 'player stops or attempts a third source')
-        assert.deepEqual(firstLookups, [['A', '1'], ['B', '1']], 'one Play must not drain the queue')
+        await until(() => evaluate(`document.body.innerText.includes('Три записи подряд не запустились')`), 'player stops after three unavailable recordings')
+        assert.deepEqual(firstLookups, [['A', '1'], ['B', '1'], ['C', '1']], 'one Play stops after three failed recordings')
         return
       }
       await until(() => evaluate(`document.querySelector('.landscape-play')?.getAttribute('aria-busy') === 'true'`), 'play button shows loading')
@@ -629,7 +636,9 @@ for (const scenario of (process.env.MANGO_TEST_FIRST_WAVE === '1' ? ['first wave
       assert.ok(firstRefills.length > 0)
       assert.ok(firstRefills.every(flag => flag === '1'), JSON.stringify(firstRefills))
       assert.ok(firstLookups.some(([title, strict]) => title === 'D' && strict === '1'))
-      assert.deepEqual(unsafeAudio, [])
+      assert.ok(firstLookups.every(([, strict]) => strict === '1'), 'Yandex lookup must stay exact while confirming identity')
+      assert.ok(fallbackAudio.length > 0 && fallbackAudio.every(path => path === '/yt-audio'),
+        'unconfirmed onboarding recordings fall back only to the normal file pipeline')
       return
     }
     const label = failedStart ? 'Только новое' : recovery || local ? 'Только моё' : 'Включить'

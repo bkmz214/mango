@@ -58,17 +58,34 @@ it.each(['auto', 'manual', 'exhausted'] as const)('первая волна: от
   await screen.findByRole('heading', { name: 'First recommendation' })
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Играть$/ })) })
   const audio = document.querySelector('audio')!
+  // Подтверждённой записи нет — плеер обязан уйти в обычный YouTube-резолв
+  // без exactRecording=1, иначе каталог без длительностей вообще не играет.
+  const fallbackTo = (title: string) => waitFor(() => {
+    expect(audio.src).toContain('/yt-audio')
+    expect(audio.src).toContain('title=' + encodeURIComponent(title))
+    expect(audio.src).not.toContain('exactRecording=1')
+  })
   if (manual) {
     await waitFor(() => expect(audio.src).toContain('/fixture.wav'))
     const row = screen.getByRole('button', { name: 'Все версии: Second recommendation' }).closest('.track')!
     await act(async () => { fireEvent.click(row) })
+    await fallbackTo('Second recommendation')
+    await act(async () => { fireEvent.error(audio) })
     await screen.findByText(/Не удалось открыть выбранную запись/)
     expect(screen.getByRole('heading', { name: 'Second recommendation' })).toBeTruthy()
     expect(screen.getByRole('button', { name: /^Играть$/ })).toBeTruthy()
   } else if (mode === 'exhausted') {
+    for (const title of ['First recommendation', 'Second recommendation', 'Third recommendation']) {
+      await fallbackTo(title)
+      await act(async () => { fireEvent.error(audio) })
+    }
     await screen.findByText(/Три записи подряд не запустились/)
     expect(screen.getByRole('button', { name: /^Играть$/ })).toBeTruthy()
   } else {
+    await fallbackTo('First recommendation')
+    await act(async () => { fireEvent.error(audio) })
+    await fallbackTo('Second recommendation')
+    await act(async () => { fireEvent.error(audio) })
     await waitFor(() => expect(audio.src).toContain('/fixture.wav'))
     expect(screen.getByRole('heading', { name: 'Third recommendation' })).toBeTruthy()
   }

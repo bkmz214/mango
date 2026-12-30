@@ -1617,7 +1617,7 @@ export default function App2() {
     for (let i = idx + 1; i < Math.min(idx + 4, queue.length); i++) {
       const it = queue[i]
       if (it?.songId || !it?.title) continue
-      if (!it.exactRecording || videoOf(it)) hubWarm(it.artist || '', it.title, videoOf(it)).catch(() => {})
+      hubWarm(it.artist || '', it.title, videoOf(it)).catch(() => {})
     }
     // Первый клик раньше всегда был холодным: грелись только СЛЕДУЮЩИЕ треки,
     // а тот, по которому человек кликнет, — нет. Замер 2026-12-12 на холодном
@@ -1626,7 +1626,7 @@ export default function App2() {
     // к моменту клика файл уже на диске и играет за 0.02 с.
     if (!playing) {
       const cur = queue[idx]
-      if (cur && !cur.songId && cur.title && (!cur.exactRecording || videoOf(cur))) hubWarm(cur.artist || '', cur.title, videoOf(cur)).catch(() => {})
+      if (cur && !cur.songId && cur.title) hubWarm(cur.artist || '', cur.title, videoOf(cur)).catch(() => {})
     }
   }, [queue, idx, playing, offline])
 
@@ -1717,7 +1717,11 @@ export default function App2() {
     void hubPlaybackTrace(launch.trace, stage)
   }
   function recordingFile(item: Item) {
-    return hubAudioUrl(item.artist, item.title, quality, videoOf(item)) + (item.exactRecording ? '&exactRecording=1' : '')
+    const yt = videoOf(item)
+    // exactRecording имеет смысл только для уже подтверждённого ролика.
+    // Каталожный трек без ytId сначала проверяется через /stream-url, а если
+    // точной записи там нет — идёт обычным путём через YouTube-резолвер.
+    return hubAudioUrl(item.artist, item.title, quality, yt) + (item.exactRecording && yt ? '&exactRecording=1' : '')
   }
   function tracedFile(item: Item) {
     const file = recordingFile(item)
@@ -2275,7 +2279,7 @@ export default function App2() {
     const tag = current.key + '>' + next.key
     if (warmedPairs.current.has(tag)) return
     warmedPairs.current.add(tag)
-    if (!next.exactRecording || videoOf(next)) hubWarm(next.artist, next.title, videoOf(next), quality).catch(() => {})
+    hubWarm(next.artist, next.title, videoOf(next), quality).catch(() => {})
   }, [pos >= 10, playing, offline, current, idx, queue, shuffleOn, repeat, quality])
 
   const blockedSource = offline && !!current && !current.songId
@@ -2407,7 +2411,7 @@ export default function App2() {
         // качает тот же трек на 180 КБ/с. Стрим на 29 КБ/с не набирает буфер,
         // зависает и падает на 30-секундное превью. Файл качается один раз и
         // потом играет с диска мгновенно, а /yt-warm готовит следующие треки.
-        if (!url && (current.exactRecording ? videoOf(current) : current.artist || videoOf(current)) && current.title) {
+        if (!url && (current.artist || videoOf(current)) && current.title) {
           const retry = manualRetry.current === current.key
           manualRetry.current = ''
           if (!ytLaunch.current || retry) {
@@ -2420,10 +2424,6 @@ export default function App2() {
           // Дальше — прямой стрим только как запасной путь: он быстрее отдаёт
           // первые байты, но на медленном канале обрывается.
           streamFallbackRef.current = current.key
-        }
-        if (!url && current.exactRecording) {
-          if (!cancel) failAudio('Не удалось подтвердить запись')
-          return
         }
         // Превью в волне/станциях не играем вообще; вне их — только если недоступны и artist, и YouTube.
         if (!url && current.preview && !stationModeRef.current && !waveQueue && !waitingForSelection() && explicitPick.current !== current.key) {
