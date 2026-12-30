@@ -67,7 +67,7 @@ import { createUnplayableStore } from './unplayable-wave.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto, deferSkipped } from './wave-local.mjs'
 import { backfillGenreTags, styleAnchors, styleTagForGenre } from './genre-styles.mjs'
-import { buildTasteSeeds, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare } from './wave-online.mjs'
+import { buildTasteSeeds, canonicalArtist, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare } from './wave-online.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
 import { buildWaveLadder } from './wave-ladder.mjs'
@@ -4712,10 +4712,11 @@ function onlineSeedsForTaste(db, events, choice) {
   const out = []
   const seen = new Set()
   const addArtist = (name, weight, source, style) => {
-    const key = String(name || '').trim().toLowerCase()
+    const value = canonicalArtist(name)
+    const key = String(value || '').trim().toLowerCase()
     if (!key || seen.has(key) || out.length >= 14) return
     seen.add(key)
-    out.push({ kind: 'artist', value: String(name).trim(), weight, source, style: style || null })
+    out.push({ kind: 'artist', value: String(value).trim(), weight, source, style: style || null })
   }
   for (const s of base) {
     if (s.kind === 'artist') { addArtist(s.value, s.weight, s.source, null); continue }
@@ -5197,7 +5198,10 @@ if (url.pathname === '/onboarding/choice' && req.method === 'POST') {
       const db = getCatalog()
       // Снимок центроидов выбранных кластеров: id k-means плавают при росте каталога.
       const tags = resolveChoiceTags(db, input)
-      let choiceInput = { clusterIds: Array.isArray(input.clusterIds) ? input.clusterIds.slice(0,5) : [], artists: Array.isArray(input.artists) ? input.artists.filter(a => typeof a === 'string' && a.trim()).slice(0,32) : [], trackIds: input.trackIds, likedIds: input.likedIds, playlistIds: input.playlistIds, ...(tags.length ? { tags } : {}) }
+      // «Мэдкид»/«Медкид» → madk1d, «Пошлая Моли» → Пошлая Молли: iTunes знает
+      // артистов только под каноническими именами. Сводим написание сразу при
+      // сохранении выбора, чтобы и профиль, и онлайн-радио искали одного и того же.
+      let choiceInput = { clusterIds: Array.isArray(input.clusterIds) ? input.clusterIds.slice(0,5) : [], artists: Array.isArray(input.artists) ? [...new Set(input.artists.filter(a => typeof a === 'string' && a.trim()).map(canonicalArtist))].slice(0,32) : [], trackIds: input.trackIds, likedIds: input.likedIds, playlistIds: input.playlistIds, ...(tags.length ? { tags } : {}) }
       if (db && choiceInput.clusterIds.length) {
         try {
           const chosen = new Set(choiceInput.clusterIds.map(Number))

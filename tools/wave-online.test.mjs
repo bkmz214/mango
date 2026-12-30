@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   buildTasteSeeds, onlineSignature, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem,
-  selectOnline, blendOnlineIntoWave, onlineSlotPositions, onlineShare, splitArtistName, isHolidayTitle,
+  selectOnline, blendOnlineIntoWave, onlineSlotPositions, onlineShare, splitArtistName, isHolidayTitle, canonicalArtist,
 } from './wave-online.mjs'
 
 const track = (id, artist, title, extra = {}) => ({
@@ -15,6 +15,29 @@ test('splitArtistName: составной кредит делится на от�
   assert.ok(splitArtistName('NUEKI & TOLCHONOV').includes('NUEKI'))
   assert.ok(splitArtistName('Artist One feat. Artist Two').includes('Artist Two'))
   assert.deepEqual(splitArtistName(''), [])
+})
+
+test('canonicalArtist: кириллические написания сводятся к каноническому имени', () => {
+  assert.equal(canonicalArtist('Мэдкид'), 'madk1d')
+  assert.equal(canonicalArtist('  медкид '), 'madk1d')
+  assert.equal(canonicalArtist('Мед Кид'), 'madk1d')
+  assert.equal(canonicalArtist('Пошлая Моли'), 'Пошлая Молли')
+  assert.equal(canonicalArtist('poshlaya moly'), 'Пошлая Молли')
+  assert.equal(canonicalArtist('Miles Davis'), 'Miles Davis')
+  assert.equal(canonicalArtist(''), '')
+})
+
+test('buildTasteSeeds: алиас из онбординга и истории даёт канонического артиста', () => {
+  const fromChoice = buildTasteSeeds({ choice: { artists: ['Мэдкид'], tags: [] }, events: [] })
+  assert.deepEqual(fromChoice.map((s) => s.value), ['madk1d'])
+  const fromHistory = buildTasteSeeds({
+    choice: null,
+    events: [{ type: 'like', artist: 'медкид', title: 'питер паркер', ts: 1000 }],
+    now: 1000,
+  })
+  assert.equal(fromHistory.length, 1)
+  assert.equal(fromHistory[0].source, 'history')
+  assert.equal(fromHistory[0].value, 'madk1d')
 })
 
 test('buildTasteSeeds: артисты и стили онбординга + история, без дублей', () => {

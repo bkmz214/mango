@@ -21,6 +21,24 @@ const DAY = 86400000
 
 export const ONLINE_TTL_MS = 6 * 3600 * 1000
 
+// Кириллические и «неправильные» написания артистов, которых нет в каталоге:
+// человек вписывает имя по-русски, а iTunes знает исполнителя только под его
+// стилизованным ником. Сводим такие варианты к каноническому имени, чтобы
+// работали и онлайн-поиск, и сборка профиля онбординга.
+export const ARTIST_ALIASES = new Map([
+  ['madk1d', 'madk1d'], ['madkid', 'madk1d'], ['medkid', 'madk1d'],
+  ['мэдкид', 'madk1d'], ['медкид', 'madk1d'], ['мэд кид', 'madk1d'], ['мед кид', 'madk1d'],
+  ['пошлая молли', 'Пошлая Молли'], ['пошлая моли', 'Пошлая Молли'],
+  ['poshlaya molly', 'Пошлая Молли'], ['poshlaya moli', 'Пошлая Молли'], ['poshlaya moly', 'Пошлая Молли'],
+])
+
+export function canonicalArtist(name) {
+  const raw = String(name || '').trim().replace(/\s+/g, ' ')
+  if (!raw) return raw
+  const key = raw.toLowerCase().replace(/ё/g, 'е')
+  return ARTIST_ALIASES.get(key) || raw
+}
+
 // Праздничные хиты (рождественские синглы, «Jingle Bells», «Sleigh Ride»)
 // iTunes подмешивает в выдачу любого артиста круглый год. В персональное
 // радио они попадают как случайный шум, поэтому в отбор не идут.
@@ -56,7 +74,7 @@ export function buildTasteSeeds({ choice, events = [], now = Date.now(), limit =
     list.push(seed)
   }
   for (const raw of (choice && choice.artists) || []) {
-    const full = String(raw || '').trim()
+    const full = canonicalArtist(raw)
     if (!full) continue
     // «ICEGERGERT, A-THIS 52» iTunes не найдёт целиком — ищем каждого по отдельности.
     for (const part of splitArtistName(full)) add(artists, { kind: 'artist', value: part, weight: 3, source: 'onboarding' })
@@ -78,7 +96,7 @@ export function buildTasteSeeds({ choice, events = [], now = Date.now(), limit =
     const key = normArtist(e.artist)
     if (!key || seen.has('artist:' + key)) continue
     scores.set(key, (scores.get(key) || 0) + w)
-    names.set(key, e.artist)
+    names.set(key, canonicalArtist(e.artist))
   }
   const top = [...scores.entries()].filter(([, w]) => w > 0).sort((a, b) => b[1] - a[1]).slice(0, 4)
   for (const [key] of top) add(history, { kind: 'artist', value: names.get(key), weight: 2, source: 'history' })
