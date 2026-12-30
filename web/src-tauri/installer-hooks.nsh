@@ -20,6 +20,13 @@ Var MangoRemoveProfile
   !ifmacrodef MangoCleanupGpu
     !insertmacro MangoCleanupGpu
   !endif
+  ; Полная очистка внутренних папок (кэши, rollback, старые бэкапы, webview).
+  ; Только standalone uninstall с подтверждённой галочкой; при /UPDATE сюда не попадаем.
+  ${If} $MangoRemoveProfile == "1"
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    nsExec::Exec '"$INSTDIR\mango-hub.exe" --uninstall-cleanup'
+    Pop $0
+  ${EndIf}
 !macroend
 
 ; Missing, inaccessible or redirected directories must stop cleanup.

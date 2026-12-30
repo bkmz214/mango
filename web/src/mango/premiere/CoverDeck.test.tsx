@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
+import { hubImg } from '../../api'
 import { CoverDeck } from './PremiereShell'
 
 afterEach(cleanup)
@@ -9,8 +10,12 @@ it('рисует реальные обложки и добивает недос�
     <CoverDeck covers={['https://img/one.jpg', 'https://img/two.jpg']} limit={4} layout="hero" />,
   )
   const images = Array.from(container.querySelectorAll('img'))
-  expect(images.map((img) => img.getAttribute('src'))).toEqual(['https://img/one.jpg', 'https://img/two.jpg'])
+  expect(images.map((img) => img.getAttribute('src'))).toEqual([
+    hubImg('https://img/one.jpg'),
+    hubImg('https://img/two.jpg'),
+  ])
   expect(container.querySelectorAll('.pr-proc')).toHaveLength(2)
+  expect(container.querySelectorAll('.pr-proc-note')).toHaveLength(2)
   expect(container.querySelectorAll('.pr-cover')).toHaveLength(4)
 })
 
@@ -23,4 +28,5 @@ it('заменяет битую обложку процедурным фоном
   fireEvent.error(img)
   expect(container.querySelector('img')).toBeNull()
   expect(container.querySelectorAll('.pr-proc')).toHaveLength(1)
+  expect(container.querySelector('.pr-proc-note svg')).not.toBeNull()
 })

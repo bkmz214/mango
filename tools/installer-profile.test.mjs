@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 
 const project = fileURLToPath(new URL('../web/src-tauri/', import.meta.url))
-const target = path.join(project, 'target')
+// В рабочих деревьях target может быть junction на общий кэш сборки.
+fs.mkdirSync(path.join(project, 'target'), { recursive: true })
+const target = fs.realpathSync(path.join(project, 'target'))
 const owned = ['history.json', 'listen.json', 'searches.json', 'config.json', 'navidrome.toml',
   'navidrome.db', 'navidrome.db-wal', 'catalog.db', 'catalog-playlists.json', 'taste-onboarding.json', 'analysis-mode']
 
@@ -65,7 +67,11 @@ for (const mode of ['confirm', 'decline', 'default', 'update', 'silent', 'passiv
       .replaceAll('$APPDATA', () => '$EXEDIR\\roaming')
       .replaceAll('$TEMP', () => '$EXEDIR\\temp')
       .replace(/^\s*MessageBox .*IDYES mango_confirmed.*$/m, ['confirm', 'junction', 'nested', 'both', 'upgrade', 'update', 'silent', 'passive'].includes(mode) ? '  Goto mango_confirmed' : '  Nop')
-    assert.doesNotMatch(hooks.replace('${AndIf} $EXEDIR != $INSTDIR', ''), /\$(LOCALAPPDATA|APPDATA|PROFILE|INSTDIR|TEMP)|\b(RMDir|MessageBox)\b/i)
+    const safeHooks = hooks
+      .replace('${AndIf} $EXEDIR != $INSTDIR', '')
+      .replaceAll('$INSTDIR\\mango-hub.exe', '<hub>')
+      .replaceAll('$INSTDIR\\${MAINBINARYNAME}.exe', '<main>')
+    assert.doesNotMatch(safeHooks, /\$(LOCALAPPDATA|APPDATA|PROFILE|INSTDIR|TEMP)|\b(RMDir|MessageBox)\b/i)
     const script = `Unicode true
 RequestExecutionLevel user
 Name "Mango test"
@@ -100,7 +106,7 @@ Function .onInit
  StrCpy $MangoRemoveGpu ${Number(['gpu','both','silent','update','passive'].includes(mode))}
  StrCpy $R9 "not checked"
  !insertmacro NSIS_HOOK_PREUNINSTALL
- StrCmp $R9 "${['gpu','both'].includes(mode)?'checked':'not checked'}" +3
+ StrCmp $R9 "${['gpu','both','confirm','junction','nested'].includes(mode)?'checked':'not checked'}" +3
  SetErrorLevel 8
  Quit
  StrCmp $DeleteAppDataCheckboxState 0 +3
@@ -126,15 +132,23 @@ SilentInstall silent
 !include FileFunc.nsh
 Section
  \${GetParameters} $0
- FileOpen $1 "$EXEDIR\\\\called" w
+ FileOpen $1 "$EXEDIR\\\\called-$0.txt" w
  FileWrite $1 "$0"
  FileClose $1
 SectionEnd` })
     execFileSync(compiler, ['/V2', '/INPUTCHARSET', 'UTF8', '-'], { ...opts, input: script })
     execFileSync(path.join(wd, 'check.exe'), mode === 'silent' ? ['/S'] : [], { ...opts, timeout: 45000 })
-    const called = path.join(app, 'called')
-    assert.equal(fs.existsSync(called), ['gpu','both'].includes(mode))
-    if (fs.existsSync(called)) assert.equal(fs.readFileSync(called, 'utf8'), '--gpu-cleanup-remove')
+    const expectedCalls = {
+      confirm: ['--uninstall-cleanup'],
+      junction: ['--uninstall-cleanup'],
+      nested: ['--uninstall-cleanup'],
+      gpu: ['--gpu-cleanup-remove'],
+      both: ['--gpu-cleanup-remove', '--uninstall-cleanup'],
+    }[mode] || []
+    const calls = fs.existsSync(app) ? fs.readdirSync(app)
+      .filter(name => name.startsWith('called-') && name.endsWith('.txt'))
+      .map(name => name.slice('called-'.length, -'.txt'.length)) : []
+    assert.deepEqual(calls, expectedCalls)
     for (const name of keep) assert.equal(fs.readFileSync(path.join(data, name), 'utf8'), 'sentinel')
     for (const folder of fallback) {
       const level = path.join(wd, folder, 'EBWebView/Default/Local Storage/leveldb')

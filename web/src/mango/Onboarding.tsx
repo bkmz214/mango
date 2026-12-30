@@ -4,7 +4,7 @@ import './onboarding.css';
 import './premiere/premiere.css';
 import SelectMenu from './SelectMenu';
 import ProfileBackup from './ProfileBackup';
-import { hubCall, ymLogin, ymStatus } from '../api';
+import { hubCall, hubImg, ymLogin, ymStatus } from '../api';
 import { previewYandex, transferYandex } from './yandexTransfer';
 import { CoverDeck, PremiereBackdrop, PremiereCheckIcon, PremiereChipRow, PremiereDock, PremiereTopbar } from './premiere/PremiereShell';
 import { pickDeckCovers } from './premiere/premiereCovers';
@@ -603,7 +603,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                         const on = selected.includes(choice);
                         const disabled = !on && selected.length >= MAX_CLUSTERS;
                         const tone = genreTone(c.label);
-                        const cover = c.cover_url;
+                        const cover = c.cover_url ? hubImg(c.cover_url) : null;
                         return (
                           <button
                             type="button"
@@ -616,6 +616,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                             style={{ '--tone': tone } as CSSProperties}
                           >
                             <span className={`pr-tile-art ${cover ? 'has-cover' : 'proc'}`} style={{ '--tone': tone } as CSSProperties}>
+                              <span className="pr-tile-note" aria-hidden="true"><Music2 strokeWidth={1.5} /></span>
                               {cover && (
                                 <img
                                   src={cover}

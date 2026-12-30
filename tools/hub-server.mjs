@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import './gpu-cleanup-cli.mjs'
+import './uninstall-cleanup-cli.mjs'
 import { gpuCleanup, checkCuda } from './gpu-cleanup.mjs'
 import { updateDiscord } from './discord-presence.mjs'
 import { jobs as youtubeJobs, preview as previewYoutube } from './yt-preview.mjs'

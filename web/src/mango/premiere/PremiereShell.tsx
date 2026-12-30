@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react'
-import { ArrowLeft, ArrowRight, Check, Search, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Music2, Search, X } from 'lucide-react'
+import { hubImg } from '../../api'
 
 export type PremiereStep = 1 | 2 | 3 | null
 export type WaveVariant = 'hero' | 'quiet' | 'center'
@@ -118,6 +119,15 @@ export function PremiereTopbar({
 }
 
 /** Декоративные обложки: реальные URL из данных или процедурный фон. */
+function displayCover(url: string): string {
+  if (!/^https?:\/\//i.test(url)) return url
+  try {
+    const parsed = new URL(url)
+    if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') return url
+  } catch { return url }
+  return hubImg(url)
+}
+
 export function CoverDeck({
   covers,
   limit,
@@ -148,14 +158,16 @@ export function CoverDeck({
           <div key={slot} className={`pr-cover pr-cover-${slot}`}>
             {showImage && url ? (
               <img
-                src={url}
+                src={displayCover(url)}
                 alt=""
                 draggable={false}
                 decoding="async"
                 onError={() => setFailed((prev) => (prev[url] ? prev : { ...prev, [url]: true }))}
               />
             ) : (
-              <span className={`pr-proc pr-proc-${(i % 5) + 1}`} />
+              <span className={`pr-proc pr-proc-${(i % 5) + 1}`}>
+                <span className="pr-proc-note" aria-hidden="true"><Music2 strokeWidth={1.35} /></span>
+              </span>
             )}
           </div>
         )

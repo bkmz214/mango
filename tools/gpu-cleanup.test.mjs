@@ -44,6 +44,17 @@ test('uninstall preview counts ONNX weights and cleanup preserves neighboring da
   assert.deepEqual(fs.readdirSync(dir),['keep.txt'])
   assert.equal(fs.readFileSync(path.join(data,'catalog-playlists.json'),'utf8'),'[]')
 })
+test('uninstall counts and removes legacy ONNX copy from install dir, including verification marker', t=>{
+  const {root}=fixture(t)
+  const legacy=path.join(root,'embedder','models')
+  fs.mkdirSync(legacy,{recursive:true})
+  for(const name of ['audio.onnx','audio.onnx.data','.verified-v1','keep.txt']) fs.writeFileSync(path.join(legacy,name),'fixture')
+  const res=gpuCleanup(root,{weights:true,legacyModels:true})
+  assert.equal(res.weightsMb,5)
+  assert.ok(fs.existsSync(path.join(legacy,'audio.onnx')))
+  gpuCleanup(root,{remove:true,weights:true,legacyModels:true})
+  assert.deepEqual(fs.readdirSync(legacy),['keep.txt'])
+})
 test('importing torch alone is not proof of CUDA',()=>{
   assert.throws(()=>checkCuda('2.8 False'),/CUDA/)
   assert.throws(()=>checkCuda(''),/CUDA/)

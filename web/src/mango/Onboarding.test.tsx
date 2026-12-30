@@ -3,7 +3,13 @@ import { it, expect, vi, afterEach } from 'vitest'
 import Onboarding from './Onboarding'
 import { hubCall, ymLogin, ymStatus } from '../api'
 
-vi.mock('../api', () => ({hubCall: vi.fn(), ymStatus: vi.fn(async () => ({authed:true,state:'ok'})), ymLogin:vi.fn(), createPlaylist:async () => ({playlist:{id:'new'}})}))
+vi.mock('../api', () => ({
+  hubCall: vi.fn(),
+  hubImg: (u?: string) => u ? 'http://127.0.0.1:4540/img?u=' + encodeURIComponent(u) : '',
+  ymStatus: vi.fn(async () => ({authed:true,state:'ok'})),
+  ymLogin: vi.fn(),
+  createPlaylist: async () => ({playlist:{id:'new'}}),
+}))
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 vi.mock('./FirstRunHardware',()=>({default:({onContinue}:{onContinue:()=>void})=><button onClick={onContinue}>Продолжить на процессоре</button>}))
@@ -378,7 +384,7 @@ it('старт: две равные карточки выбора, реальн�
   expect(choices[0].querySelector('.pr-btn-primary')).toBeNull()
   expect(choices[1].querySelector('.pr-btn-primary')).toBeNull()
   expect(screen.queryByRole('button', { name: /Восстановить профиль из \.mango/ })).toBeNull()
-  await waitFor(() => expect(container.querySelector('.pr-deck-hero img')?.getAttribute('src')).toBe('https://img/synth.jpg'))
+  await waitFor(() => expect(container.querySelector('.pr-deck-hero img')?.getAttribute('src')).toBe('http://127.0.0.1:4540/img?u=https%3A%2F%2Fimg%2Fsynth.jpg'))
   expect(container.querySelectorAll('.pr-deck-hero .pr-cover')).toHaveLength(5)
   expect(container.querySelectorAll('.pr-deck-hero .pr-proc').length).toBeGreaterThan(0)
   fireEvent.click(screen.getByRole('button', { name: /Пропустить и слушать/ }))
@@ -468,7 +474,11 @@ it('финал «Премьеры»: обложки выбранного жан�
   expect(screen.getByText('Сохраняем твой выбор…')).toBeTruthy()
   expect(container.querySelectorAll('.pr-deck-finale .pr-cover')).toHaveLength(4)
   const imgs = Array.from(container.querySelectorAll('.pr-deck-finale img')).map(i => i.getAttribute('src'))
-  expect(imgs).toEqual(['https://img/synth.jpg', 'https://img/jazz.jpg', 'https://img/rock.jpg'])
+  expect(imgs).toEqual([
+    'http://127.0.0.1:4540/img?u=https%3A%2F%2Fimg%2Fsynth.jpg',
+    'http://127.0.0.1:4540/img?u=https%3A%2F%2Fimg%2Fjazz.jpg',
+    'http://127.0.0.1:4540/img?u=https%3A%2F%2Fimg%2Frock.jpg',
+  ])
   expect(container.querySelectorAll('.pr-deck-finale .pr-proc')).toHaveLength(1)
   fireEvent.click(screen.getByRole('button', { name: /Перейти в приложение/ }))
   expect(done).toHaveBeenCalledWith(null)
