@@ -750,23 +750,6 @@ export function hubMarkWaveUnplayable(artist: string, title: string): Promise<bo
   }
 }
 
-/**
- * Сообщает хабу, видно ли окно, играет ли музыка и были ли действия за
- * последние 90 с. По этому сигналу хаб не греет треки и не считает каталог
- * в простое (свёрнутое окно или пауза). Ошибки глотаем: это не данные плеера.
- */
-export function hubActivity(state: { hidden: boolean; playing: boolean; active: boolean }): void {
-  try {
-    const body = JSON.stringify(state)
-    const t = (window as any).__TAURI__
-    if (t?.core?.invoke) {
-      void Promise.resolve(t.core.invoke('hub_post', { url: HUB_BASE + '/activity', body })).catch(() => {})
-    } else {
-      void fetch(HUB_BASE + '/activity', { method: 'POST', body, keepalive: true }).catch(() => {})
-    }
-  } catch { /* хаб недоступен — не критично */ }
-}
-
 export type MixItem = { artist: string; title: string; songId?: string; file?: string; cover?: string; id?: string; score: number; reason: string }
 export type MixResult = { ready: boolean; evidence: number; results: MixItem[] }
 
