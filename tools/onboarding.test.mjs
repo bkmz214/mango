@@ -7,9 +7,11 @@ import { openCatalog, setVector, upsertTrack } from './catalog.mjs';
 import {
   buildClusters,
   buildOnboardingProfile,
+  buildStyleTiles,
   kmeansVectors,
   readChoice,
   saveChoice,
+  STYLE_COVER_OVERRIDES,
 } from './onboarding.mjs';
 
 function vec(parts) {
@@ -129,6 +131,27 @@ test('buildClusters ограничивает samples через perCluster', (t)
   const db = tempDb(t, rows);
   const clusters = buildClusters(db, { k: 2, perCluster: 2 });
   for (const c of clusters) assert.ok(c.samples.length <= 2);
+});
+
+test('buildStyleTiles: «Фонк» получает курируемую обложку, остальные теги — обложку из треков', (t) => {
+  const rows = [
+    { artist: 'Kids Music Now', title: 'BARNEY THEME SONG (PHONK)', tag: 'phonk', cover_url: 'https://cover/barney.jpg', vec: vec([1, 0, 0]) },
+    { artist: 'Maurizzle & Obbley', title: 'Phonk', tag: 'phonk', cover_url: 'https://cover/phonk.jpg', vec: vec([1, 0.1, 0]) },
+    { artist: 'Portwave', title: 'Shadow Lady', tag: 'phonk', cover_url: 'https://cover/lady.jpg', vec: vec([1, 0.2, 0]) },
+    { artist: 'Кто-то', title: 'Джаз', tag: 'jazz', cover_url: 'https://cover/jazz.jpg', vec: vec([0, 1, 0]) },
+  ];
+  const db = tempDb(t, rows);
+  const tiles = buildStyleTiles(db, { minCount: 1, limit: 60 });
+  const phonk = tiles.find((c) => c.tag === 'phonk');
+  const jazz = tiles.find((c) => c.tag === 'jazz');
+  assert.ok(phonk);
+  assert.equal(phonk.cover_url, STYLE_COVER_OVERRIDES.phonk);
+  assert.notEqual(phonk.cover_url, 'https://cover/barney.jpg');
+  assert.equal(jazz.cover_url, 'https://cover/jazz.jpg');
+  // Все курируемые обложки — валидные https-URL, а не пустые строки.
+  for (const [tag, url] of Object.entries(STYLE_COVER_OVERRIDES)) {
+    assert.match(url, /^https:\/\//, `обложка ${tag}`);
+  }
 });
 
 test('точное совпадение импортированной записи и больший вес лайка', async t => {

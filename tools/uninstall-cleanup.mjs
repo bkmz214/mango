@@ -18,9 +18,19 @@ const APP_FILES = [
 ]
 const DATA_DIRS = ['tmp', 'rollback', 'cache', 'artwork', 'covers', 'plugins', 'webview']
 const OLD_ROOT_DIRS = ['before-204-', 'migration-', 'recovery-', 'test-']
-const PRE_ONBOARDING = /^pre-onboarding-wave-\d+$/
+// Встречаются оба формата: старый числовой id и дата-время (wave-20261230-122114).
+const PRE_ONBOARDING = /^pre-onboarding-wave-\d+(?:-\d+)?$/
 const UPDATE_BACKUP_DIR = /^before-update-\d+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.local$/i
 const SNAPSHOT_FILE = /^before-(?:restore|update)-\d{19}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.mango$/i
+// Временные папки старого updater'а Tauri: Mango Music-2.0.36-updater-QnkVrb.
+const TEMP_UPDATER = /^Mango Music-\d+\.\d+\.\d+-updater-[A-Za-z0-9]+$/
+// Runtime-хвосты в папке установки (создаются при запуске, а не установщиком).
+// Остальные файлы установки удаляет сам NSIS-деинсталлятор.
+const INSTALL_RUNTIME_DIRS = ['__pycache__']
+const INSTALL_RUNTIME_FILES = [
+  'navidrome-seed.db-shm', 'navidrome-seed.db-wal',
+  'catalog-seed.db-shm', 'catalog-seed.db-wal',
+]
 
 function realDir(p) {
   try {
@@ -143,11 +153,18 @@ function cleanRoot(root) {
   try { if (realDir(root) && !fs.readdirSync(root).length) fs.rmdirSync(root) } catch { /* ignore */ }
 }
 
+function cleanInstall(installDir) {
+  if (!realDir(installDir)) return
+  for (const name of INSTALL_RUNTIME_DIRS) removeAt(installDir, name)
+  for (const name of INSTALL_RUNTIME_FILES) removeAt(installDir, name)
+  pruneEmpty(installDir)
+}
+
 /**
  * Очистка при удалении приложения (только после явного подтверждения
  * «Также удалить данные профиля»). Обновление сюда не попадает.
  */
-export function cleanupUninstall({ localBase, appData, temp } = {}) {
+export function cleanupUninstall({ localBase, appData, temp, installDir } = {}) {
   const roots = []
   if (localBase) {
     const localRoot = safeDir(localBase, 'MangoMusic')
@@ -161,6 +178,8 @@ export function cleanupUninstall({ localBase, appData, temp } = {}) {
   }
   if (temp) {
     if (safeDir(temp, 'MangoMusic-webview')) removeAt(temp, 'MangoMusic-webview')
+    removeMatchingDirs(temp, TEMP_UPDATER, removeEntry)
   }
+  cleanInstall(installDir)
   return { ok: true, roots: roots.map(root => path.basename(root)) }
 }

@@ -44,6 +44,7 @@ test('удаляет внутренние папки и файлы Mango, сох
   write(path.join(data, 'mango-crash.log'))
   write(path.join(root, 'runtime/navidrome.exe'))
   write(path.join(root, 'backups/pre-onboarding-wave-1798640000/mango-hub.exe'))
+  write(path.join(root, 'backups/pre-onboarding-wave-20261230-122114/mango-hub.exe'))
   write(path.join(root, 'before-204-20261224-021419/config.json'))
   write(path.join(root, 'migration-1798052958291/original/x'))
   write(path.join(root, 'recovery-20261224-005130/catalog.db'))
@@ -59,6 +60,7 @@ test('удаляет внутренние папки и файлы Mango, сох
   write(path.join(data, `restore-backups/${snap.replace('update', 'restore')}`), 'manual')
   write(path.join(local, 'com.bkmz214.mangomusic/EBWebView/Default/Cache/x'))
   write(path.join(temp, 'MangoMusic-webview/EBWebView/Default/Cache/y'))
+  write(path.join(temp, 'Mango Music-2.0.36-updater-QnkVrb/mango-hub.exe'))
   write(path.join(roaming, 'MangoMusic/data/history.json'))
   write(path.join(roaming, 'MangoMusic/data/tmp/a'))
   write(path.join(roaming, 'MangoMusic/data/unknown.json'), 'sentinel')
@@ -70,11 +72,13 @@ test('удаляет внутренние папки и файлы Mango, сох
   for (const gone of [
     data + '/history.json', data + '/config.json', data + '/artist-graph.json',
     data + '/mango-crash.log', root + '/runtime', root + '/backups/pre-onboarding-wave-1798640000',
+    root + '/backups/pre-onboarding-wave-20261230-122114',
     root + '/before-204-20261224-021419', root + '/migration-1798052958291',
     root + '/recovery-20261224-005130', root + '/test-20261224-005130',
     data + '/tmp', data + '/rollback', data + '/cache', data + '/artwork', data + '/covers',
     data + '/plugins', data + '/webview', generated, data + `/update-backups/${snap}`,
     local + '/com.bkmz214.mangomusic', temp + '/MangoMusic-webview',
+    temp + '/Mango Music-2.0.36-updater-QnkVrb',
     roaming + '/MangoMusic/data/history.json', roaming + '/MangoMusic/data/tmp',
   ]) {
     assert.equal(fs.existsSync(gone), false, 'удалён ' + gone)
@@ -112,4 +116,38 @@ test('пустой профиль удаляется целиком, данны�
   assert.equal(fs.existsSync(root), false)
   assert.equal(fs.existsSync(local + '/com.bkmz214.mangomusic'), false)
   assert.equal(fs.existsSync(roaming + '/MangoMusic'), false)
+})
+
+test('чистит runtime-хвосты в папке установки, не трогая установленные и чужие файлы', t => {
+  const { wd, local } = fixture(t)
+  const install = path.join(wd, 'install')
+  write(path.join(install, 'mango-hub.exe'), 'exe')
+  write(path.join(install, 'navidrome-seed.db'), 'seed')
+  write(path.join(install, 'navidrome-seed.db-shm'), 'shm')
+  write(path.join(install, 'navidrome-seed.db-wal'), 'wal')
+  write(path.join(install, 'catalog-seed.db-shm'), 'shm')
+  write(path.join(install, '__pycache__/yt-extract.cpython-313.pyc'), 'pyc')
+  write(path.join(install, 'keep.txt'), 'user')
+  cleanupUninstall({ localBase: local, installDir: install })
+  assert.equal(fs.existsSync(path.join(install, 'mango-hub.exe')), true)
+  assert.equal(fs.existsSync(path.join(install, 'navidrome-seed.db')), true)
+  assert.equal(fs.existsSync(path.join(install, 'keep.txt')), true)
+  assert.equal(fs.existsSync(path.join(install, 'navidrome-seed.db-shm')), false)
+  assert.equal(fs.existsSync(path.join(install, 'navidrome-seed.db-wal')), false)
+  assert.equal(fs.existsSync(path.join(install, 'catalog-seed.db-shm')), false)
+  assert.equal(fs.existsSync(path.join(install, '__pycache__')), false)
+})
+
+test('ссылка вместо __pycache__ в папке установки не ведёт к удалению снаружи', t => {
+  const { wd, local } = fixture(t)
+  const install = path.join(wd, 'install')
+  const outside = path.join(wd, 'outside')
+  write(path.join(outside, 'keep.txt'), 'sentinel')
+  fs.mkdirSync(install, { recursive: true })
+  fs.symlinkSync(outside, path.join(install, '__pycache__'), 'junction')
+  fs.symlinkSync(outside, path.join(install, 'navidrome-seed.db-shm'), 'junction')
+  cleanupUninstall({ localBase: local, installDir: install })
+  assert.equal(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8'), 'sentinel')
+  assert.equal(fs.existsSync(path.join(install, '__pycache__')), true)
+  assert.equal(fs.existsSync(path.join(install, 'navidrome-seed.db-shm')), true)
 })

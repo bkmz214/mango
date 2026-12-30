@@ -257,6 +257,29 @@ function topCover(members) {
   return best;
 }
 
+// Курируемые обложки плиток стилей. Каталог seeding-ом iTunes часто кладёт
+// в тег случайный/неподходящий релиз (у «Фонка» topCover брал «BARNEY THEME
+// SONG (PHONK)», у «Хауса» — Beach House, у «Глитча» — Taylor Swift, у
+// «Транса» — Quavo). Для заметных и проблемных плиток задаём обложку явно;
+// остальные теги продолжают выбирать обложку из своих треков через topCover.
+export const STYLE_COVER_OVERRIDES = {
+  'hip hop': 'https://is1-ssl.mzstatic.com/image/thumb/Music112/v4/ab/16/ef/ab16efe9-e7f1-66ec-021c-5592a23f0f9e/17UMGIM88793.rgb.jpg/600x600bb.jpg',
+  'trap': 'https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/e7/49/8f/e7498f65-df8f-bead-d6e3-2a8d4d642a79/886447235317.jpg/600x600bb.jpg',
+  'house': 'https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/fd/4a/77/fd4a77db-0ebc-d043-41a2-f32fa1bb0fb4/dj.qrikkdwj.jpg/600x600bb.jpg',
+  'techno': 'https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/57/e3/49/57e349a8-60cf-a137-0432-7f5973b87537/0617465009037.jpg/600x600bb.jpg',
+  phonk: 'https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/85/a0/3e/85a03e42-4dc8-cda4-2b1e-a439131fb1fb/5056686037224.png/600x600bb.jpg',
+  'trance': 'https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/5a/55/11/5a5511ea-0025-f9a4-b405-48955a21cd9f/8718522399817.png/600x600bb.jpg',
+  'jungle': 'https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/46/9e/0d/469e0d74-def9-01cd-078d-e747a5306377/190296759079.jpg/600x600bb.jpg',
+  'breakbeat': 'https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/96/8b/08/968b08e4-cb2b-54c2-32bb-dba77ad1c2ca/634904912161.png/600x600bb.jpg',
+  'glitch': 'https://is1-ssl.mzstatic.com/image/thumb/Music/4c/84/cd/mzi.cvnhtmiq.jpg/600x600bb.jpg',
+  'drum and bass': 'https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/44/f9/88/44f9888a-5085-5256-9605-c0d525316571/5060072303626.png/600x600bb.jpg',
+  'alt rock': 'https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/9c/f5/04/9cf50453-c311-5324-ffe3-805a811efd73/dj.besjjjpd.jpg/600x600bb.jpg',
+  'cloud rap': 'https://is1-ssl.mzstatic.com/image/thumb/Music114/v4/b8/e5/27/b8e527c8-aaf4-c7b7-5562-c479458ed7d9/886446092645.jpg/600x600bb.jpg',
+  'dubstep': 'https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/31/70/da/3170da66-9280-ccd2-1f97-57d8a1996f9e/075679970930.jpg/600x600bb.jpg',
+  'idm': 'https://is1-ssl.mzstatic.com/image/thumb/Features125/v4/b5/4c/c2/b54cc20d-03f5-f2c4-4a0d-9b51ad65af89/dj.txuslqgv.jpg/600x600bb.jpg',
+  'uptempo hardcore': 'https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/94/19/6d/94196dc1-586f-d355-18f2-0947b77d79d4/7300346291500.jpg/600x600bb.jpg',
+};
+
 function groupsFrom(rows, k, seed) {
   const { assign } = kmeansVectors(rows.map((r) => r.vec), k, { seed });
   const groups = new Map();
@@ -445,7 +468,7 @@ export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
   const tiles = [];
   for (const [tag, members] of groups) {
     if (members.length < floor) continue;
-    const cover = topCover(members);
+    const cover = STYLE_COVER_OVERRIDES[tag] || topCover(members);
     tiles.push({
       id: tagHash(tag),
       tag,
