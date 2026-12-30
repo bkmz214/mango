@@ -63,7 +63,7 @@ test('artistFatigue: свежий активный артист штрафует
   const hot = Array.from({ length: 5 }, () => ({ type: 'finish', artist: 'Hot', title: 'T', ts: now - 3600000 }));
   const old = [{ type: 'finish', artist: 'Old', title: 'T', ts: now - 30 * 24 * 3600000 }];
   const f = artistFatigue([...hot, ...old], now);
-  assert.equal(f.get('hot'), 0.15);
+  assert.equal(f.get('hot'), 0.119);
   assert.ok(!f.has('old') || f.get('old') < 0.002);
-  assert.equal(artistFatigue(feedbackEvents(hot, now), now).get('hot'), 0.15);
+  assert.equal(artistFatigue(feedbackEvents(hot, now), now).get('hot'), 0.119);
 });

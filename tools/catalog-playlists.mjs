@@ -15,9 +15,19 @@ export function storePath(file) {
 }
 
 export function readStore(file, strict = false) {
+  const p = storePath(file)
+  const cache = (globalThis.__catalogPlaylistsCache ||= new Map())
+  let stamp = 'missing'
   try {
-    const raw = JSON.parse(fs.readFileSync(storePath(file), 'utf8'))
-    if (raw && Array.isArray(raw.playlists)) return raw
+    const st = fs.statSync(p)
+    stamp = `${st.mtimeMs}:${st.size}`
+    const hit = cache.get(p)
+    if (hit && hit.stamp === stamp) return hit.value
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'))
+    if (raw && Array.isArray(raw.playlists)) {
+      cache.set(p, { stamp, value: raw })
+      return raw
+    }
     if (strict) throw new Error('Некорректный формат каталога плейлистов')
   } catch (e) { if (strict && e.code !== 'ENOENT') throw e }
   return { playlists: [] }
@@ -29,6 +39,7 @@ export function writeStore(store, file) {
   const tmp = p + '.tmp'
   fs.writeFileSync(tmp, JSON.stringify(store, null, 1))
   fs.renameSync(tmp, p)
+  globalThis.__catalogPlaylistsCache?.delete(p)
 }
 
 export function listPlaylists(file) {

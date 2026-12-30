@@ -44,6 +44,25 @@ it('просит у локальной библиотеки 1000 вместо 30
   expect(fetch.mock.calls[0][0]).toBe('http://localhost:4533/rest/getCoverArt?id=abc&size=1000&v=2')
 })
 
+it('не скачивает локальную обложку до появления карточки во вьюпорте', async () => {
+  let trigger: ((entries: Array<{ isIntersecting: boolean }>) => void) | null = null
+  class FakeIO {
+    constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) { trigger = cb }
+    observe() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('IntersectionObserver', FakeIO)
+  const fetch = vi.fn().mockResolvedValue({ ok: true, blob: async () => ({ size: 123, arrayBuffer: async () => new ArrayBuffer(0) }) })
+  vi.stubGlobal('fetch', fetch)
+  const src = api.coverUrl('lazy-album')
+  const { container } = render(<Cover src={src} fallback={<span>Ждём</span>} />)
+  expect(container.querySelector('.cover-lazy')).toBeTruthy()
+  expect(fetch).not.toHaveBeenCalled()
+  await waitFor(() => expect(trigger).toBeTypeOf('function'))
+  trigger!([{ isIntersecting: true }])
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith(src, expect.anything()))
+})
+
 it('старый импорт Яндекса: первая обложка, затем новая при обновлении', () => {
   const songs = [{id:'cat:ym:1', title:'New', cover:'first.jpg'}, {id:'cat:ym:2',title:'Old',cover:'last.jpg'}]
   const {container,rerender} = render(<Cover src={playlist} songs={songs} />)

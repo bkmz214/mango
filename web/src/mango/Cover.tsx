@@ -132,6 +132,7 @@ function Candidates({ urls, fallback, onWaveLoad, preview }: Props & { urls: str
 function Image({ src, fallback, skip, onWaveLoad, pending, ready }: Props & { src: string; skip: () => void; pending?: boolean; ready?: () => void }) {
   const [displayOnly, setDisplayOnly] = useState(false)
   const image = useRef<HTMLImageElement>(null)
+  const holder = useRef<HTMLSpanElement>(null)
   const painted = useRef<HTMLImageElement | null>(null)
   function paint(el: HTMLImageElement) {
     if (onWaveLoad && painted.current !== el) {
@@ -140,9 +141,23 @@ function Image({ src, fallback, skip, onWaveLoad, pending, ready }: Props & { sr
     }
   }
   const inspect = /\/getCoverArt(?:\.view)?\?|\/playlist-cover\?/i.test(src)
+  // fetch+blob для локальной обложки запускаем только когда карточка
+  // действительно близко к вьюпорту. В jsdom IntersectionObserver нет —
+  // там грузим сразу, чтобы тесты и SSR-подобные среды не ждали.
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined')
+  useEffect(() => {
+    if (visible || !inspect) return
+    const el = holder.current
+    if (!el || typeof IntersectionObserver === 'undefined') { setVisible(true); return }
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { setVisible(true); io.disconnect() }
+    }, { rootMargin: '200px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [visible, inspect])
   const [resolved, setResolved] = useState<string | null>(inspect ? '' : src)
   useEffect(() => {
-    if (!inspect) return
+    if (!inspect || !visible) return
     const abort = new AbortController()
     let objectUrl = ''
     async function check() {
@@ -165,13 +180,14 @@ function Image({ src, fallback, skip, onWaveLoad, pending, ready }: Props & { sr
       abort.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [src, inspect])
+  }, [src, inspect, visible])
   useEffect(() => { if (resolved === null) skip() }, [resolved, skip])
   const sample = onWaveLoad && !displayOnly
   useEffect(() => {
     const el = image.current
     if (el?.complete && el.naturalWidth) paint(el)
   }, [resolved, displayOnly, onWaveLoad])
+  if (inspect && !visible) return <span ref={holder} className="cover-lazy" aria-hidden="true" style={{ display: 'inline-block', width: '100%', height: '100%' }}>{fallback ?? null}</span>
   return resolved ? <img ref={image} key={displayOnly ? 'plain' : 'initial'} className="real-cover"
     crossOrigin={sample ? 'anonymous' : undefined} src={resolved} alt="" draggable={false}
     loading="lazy" decoding="async"

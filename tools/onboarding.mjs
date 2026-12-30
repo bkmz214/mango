@@ -746,7 +746,10 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistEx
 
   return {
     vec: vec.some((v) => v !== 0) ? vec : null,
-    evidence: clusterTrackCount + artistTrackCount + styleCount + recordCount,
+    // Единая шкала с buildProfile: вес явного выбора, а не число треков в
+    // выбранном жанре/артисте. Плитка «техно» на 5000 треков не должна значить
+    // больше 5000 прослушиваний и вечно перебивать последующее поведение.
+    evidence: usedClusters + (styleCount > 0 ? tags.length : 0) + artistsMatched + recordCount,
     clusters: usedClusters,
     artists: artistsMatched,
     styles: styleCount ? tags.length : 0,

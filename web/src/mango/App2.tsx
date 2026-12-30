@@ -1441,6 +1441,7 @@ export default function App2() {
   // Библиотека на 4700 строк не должна каждый раз монтировать все DOM-узлы.
   // Показываем первые 100, остальные — по кнопке.
   const [libShown, setLibShown] = useState(100)
+  useEffect(() => { setLibShown(100) }, [lib])
   // Отдельное состояние сбоя: «библиотека пустая» и «библиотека не отдалась»
   // не должны выглядеть одинаково (баг 2026-12-10: 0 треков без объяснения).
   const [libError, setLibError] = useState('')
@@ -1616,8 +1617,17 @@ export default function App2() {
   const [inTray, setInTray] = useState(false)
   const [playRequested, setPlaying] = useState(false)
   const playing = playRequested && !inTray
-  const [pos, setPos] = useState(0)
-  const openingAudio = playing && pos <= 0
+  // Позиция не живёт в состоянии корня: обновляем время/полосы напрямую через
+  // refs раз в секунду, а в state держим только два порога (старт и 10 с).
+  // Иначе setPos перерисовывал всё дерево (включая библиотеку) каждую секунду.
+  const posRef = useRef(0)
+  const [hasProgress, setHasProgress] = useState(false)
+  const [posPassed10, setPosPassed10] = useState(false)
+  const waveTimeRef = useRef<HTMLSpanElement | null>(null)
+  const waveSeekRef = useRef<HTMLDivElement | null>(null)
+  const playerTimeRef = useRef<HTMLSpanElement | null>(null)
+  const playerBarRef = useRef<HTMLDivElement | null>(null)
+  const openingAudio = playing && !hasProgress
   const openingAudioLabel = 'Загружаю трек — нажмите, чтобы отменить'
   // Позиция меняется 4 раза в секунду, а pos живёт в корне: каждое setPos
   // перерисовывало всё дерево, включая список до 4700 строк. На экране видна
@@ -2325,7 +2335,7 @@ export default function App2() {
   // Быстрое перелистывание сбрасывает pos до 10, поэтому закачки за пролистанными не идут.
   const warmedPairs = useRef<Set<string>>(new Set())
   useEffect(() => {
-    if (!playing || offline || !current || pos < 10 || shuffleOn || repeat === 'one') return
+    if (!playing || offline || !current || !posPassed10 || shuffleOn || repeat === 'one') return
     if (current.songId || current.scUrl || current.ymId) return
     const next = queue[idx + 1]
     if (!next || next.songId || next.scUrl || next.ymId) return
@@ -2333,7 +2343,7 @@ export default function App2() {
     if (warmedPairs.current.has(tag)) return
     warmedPairs.current.add(tag)
     hubWarm(next.artist, next.title, videoOf(next), quality).catch(() => {})
-  }, [pos >= 10, playing, offline, current, idx, queue, shuffleOn, repeat, quality])
+  }, [posPassed10, playing, offline, current, idx, queue, shuffleOn, repeat, quality])
 
   const blockedSource = offline && !!current && !current.songId
   useLayoutEffect(() => {
@@ -2378,7 +2388,9 @@ export default function App2() {
     // Остановить старый источник до ожидания громкости и адреса следующего.
     if (audio.current && !audio.current.paused) audio.current.pause()
     posSecRef.current = -1
-    setPos(0)
+    posRef.current = 0
+    setHasProgress(false)
+    setPosPassed10(false)
     setDur(0)
     srcKeyRef.current = ''
     previewRef.current = false
@@ -3153,7 +3165,31 @@ export default function App2() {
     const sec = Math.floor(Number(t) || 0)
     if (!force && sec === posSecRef.current) return
     posSecRef.current = sec
-    setPos(Number(t) || 0)
+    const value = Math.max(0, Number(t) || 0)
+    posRef.current = value
+    paintPos(value)
+    if (sec > 0 && !hasProgress) setHasProgress(true)
+    if (sec >= 10 && !posPassed10) setPosPassed10(true)
+  }
+
+  /** Обновить видимую позицию в DOM без setState корня. */
+  function paintPos(t: number) {
+    const total = dur || current?.duration || 0
+    if (waveTimeRef.current) waveTimeRef.current.textContent = current ? fmt(t) : fmt(0)
+    if (waveSeekRef.current) {
+      waveSeekRef.current.setAttribute('aria-valuenow', String(current && total ? Math.min(t, total) : 0))
+      const fill = waveSeekRef.current.querySelector('i') as HTMLElement | null
+      if (fill) fill.style.width = `${current && total ? Math.min(100, (t / total) * 100) : 0}%`
+    }
+    if (playerTimeRef.current) playerTimeRef.current.textContent = current ? fmt(t) : ''
+    if (playerBarRef.current) {
+      const p = total ? (t / total) * 100 : 0
+      playerBarRef.current.style.setProperty('--p', p + '%')
+      playerBarRef.current.setAttribute('aria-valuenow', String(Math.min(Math.round(t), Math.max(1, Math.round(total)))))
+      playerBarRef.current.setAttribute('aria-valuetext', fmt(t) + ' из ' + fmt(total))
+      const fill = playerBarRef.current.querySelector('i') as HTMLElement | null
+      if (fill) fill.style.width = total ? p + '%' : '0%'
+    }
   }
 
   function markStart(at: number) {
@@ -3754,7 +3790,12 @@ export default function App2() {
       // Локальную библиотеку и каталог спрашиваем параллельно и показываем сразу,
       // не дожидаясь перебора альтернатив и медленного поиска по YouTube.
       const localP = searchSongsDeep(q).catch(() => [])
-      const catalogP = hubSearch(q)
+      const catalogP = hubSearch(q, (rows) => {
+        if (rid !== searchReqRef.current) return
+        // Префиксный результат показываем сразу, пока полный поиск ещё идёт.
+        setResults(songsOnly([...popular, ...rows]))
+        setNote('Найдено треков: ' + rows.length)
+      })
       void catalogP.catch(() => {})
       const local = await localP
       if (rid !== searchReqRef.current) return
@@ -4580,6 +4621,19 @@ export default function App2() {
     const own = coverMap[coverKeyOf(it.artist, it.title)]
     return own ? { ...it, cover: own } : it
   }).filter((it) => !(hideAi && isAiItem(it))), [lib, coverMap, hideAi, isAiItem])
+  // Для «Похоже по звуку» ищем трек по названию через индекс, а не двумя
+  // findIndex по всей библиотеке на каждую строку при каждом рендере.
+  const simIndex = useMemo(() => {
+    const byTitle = new Map<string, number[]>()
+    libItems.forEach((it, i) => {
+      const key = normWords(it.title)
+      if (!key) return
+      const found = byTitle.get(key)
+      if (found) found.push(i)
+      else byTitle.set(key, [i])
+    })
+    return byTitle
+  }, [libItems])
   const searchLibrary = useMemo(() => new Map(libItems.filter(it => it.songId).map(it => [searchKey(it.artist, it.title), it])), [libItems])
   function sameLength(a?:number,b?:number) {
     return !a || !b || Math.abs(a-b)<=Math.max(5,Math.min(a,b)*0.08)
@@ -4961,8 +5015,8 @@ export default function App2() {
               </section>
 
               <div className="landscape-time">
-                <span>{fmt(current ? pos : 0)}</span>
-                <div className="landscape-seek" role="slider" aria-label="Позиция в волне" aria-disabled={!current || !dur} tabIndex={current && dur ? 0 : -1} aria-valuemin={0} aria-valuemax={Math.max(1, dur || featured?.duration || 0)} aria-valuenow={current && dur ? Math.min(pos, dur) : 0} onClick={current && dur ? seek : undefined} onKeyDown={current && dur ? seekKey : undefined}><i style={{width: `${current && dur ? Math.min(100, pos / dur * 100) : 0}%`}} /></div>
+                <span ref={waveTimeRef}>{fmt(current ? posRef.current : 0)}</span>
+                <div ref={waveSeekRef} className="landscape-seek" role="slider" aria-label="Позиция в волне" aria-disabled={!current || !dur} tabIndex={current && dur ? 0 : -1} aria-valuemin={0} aria-valuemax={Math.max(1, dur || featured?.duration || 0)} aria-valuenow={current && dur ? Math.min(posRef.current, dur) : 0} onClick={current && dur ? seek : undefined} onKeyDown={current && dur ? seekKey : undefined}><i style={{width: `${current && dur ? Math.min(100, posRef.current / dur * 100) : 0}%`}} /></div>
                 <span>{fmt(dur || featured?.duration || 0)}</span>
               </div>
               <details className="landscape-settings"><summary>Настроить волну</summary>
@@ -5269,8 +5323,9 @@ export default function App2() {
                   <div className="rail-head"><div className="rail-title">Похоже по звуку</div><div className="rail-more">{sim.length}</div></div>
                   {sim.map((s) => {
                     const tags = artistTags(s.artist)
-                    const si = libItems.findIndex((it) => normWords(it.title) === normWords(s.title) && artistTags(it.artist).some((x) => tags.includes(x)))
-                    const ri = si >= 0 ? si : libItems.findIndex((it) => normWords(it.title) === normWords(s.title))
+                    const candidates = simIndex.get(normWords(s.title)) || []
+                    const si = candidates.find((i) => artistTags(libItems[i].artist).some((x) => tags.includes(x))) ?? -1
+                    const ri = si >= 0 ? si : (candidates[0] ?? -1)
                     return (
                       <div key={'sim:' + s.artist + '|' + s.title} className="track" {...rowKeys(() => { if (ri >= 0) playItem(libItems, ri) })} onClick={() => { if (ri >= 0) playItem(libItems, ri) }} style={{ cursor: ri >= 0 ? 'pointer' : 'default', opacity: ri >= 0 ? 1 : 0.6 }}>
                         <div className="track-num">{Math.round(s.score * 100)}%</div>
@@ -5536,21 +5591,22 @@ export default function App2() {
             </button>
           </div>
           <div className="progress">
-            <span className="time">{current ? fmt(pos) : ''}</span>
+            <span className="time" ref={playerTimeRef}>{current ? fmt(posRef.current) : ''}</span>
             <div
+              ref={playerBarRef}
               className="bar"
               data-idle={current ? undefined : ''}
-              style={{ ['--p' as any]: (dur ? (pos / dur) * 100 : 0) + '%' }}
+              style={{ ['--p' as any]: (dur ? (posRef.current / dur) * 100 : 0) + '%' }}
               role="slider"
               tabIndex={0}
               aria-label="Позиция воспроизведения"
               aria-valuemin={0}
               aria-valuemax={Math.max(1, Math.round(dur || current?.duration || 0))}
-              aria-valuenow={Math.min(Math.round(pos), Math.max(1, Math.round(dur || current?.duration || 0)))}
-              aria-valuetext={fmt(pos) + ' из ' + fmt(dur || current?.duration)}
+              aria-valuenow={Math.min(Math.round(posRef.current), Math.max(1, Math.round(dur || current?.duration || 0)))}
+              aria-valuetext={fmt(posRef.current) + ' из ' + fmt(dur || current?.duration)}
               onClick={seek}
               onKeyDown={seekKey}
-            ><i style={{ width: dur ? (pos / dur) * 100 + '%' : '0%' }} /></div>
+            ><i style={{ width: dur ? (posRef.current / dur) * 100 + '%' : '0%' }} /></div>
             <span className="time">{current ? (dur || current.duration ? fmt(dur || current.duration) : '—:—') : ''}</span>
           </div>
         </div>

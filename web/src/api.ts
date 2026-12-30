@@ -791,6 +791,9 @@ async function healthSnapshot(): Promise<any | null> {
       healthCache = { at: Date.now(), value }
       return value
     } catch {
+      // Недоступный хаб кэшируем на ту же секунду: иначе hubHealth/hubSchema/
+      // hubServices делают по 2 попытки каждый на один тик (до 6 запросов).
+      healthCache = { at: Date.now(), value: null }
       return null
     } finally {
       healthFlight = null
@@ -803,7 +806,7 @@ export async function hubHealth(): Promise<boolean> {
   const j = await healthSnapshot()
   // Разбираем ответ, а не ищем подстроку: "ok":false тоже содержит "ok",
   // и заблокированный профиль выглядел бы здоровым.
-  return j && j.ok === true
+  return j?.ok === true
 }
 
 /**
@@ -834,9 +837,21 @@ export async function hubSchema(): Promise<{ version: number; supported: number;
  * массив: «хаб лёг» и «ничего не нашлось» — разные состояния, и человек должен
  * видеть разницу, а не «Введи название и нажми Enter» на сломанном хабе.
  */
-export async function hubSearch(q: string): Promise<HubMedia[]> {
+export async function hubSearch(q: string, onPartial?: (rows: HubMedia[]) => void): Promise<HubMedia[]> {
   const raw = await hubCall(withNoAi('/search?q=' + encodeURIComponent(q)))
-  return JSON.parse(raw).results ?? []
+  const parsed = JSON.parse(raw)
+  if (!parsed.partial) return parsed.results ?? []
+  // Сервер отдал свежий результат более короткого префикса, пока идёт
+  // полный поиск по дописанному запросу. Показываем его сразу, затем ждём
+  // точный ответ; если сеть упала — остаёмся с префиксом, а не с пустым экраном.
+  const partial: HubMedia[] = parsed.results ?? []
+  if (partial.length) onPartial?.(partial)
+  try {
+    const full = await hubCall(withNoAi('/search?q=' + encodeURIComponent(q) + '&refresh=1'))
+    return JSON.parse(full).results ?? partial
+  } catch {
+    return partial
+  }
 }
 
 /** Быстрые подсказки для выпадашки: один вариант запроса, мало источников. */

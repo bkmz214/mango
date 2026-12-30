@@ -16,7 +16,16 @@ const memo = new WeakMap(); // db -> { stamp, ids, dim, mat, invNorms, meta, mea
  * таблицы vectors (количество + максимальный track_id), поэтому новый трек виден
  * без перезапуска, а повторные запросы ничего не читают из БД.
  */
-export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
+export function matrixFor(db, opts = {}) {
+  const t0 = Date.now();
+  try {
+    return matrixForImpl(db, opts);
+  } finally {
+    globalThis.__perf?.record('matrixFor', Date.now() - t0);
+  }
+}
+
+function matrixForImpl(db, { maxAgeMs = 30000 } = {}) {
   const cached = memo.get(db);
   if (cached && Date.now() - cached.at < maxAgeMs) return cached;
   const info = db.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(track_id), 0) AS mx FROM vectors').get();
@@ -48,7 +57,7 @@ export function matrixFor(db, { maxAgeMs = 30000 } = {}) {
       mat = new Float32Array(new SharedArrayBuffer(info.n * dim * 4));
     }
     // Другой процесс успел добавить вектор между COUNT и SELECT.
-    if (n >= info.n) return matrixFor(db, { maxAgeMs: 0 });
+    if (n >= info.n) return matrixForImpl(db, { maxAgeMs: 0 });
     const src = new Float32Array(buf.buffer, buf.byteOffset, size);
     const off = n * dim;
     for (let k = 0; k < dim; k += 1) {

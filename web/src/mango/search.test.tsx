@@ -359,7 +359,7 @@ it('запускает запрос из истории с выбранным т
   fireEvent.change(input, { target: { value: '' } })
   fireEvent.click(screen.getByText('Моя история'))
   await screen.findByText('So Funk')
-  expect(api.hubSearch).toHaveBeenCalledWith('Моя история')
+  expect(api.hubSearch).toHaveBeenCalledWith('Моя история', expect.any(Function))
 })
 
 it('подсказка без Enter поднимает реальный запрос, без дубликата другого регистра', async () => {

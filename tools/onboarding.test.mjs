@@ -292,7 +292,7 @@ test('buildOnboardingProfile: снимок центроида переживае
   });
   assert.ok(withSnap.vec, 'снимок дал профиль без k-means');
   assert.equal(withSnap.clusters, 1);
-  assert.equal(withSnap.evidence, 2);
+  assert.equal(withSnap.evidence, 1);
   assert.ok(Math.abs(withSnap.vec[1] - 1) < 1e-5);
 });
 

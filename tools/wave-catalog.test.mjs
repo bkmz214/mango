@@ -377,3 +377,43 @@ test('skipPenalties сдвигают скипнутые ниже, но не уд
     db.close();
   }
 });
+
+test('weightScale старой истории ослабляет вклад события, а 0 исключает его', () => {
+  const db = freshDb('weight-scale');
+  try {
+    addTrack(db, 'Old', 'Song', [1, 0, 0]);
+    addTrack(db, 'New', 'Song', [0, 1, 0]);
+    const now = Date.now();
+    const p = buildProfile(db, [
+      { type: 'finish', artist: 'Old', title: 'Song', ts: now, weightScale: 0 },
+      { type: 'finish', artist: 'New', title: 'Song', ts: now, weightScale: 0.5 },
+    ], { now });
+    assert.equal(p.evidence, 0.5);
+    assert.ok(p.vec[1] > 0.9 && Math.abs(p.vec[0]) < 0.1, 'старое событие с нулевым весом не должно тянуть профиль');
+  } finally { db.close(); }
+});
+
+test('buildProfiles пересчитывается, когда вектор того же трека изменился', () => {
+  const db = freshDb('memo-vector-change');
+  try {
+    const id = addTrack(db, 'A', 'Song', [1, 0, 0]);
+    const events = [{ type: 'like', artist: 'A', title: 'Song', catalogId: id, ts: Date.now() }];
+    const first = buildProfiles(db, events, { maxProfiles: 2 });
+    setVector(db, id, [0, 1, 0], 'test');
+    const second = buildProfiles(db, events, { maxProfiles: 2 });
+    assert.ok(first.profiles[0].vec[0] > 0.9);
+    assert.ok(second.profiles[0].vec[1] > 0.9, 'кэш не должен отдавать старый вектор после setVector');
+  } finally { db.close(); }
+});
+
+test('холодный старт без профиля меняет выборку с солью, но воспроизводим при той же соли', () => {
+  const db = freshDb('cold-salt');
+  try {
+    for (let i = 0; i < 40; i++) addTrack(db, `Artist ${i}`, `Song ${i}`, [1, i / 40]);
+    const a = rankCatalog(db, { limit: 10, salt: 1 }).map((r) => r.id);
+    const b = rankCatalog(db, { limit: 10, salt: 1 }).map((r) => r.id);
+    const c = rankCatalog(db, { limit: 10, salt: 2 }).map((r) => r.id);
+    assert.deepEqual(a, b);
+    assert.notDeepEqual(a, c);
+  } finally { db.close(); }
+});

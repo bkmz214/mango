@@ -277,9 +277,8 @@ export function eventWeight(ev) {
   if (type === 'skip') {
     // Дослушал больше половины и переключил — это не скип, сигнала нет.
     if (ratio != null) return ratio >= 0.5 ? 0 : skipWeight(ev)
-    const pos = Number(ev.pos)
-    // без pos считаем скип ранним: сигнал есть, данных нет
-    if (Number.isFinite(pos) && pos >= SKIP_POS_SEC) return 0
+    // Нет ratio/dur — не гадаем по одному pos: старый поздний скип без
+    // длительности весил 0, хотя такой же скип с ratio=0.1 весил −0.05.
     return skipWeight(ev)
   }
   if (type === 'finish') {
@@ -371,6 +370,7 @@ export function skipPenalties(events, now = Date.now(), { decayDays = 14, window
 export function artistFatigue(events = [], now = Date.now(), prepared = null) {
   const last = new Map()
   const plays = new Map()
+  const playedTracks = new Map()
   const dayAgo = now - 24 * 60 * 60 * 1000
   for (const ev of prepared || feedbackEvents(events, now, false)) {
     if (!ev || eventWeight(ev) <= 0) continue
@@ -378,7 +378,13 @@ export function artistFatigue(events = [], now = Date.now(), prepared = null) {
     if (!key) continue
     const ts = Number(ev.ts) || 0
     if (ts > (last.get(key) || 0)) last.set(key, ts)
-    if (ev.type !== 'skip' && ts >= dayAgo) plays.set(key, (plays.get(key) || 0) + 1)
+    if (ev.type !== 'skip' && ts >= dayAgo) {
+      // like + finish одного трека — одно прослушивание, а не два.
+      const track = trackKey(ev.artist, ev.title)
+      let seen = playedTracks.get(key)
+      if (!seen) { seen = new Set(); playedTracks.set(key, seen) }
+      if (!seen.has(track)) { seen.add(track); plays.set(key, (plays.get(key) || 0) + 1) }
+    }
   }
   const out = new Map()
   for (const [key, ts] of last) {

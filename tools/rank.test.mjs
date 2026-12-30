@@ -76,8 +76,8 @@ test('annotateSkips: скип старше окна не усиливает св
 test('eventWeight: скип после половины — не сигнал', () => {
   assert.equal(eventWeight({ type: 'skip', ratio: 0.5 }), 0);
   assert.equal(eventWeight({ type: 'skip', ratio: 0.9 }), 0);
-  // без данных ведём себя как раньше: pos >= 30 c — не скип
-  assert.equal(eventWeight({ type: 'skip', pos: 45 }), 0);
+  // без ratio/dur не гадаем по одному pos: это такой же ранний скип, как ratio=0.1
+  assert.equal(eventWeight({ type: 'skip', pos: 45 }), skipWeight({ type: 'skip' }));
 });
 
 test('eventWeight: finish масштабируется долей, like — нет', () => {

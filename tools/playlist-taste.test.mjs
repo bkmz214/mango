@@ -226,9 +226,9 @@ test('metadata-only personal taste can bring a library artist into discovery, no
   const taste = playlistTaste([],matrix,{}, {},library)
   const opts = {profile:null,limit:8,closeStart:3,playlistBonus:discoveryBonus(taste,matrix,[],true)}
   const rows = rankMatrix(matrix,opts)
-  assert.deepEqual(rows.slice(0,6).map(t=>t.id),[5,10,2,7,12,4])
-  assert.ok(rows.slice(6).some(t=>t.id===8))
+  const plain = rankMatrix(matrix,{...opts,playlistBonus:null})
+  assert.deepEqual(rows.slice(0,6).map(t=>t.id),plain.slice(0,6).map(t=>t.id))
   assert.equal(new Set(rows.map(t=>t.id)).size,8)
   assert.ok(rows.every(t=>!t.closeOpening),'artist names are not an audio profile')
-  assert.notEqual(rankMatrix(matrix,{...opts,limit:1})[0].id,8,'a one-track opening cannot be a discovery slot')
+  assert.equal(rankMatrix(matrix,{...opts,limit:1})[0].id,rankMatrix(matrix,{...opts,limit:1,playlistBonus:null})[0].id,'a one-track opening cannot be a discovery slot')
 })

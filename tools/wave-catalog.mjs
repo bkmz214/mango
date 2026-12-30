@@ -143,7 +143,7 @@ function eventIndex(db) {
 // Векторы всех каталожных треков артиста нужны только для ручного дизлайка
 // артиста (scope:'artist'): раньше событие с пустым title не находило ни одного
 // вектора и не влияло на центр вкуса. Кэш по data_version/total_changes.
-function artistVectors(db, name) {
+function artistVectors(db, name, libVectors = null, seedVectors = null) {
   const key = artistGroupKey(name)
   if (!key) return []
   const version = db.prepare('PRAGMA data_version').get().data_version
@@ -165,7 +165,61 @@ function artistVectors(db, name) {
     cached = { version, changes, byKey }
     artistVectorIndexes.set(db, cached)
   }
-  return cached.byKey.get(key) || []
+  // Локальные и seed-треки не лежат в каталоге, но их векторы тоже должны
+  // участвовать в дизлайке артиста (scope:'artist').
+  const extra = [
+    ...(libVectorIndex(libVectors).byArtist.get(key) || []),
+    ...(seedVectorIndex(seedVectors).byArtist.get(key) || []),
+  ]
+  return (cached.byKey.get(key) || []).concat(extra)
+}
+
+const libVectorIndexes = new WeakMap();
+const seedVectorIndexes = new WeakMap();
+function libVectorIndex(source) {
+  const count = source && typeof source === 'object' ? Object.keys(source).length : 0;
+  const hit = source && typeof source === 'object' ? libVectorIndexes.get(source) : null;
+  if (hit && hit.count === count) return hit;
+  const byId = new Map();
+  const byKey = new Map();
+  const byArtist = new Map();
+  for (const [id, entry] of Object.entries(source || {})) {
+    if (!entry || !Array.isArray(entry.vec) || !entry.vec.length) continue;
+    const v = Float32Array.from(entry.vec);
+    byId.set(String(id), v);
+    if (entry.artist && entry.title) byKey.set(normalizeKey(entry.artist, entry.title), v);
+    const group = artistGroupKey(entry.artist || '');
+    if (group) {
+      const list = byArtist.get(group);
+      if (list) list.push(v);
+      else byArtist.set(group, [v]);
+    }
+  }
+  const value = { count, byId, byKey, byArtist };
+  if (source && typeof source === 'object') libVectorIndexes.set(source, value);
+  return value;
+}
+function seedVectorIndex(source) {
+  const count = source && typeof source === 'object' ? Object.keys(source).length : 0;
+  const hit = source && typeof source === 'object' ? seedVectorIndexes.get(source) : null;
+  if (hit && hit.count === count) return hit;
+  const byKey = new Map();
+  const byArtist = new Map();
+  for (const [key, entry] of Object.entries(source || {})) {
+    if (!entry || !Array.isArray(entry.vec) || !entry.vec.length) continue;
+    const v = Float32Array.from(entry.vec);
+    byKey.set(key, v);
+    const artist = entry.artist || String(key).split('|')[0];
+    const group = artistGroupKey(artist);
+    if (group) {
+      const list = byArtist.get(group);
+      if (list) list.push(v);
+      else byArtist.set(group, [v]);
+    }
+  }
+  const value = { count, byKey, byArtist };
+  if (source && typeof source === 'object') seedVectorIndexes.set(source, value);
+  return value;
 }
 
 function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVectors = null, seedVectors = null, session = false } = {}) {
@@ -178,30 +232,20 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
   }
   // Локальные треки (PC-загрузки, импорт из Яндекса) в каталог не попадают — их векторы
   // лежат в data/library-vectors.json, ключ — songId Navidrome. Ищем по songId, затем по artist+title.
-  const libById = new Map();
-  const libByKey = new Map();
-  for (const [id, entry] of Object.entries(libVectors || {})) {
-    if (!entry || !Array.isArray(entry.vec) || !entry.vec.length) continue;
-    const v = Float32Array.from(entry.vec);
-    libById.set(String(id), v);
-    if (entry.artist && entry.title) libByKey.set(normalizeKey(entry.artist, entry.title), v);
-  }
+  const { byId: libById, byKey: libByKey } = libVectorIndex(libVectors);
 
   // Треки, которых нет в каталоге: SoundCloud и всё, что эмбеддилось «на месте».
   // Векторы лежат в data/seed-vectors.json, ключ — normalizeKey(artist, title).
   // Без этого блока прослушивание SC-трека не влияло на профиль вообще: событие
   // есть, вектора нет, строка молча выбрасывалась.
-  const seedByKey = new Map();
-  for (const [key, entry] of Object.entries(seedVectors || {})) {
-    if (!entry || !Array.isArray(entry.vec) || !entry.vec.length) continue;
-    seedByKey.set(key, Float32Array.from(entry.vec));
-  }
+  const { byKey: seedByKey } = seedVectorIndex(seedVectors);
 
   const rows = [];
   const artists = new Map();
   // Скип, за которым было дослушивание, в профиль не идёт: человек трек принял.
   for (const ev of feedbackEvents(events, now, session)) {
-    const weight = eventWeight(ev);
+    const scale = Number.isFinite(Number(ev.weightScale)) ? Math.max(0, Math.min(1, Number(ev.weightScale))) : 1;
+    const weight = eventWeight(ev) * scale;
     if (!weight) continue;
     const ageDays = Math.max(0, (now - (ev.ts || now)) / DAY);
     const decay = Math.exp(-ageDays / decayDays);
@@ -209,7 +253,7 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
     // Размазываем его вес -2 по векторам треков артиста: центр вкуса
     // сдвигается от него, но один артист не переворачивает профиль.
     if (ev.type === 'dislike' && !String(ev.title || '').trim()) {
-      const vecs = artistVectors(db, ev.artist);
+      const vecs = artistVectors(db, ev.artist, libVectors, seedVectors);
       if (!vecs.length) continue;
       const share = weight / vecs.length;
       for (const vec of vecs) {
@@ -330,12 +374,36 @@ function aggregateRows(rows, dim, scales = null) {
 
 const round2 = (x) => Math.round(x * 100) / 100;
 
+const profileMemo = new WeakMap();
 export function buildProfile(db, events, opts = {}) {
-  const { rows, artists } = collectEvents(db, events, opts);
-  const dim = rows.length ? rows[0].vec.length : 0;
-  const { vec, evidence } = aggregateRows(rows, dim);
-  const topArtists = [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name);
-  return { vec, evidence: round2(evidence), topArtists };
+  const t0 = Date.now();
+  try {
+    const list = events || [];
+    let sig = 2166136261;
+    for (const ev of list) {
+      sig = Math.imul(sig ^ (Number(ev?.ts) || 0), 16777619);
+      sig = Math.imul(sig ^ String(ev?.type || '').length, 16777619);
+      sig = Math.imul(sig ^ (Number(ev?.weightScale ?? 1) * 1000), 16777619);
+    }
+    let dbStamp = 0;
+    try {
+      dbStamp = `${db.prepare('PRAGMA data_version').get().data_version}:${db.prepare('SELECT total_changes() AS n').get().n}`;
+    } catch { /* тестовый db без PRAGMA */ }
+    const seedCount = opts.seedVectors ? Object.keys(opts.seedVectors).length : 0;
+    const libCount = opts.libVectors ? Object.keys(opts.libVectors).length : 0;
+    const key = `${list.length}:${sig >>> 0}:${opts.decayDays || 21}:${opts.now || ''}:${seedCount}:${vectorSourceId(opts.seedVectors)}:${libCount}:${vectorSourceId(opts.libVectors)}:${dbStamp}`;
+    const memo = db && typeof db === 'object' ? profileMemo.get(db) : null;
+    if (memo && memo.key === key && Date.now() - memo.at < 60000) return memo.value;
+    const { rows, artists } = collectEvents(db, events, opts);
+    const dim = rows.length ? rows[0].vec.length : 0;
+    const { vec, evidence } = aggregateRows(rows, dim);
+    const topArtists = [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name);
+    const value = { vec, evidence: round2(evidence), topArtists };
+    if (db && typeof db === 'object') profileMemo.set(db, { key, at: Date.now(), value });
+    return value;
+  } finally {
+    globalThis.__perf?.record('buildProfile', Date.now() - t0);
+  }
 }
 
 /** Выборка событий с равномерным шагом: кластеры не нужно считать по всей истории. */
@@ -422,8 +490,16 @@ export function playlistDirections(rows = []) {
  * жанрам не значит ничего, а 3-5 центроидов дают каждому жанру своего кандидата.
  */
 const profilesMemo = new WeakMap(); // db -> { key, at, value }
+const vectorSourceIds = new WeakMap();
+let nextVectorSourceId = 1;
+function vectorSourceId(source) {
+  if (!source || typeof source !== 'object') return 0;
+  let id = vectorSourceIds.get(source);
+  if (!id) { id = nextVectorSourceId++; vectorSourceIds.set(source, id); }
+  return id;
+}
 
-export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, recentWindow = 30, ...opts } = {}) {
+function buildProfilesImpl(db, events, { maxProfiles = 8, minShare = 0.05, recentWindow = 30, ...opts } = {}) {
   // k-means пересчитывается на каждый запрос волны: на 81 событии это 47 мс, а на пределе
   // истории (5000 событий) выросло бы до секунд. Кэш по отпечатку журнала событий, TTL 60 с.
   const list = events || [];
@@ -431,7 +507,16 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
   // этого кэш мог отдать профиль, посчитанный до его появления.
   const seedCount = opts.seedVectors ? Object.keys(opts.seedVectors).length : 0;
   const libCount = opts.libVectors ? Object.keys(opts.libVectors).length : 0;
-  const memoKey = `${list.length}:${(list[list.length - 1] || {}).ts || 0}:${maxProfiles}:${minShare}:${opts.decayDays || 21}:${seedCount}:${libCount}`;
+  // Не только число ключей: замена/пересчёт существующего вектора при том же
+  // количестве должна сбрасывать кэш. loadLibVectors() отдаёт новый объект при
+  // изменении файла, поэтому id объекта ловит это без хеширования всех векторов.
+  const seedId = vectorSourceId(opts.seedVectors);
+  const libId = vectorSourceId(opts.libVectors);
+  let dbStamp = 0;
+  try {
+    dbStamp = `${db.prepare('PRAGMA data_version').get().data_version}:${db.prepare('SELECT total_changes() AS n').get().n}`;
+  } catch { /* тестовый/нестандартный db — без версии */ }
+  const memoKey = `${list.length}:${(list[list.length - 1] || {}).ts || 0}:${maxProfiles}:${minShare}:${opts.decayDays || 21}:${seedCount}:${seedId}:${libCount}:${libId}:${dbStamp}`;
   const memoHit = profilesMemo.get(db);
   if (memoHit && memoHit.key === memoKey && Date.now() - memoHit.at < 60000) return memoHit.value;
 
@@ -555,6 +640,15 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
   const value = { profiles: kept.length ? kept : merged.slice(0, 1), evidence: round2(totalNet), count: kept.length };
   profilesMemo.set(db, { key: memoKey, at: Date.now(), value });
   return value;
+}
+
+export function buildProfiles(db, events, opts = {}) {
+  const t0 = Date.now();
+  try {
+    return buildProfilesImpl(db, events, opts);
+  } finally {
+    globalThis.__perf?.record('buildProfiles', Date.now() - t0);
+  }
 }
 
 /** Радио от трека: вектор одного трека вместо профиля. */
@@ -693,6 +787,8 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       const quota = Math.max(1, Math.round(limit * CORE_GENRE_SHARE))
       const seen = new Set()
       const out = []
+      // Лимит артиста сквозной: core и rest — одна выдача, а не две.
+      const artistCounts = new Map()
       const corePart = rankBase(m, {
         profile, profiles, prior, limit: quota + seen.size, perArtist, excludeIds, reasonWhenEmpty,
         genres: coreList, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
@@ -702,7 +798,10 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       for (const item of corePart) {
         if (out.length >= quota) break
         if (seen.has(item.id)) continue
+        const ak = artistGroupKey(item.artist)
+        if (ak && (artistCounts.get(ak) || 0) >= perArtist) continue
         seen.add(item.id)
+        if (ak) artistCounts.set(ak, (artistCounts.get(ak) || 0) + 1)
         out.push(item)
       }
       if (out.length < limit) {
@@ -715,7 +814,10 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
         for (const item of rest) {
           if (out.length >= limit) break
           if (seen.has(item.id)) continue
+          const ak = artistGroupKey(item.artist)
+          if (ak && (artistCounts.get(ak) || 0) >= perArtist) continue
           seen.add(item.id)
+          if (ak) artistCounts.set(ak, (artistCounts.get(ak) || 0) + 1)
           out.push(item)
         }
       }
@@ -912,10 +1014,19 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
     // которой в каталоге на самом деле нет.
     // excludeIds обязателен и здесь: это последний рубеж лестницы деградации, и без
     // проверки он возвращал ровно то, что человек только что услышал или забанил.
+    // Соль и день дают стабильную на сессию/сутки, но не вечную выборку из одних
+    // и тех же первых id: раньше холодный старт всегда показывал один и тот же хвост.
+    const daySeed = Math.floor(Date.now() / 86400000)
+    const mixSeed = (Math.imul((Number(salt) || 0) ^ 0x9e3779b9, 2654435761) + Math.imul(daySeed, 40503)) >>> 0
+    const mixId = (id) => {
+      let h = Math.imul((Number(id) || 0) ^ mixSeed, 2654435761)
+      h ^= h >>> 16
+      return (h ^ (h >>> 13)) >>> 0
+    }
     return m.meta
       .map((row, i) => ({ row, i }))
       .filter(({ row }) => ok(row) && !excludeIds.has(row.id))
-      .map(({ row, i }) => ({ row, h: (row.id * 2654435761) % 4294967296, i }))
+      .map(({ row, i }) => ({ row, h: mixId(row.id), i }))
       // rankWithDiscovery only uses these boosts after its protected slots.
       .sort((a, b) => (playlistBonus?.[b.i] || 0) - (playlistBonus?.[a.i] || 0) || a.h - b.h)
       .slice(0, limit)

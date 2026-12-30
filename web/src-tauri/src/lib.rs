@@ -2014,12 +2014,12 @@ async fn artist_catalog(
     tauri::async_runtime::spawn_blocking(move || {
         let req = match (section.as_deref(), artist) {
             (Some("appleLyrics"), None) => {
-                ureq::get("https://itunes.apple.com/search?entity=song&limit=8")
+                http_agent().get("https://itunes.apple.com/search?entity=song&limit=8")
                     .query("term", &name)
             }
             (Some("shazamLyrics"), Some(id)) => {
                 let url = shazam_song_url(id, &name);
-                let html = ureq::get(url.as_str())
+                let html = http_agent().get(url.as_str())
                     .timeout(std::time::Duration::from_secs(6))
                     .call()
                     .map_err(|_| "Нет страницы песни")?
@@ -2039,25 +2039,25 @@ async fn artist_catalog(
                 return Ok("null".into());
             }
             (Some("playlists"), None) => {
-                ureq::get("https://api.deezer.com/search/playlist?limit=8").query("q", &name)
+                http_agent().get("https://api.deezer.com/search/playlist?limit=8").query("q", &name)
             }
-            (Some("playlistTracks"), Some(id)) => ureq::get(&format!(
+            (Some("playlistTracks"), Some(id)) => http_agent().get(&format!(
                 "https://api.deezer.com/playlist/{id}/tracks?limit=100&index={offset}"
             )),
-            (Some("credits"), Some(id)) => ureq::get(&format!("https://api.deezer.com/track/{id}")),
-            (Some("albums"), Some(id)) => ureq::get(&format!(
+            (Some("credits"), Some(id)) => http_agent().get(&format!("https://api.deezer.com/track/{id}")),
+            (Some("albums"), Some(id)) => http_agent().get(&format!(
                 "https://api.deezer.com/artist/{id}/albums?limit=50&index={offset}"
             )),
-            (Some("tracks"), Some(id)) => ureq::get(&format!(
+            (Some("tracks"), Some(id)) => http_agent().get(&format!(
                 "https://api.deezer.com/album/{id}/tracks?limit=50&index={offset}"
             )),
-            (Some("lyrics"), _) => ureq::get("https://lrclib.net/api/search")
+            (Some("lyrics"), _) => http_agent().get("https://lrclib.net/api/search")
                 .query("track_name", &title.unwrap_or_default())
                 .query("artist_name", &name),
-            (_, Some(id)) => ureq::get(&format!(
+            (_, Some(id)) => http_agent().get(&format!(
                 "https://api.deezer.com/artist/{id}/top?limit=50&index={offset}"
             )),
-            (_, None) => ureq::get("https://api.deezer.com/search/artist").query("q", &name),
+            (_, None) => http_agent().get("https://api.deezer.com/search/artist").query("q", &name),
         };
         req.timeout(std::time::Duration::from_secs(6))
             .call()
