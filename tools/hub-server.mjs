@@ -66,6 +66,8 @@ import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf, heardIdsFromEven
 import { createUnplayableStore } from './unplayable-wave.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto, deferSkipped } from './wave-local.mjs'
+import { backfillGenreTags, styleAnchors, styleTagForGenre } from './genre-styles.mjs'
+import { buildTasteSeeds, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare } from './wave-online.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
 import { buildWaveLadder } from './wave-ladder.mjs'
@@ -81,7 +83,7 @@ import { pickMatchingPreview } from './preview-match.mjs'
 import { enrichGraphFromListenBrainz, loadJsonCache } from './listenbrainz.mjs'
 import { saveGraph } from './catalog-graph.mjs'
 import { growthBatch, growthTarget } from './wave-growth.mjs'
-import { artistNameParts, buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
+import { artistNameParts, buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile, tagLabel } from './onboarding.mjs'
 import { coldStartPrior, libraryProfile } from './library-seed.mjs'
 import { matchLibraryFiles } from './library-seed.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT, migrateLegacyDataDir, ensureSeedFile, insideLibrary } from './config.mjs'
@@ -556,6 +558,12 @@ function getCatalog() {
   catalogChecked = Date.now()
   try {
     catalogDb = openCatalog(CATALOG_FILE)
+    // Разовый бэкфилл стилевых тегов по жанрам iTunes: без него поп, рок,
+    // джаз, классика и остальные не попадали в плитки онбординга.
+    try {
+      const fixed = backfillGenreTags(catalogDb)
+      if (fixed.updated) console.log('[catalog] стилевые теги по жанрам: +' + fixed.updated)
+    } catch { /* старый каталог без genre — не критично */ }
     return catalogDb
   } catch {
     catalogDb = null
@@ -4654,6 +4662,9 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
             // Жанр: у Deezer-ветки он пуст, у iTunes приходит из primaryGenreName.
             // Без жанра пополненные треки невидимы жанровым и деятельным станциям.
             genre: t.genre || null,
+            // Стилевой тег — по жанру iTunes, чтобы пополненные треки попадали
+            // в плитки стилей и профиль онбординга, а не висели без тега.
+            tag: styleTagForGenre(t.genre),
             popularity: Number(t.rank) || 0,
           })
           if (inserted) GROW.rows += 1
@@ -4669,6 +4680,179 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
     GROW.running = false
   }
   return GROW
+}
+
+// --- Онлайн-радио по вкусу --------------------------------------------------
+// Пока каталог маленький и общий для всех, волна должна уметь спрашивать
+// интернет про конкретного человека: его артистов, похожих на них и опоры
+// выбранных стилей. Кандидаты приходят из iTunes (там есть превью и обложки,
+// а полный звук потом резолвится тем же путём, что и у свежих релизов),
+// похожих артистов даёт граф Deezer. Результат живёт в памяти и пересобирается
+// при смене вкуса; фоновое пополнение каталога (/grow) продолжает работать
+// параллельно и со временем закрепляет найденное векторами.
+const ONLINE_TTL = 6 * 3600 * 1000
+const ONLINE = (globalThis.__waveOnline ||= {
+  sig: '', gen: 0, pool: new Map(), artistCache: new Map(), running: null, startedAt: 0, lastItunesAt: 0,
+})
+
+/** Популярные артисты стиля в каталоге — запасные опоры, если курируемых нет. */
+function topArtistsByTag(db, tag, n = 4) {
+  try {
+    return db.prepare('SELECT artist, COUNT(*) AS c FROM tracks WHERE lower(tag) = ? GROUP BY lower(artist) ORDER BY c DESC, MAX(popularity) DESC LIMIT ?')
+      .all(tag, n).map((r) => r.artist).filter(Boolean)
+  } catch { return [] }
+}
+
+/**
+ * Затравки онлайн-радио: артисты онбординга/истории и опоры выбранных стилей.
+ * Возвращает артистов с весом: свои — выше, опоры стиля — чуть ниже, история — база.
+ */
+function onlineSeedsForTaste(db, events, choice) {
+  const base = buildTasteSeeds({ choice, events })
+  const out = []
+  const seen = new Set()
+  const addArtist = (name, weight, source, style) => {
+    const key = String(name || '').trim().toLowerCase()
+    if (!key || seen.has(key) || out.length >= 14) return
+    seen.add(key)
+    out.push({ kind: 'artist', value: String(name).trim(), weight, source, style: style || null })
+  }
+  for (const s of base) {
+    if (s.kind === 'artist') { addArtist(s.value, s.weight, s.source, null); continue }
+    if (s.kind !== 'style') continue
+    let anchors = styleAnchors(s.value)
+    if (!anchors.length) anchors = topArtistsByTag(db, s.value, 3)
+    for (const a of anchors.slice(0, 4)) addArtist(a, s.weight * 0.9, 'style', s.value)
+  }
+  // Импортированные плейлисты/лайки и выбранные треки: их артисты — тоже
+  // сигнал вкуса. Особенно важно для тех, кто пришёл через Яндекс и не выбрал
+  // ни плиток, ни артистов вручную.
+  try {
+    const ids = [...new Set([...(choice?.trackIds || []), ...(choice?.likedIds || []), ...(choice?.playlistIds || [])])]
+      .map(Number).filter((n) => Number.isFinite(n)).slice(0, 200)
+    if (ids.length) {
+      const rows = db.prepare(`SELECT artist, COUNT(*) AS c FROM tracks WHERE id IN (${ids.map(() => '?').join(',')}) GROUP BY lower(artist) ORDER BY c DESC LIMIT 6`).all(...ids)
+      for (const r of rows) for (const part of splitArtistName(r.artist)) addArtist(part, 2.5, 'onboarding', null)
+    }
+  } catch { /* старый каталог или битые id — не критично */ }
+  return out
+}
+
+/** Похожие артисты через Deezer: поиск артиста → /related. */
+async function onlineRelatedArtists(name) {
+  let hit = null
+  for (const q of artistQueries(name)) {
+    try {
+      const sj = await deezerJson('https://api.deezer.com/search/artist?q=' + encodeURIComponent(q) + '&limit=3', 1)
+      hit = (sj.data || []).find((a) => a && a.name && artistMatches(q, a.name)) || null
+    } catch { hit = null }
+    if (hit) break
+  }
+  if (!hit) return []
+  const rj = await deezerJson('https://api.deezer.com/artist/' + hit.id + '/related?limit=8', 1)
+  return (rj.data || []).map((a) => a && a.name).filter(Boolean)
+}
+
+/**
+ * Фоновое наполнение онлайн-пула. Один прогон — по одному артисту за раз с
+ * паузой, чтобы не злить iTunes; останавливается при смене вкуса или через
+ * 25 с, результаты копятся в ONLINE.pool и переживают несколько запросов волны.
+ */
+function startOnlineRefresh(db, sig, seeds, gen) {
+  if (ONLINE.running && ONLINE.runningGen === gen) return
+  // Пул привязан к поколению: если вкус сменился, старый прогон дописывает
+  // в свой (уже отвязанный) словарь и не может загрязнить новый.
+  const pool = ONLINE.pool
+  let task = null
+  task = (async () => {
+    try {
+      const known = new Set()
+      try {
+        for (const r of db.prepare('SELECT t.artist, t.title FROM tracks t JOIN vectors v ON v.track_id = t.id').all()) {
+          known.add(trackKey(r.artist, r.title))
+        }
+      } catch { /* каталог без векторов — просто не сверяем */ }
+      for (const seed of seeds) {
+        if (ONLINE.gen !== gen || sig !== ONLINE.sig) break
+        if (Date.now() - ONLINE.startedAt > 25000) break
+        const cacheKey = String(seed.value).toLowerCase()
+        let entry = ONLINE.artistCache.get(cacheKey)
+        if (!entry || Date.now() - entry.at > ONLINE_TTL) {
+          const wait = 220 - (Date.now() - ONLINE.lastItunesAt)
+          if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+          const deps = {
+            itunesSearch: (q, lim) => within(itunesSearch(q, lim), 3500),
+            relatedArtists: (name) => within(onlineRelatedArtists(name), 2500),
+          }
+          let tracks = []
+          try { tracks = await fetchArtistRadio(seed.value, deps) } catch { tracks = [] }
+          ONLINE.lastItunesAt = Date.now()
+          entry = { at: Date.now(), tracks }
+          ONLINE.artistCache.set(cacheKey, entry)
+          if (ONLINE.artistCache.size > 400) ONLINE.artistCache.delete(ONLINE.artistCache.keys().next().value)
+        }
+        for (const e of entry.tracks || []) {
+          if (ONLINE.gen !== gen || sig !== ONLINE.sig) break
+          const key = trackKey(e.track.artist, e.track.title)
+          if (known.has(key)) continue
+          const score = scoreOnlineTrack(e, seed)
+          const prev = pool.get(key)
+          if (prev && prev.onlineScore >= score) continue
+          const seedInfo = {
+            value: seed.value,
+            weight: seed.weight,
+            style: seed.style,
+            label: seed.style ? tagLabel(seed.style) : seed.value,
+          }
+          pool.set(key, onlineWaveItem(e, seedInfo, score))
+        }
+        while (pool.size > 160) pool.delete(pool.keys().next().value)
+        await new Promise((r) => setTimeout(r, 60))
+      }
+    } finally {
+      if (ONLINE.running === task) ONLINE.running = null
+    }
+  })()
+  ONLINE.running = task
+  ONLINE.runningGen = gen
+}
+
+/**
+ * Кандидаты для текущей волны: стартуем фоновое наполнение и ждём не дольше
+ * waitMs, пока наберётся достаточно (или закончится прогон).
+ */
+async function onlineWaveCandidates(db, { events, choice, onboarding, limit, waitMs, clean, skipKeys, share }) {
+  const seeds = onlineSeedsForTaste(db, events, choice)
+  if (!seeds.length) return []
+  const sig = seeds.map((s) => s.value.toLowerCase() + '|' + (s.style || '')).join('||')
+  const freshSig = sig !== ONLINE.sig
+  if (freshSig) {
+    ONLINE.sig = sig
+    ONLINE.gen = (ONLINE.gen || 0) + 1
+    ONLINE.pool = new Map()
+    ONLINE.startedAt = Date.now()
+  }
+  const gen = ONLINE.gen
+  // Прежний прогон (если ещё жив) сам увидит новый gen и остановится; новый
+  // стартует сразу и перехватывает ONLINE.running.
+  startOnlineRefresh(db, sig, seeds, gen)
+  const ratio = Number.isFinite(share) ? share : onlineShare(onboarding)
+  // Ждём не меньше двух затравок: один артист и его соседи — это ещё не
+  // разнообразие, а вот 16+ кандидатов уже дают выбор на всю волну.
+  const want = Math.max(16, Math.ceil(limit * ratio) + 8)
+  // На смене вкуса ждём первый урожай; на том же — только короткую догрузку,
+  // дальше пул растёт фоном.
+  const budget = freshSig ? waitMs : Math.min(waitMs, 150)
+  const t0 = Date.now()
+  while (Date.now() - t0 < budget) {
+    if (ONLINE.gen !== gen) break
+    if (ONLINE.pool.size >= want) break
+    if (!ONLINE.running) break
+    await new Promise((r) => setTimeout(r, 60))
+  }
+  if (ONLINE.gen !== gen || !ONLINE.pool.size) return []
+  const cleaned = clean ? clean([...ONLINE.pool.values()]) : [...ONLINE.pool.values()]
+  return selectOnline(cleaned, { limit: Math.max(Math.ceil(limit * ratio) + 4, 6), events, skipKeys })
 }
 
 // --- Тренды: «популярно прямо сейчас» ---------------------------------------
@@ -6177,6 +6361,45 @@ if (url.pathname === '/wave') {
       } catch { /* локальный пул недоступен — волна остаётся каталоговой */ }
     }
     if (personal && !onboarding && !ladder.degraded && novelty > 0) waveList = blendNewReleases(waveList, events, limit, cleanWave, Date.now(), { rankedOnly: ladder.meta.tasteGuarded })
+    // Онлайн-радио по вкусу: добирает то, чего нет в локальном каталоге, —
+    // треки своих артистов, похожих на них и опор выбранных стилей. Живёт
+    // отдельно от каталога (свой кэш в памяти), а фоновый /grow продолжает
+    // закреплять найденное векторами. Отключается параметром ?online=0.
+    let onlineAdded = 0
+    if (personal && url.searchParams.get('online') !== '0') {
+      try {
+        const cat = getCatalog()
+        if (cat) {
+          const rawChoice = readChoice(path.join(DATA_DIR, 'onboarding.json'))
+          const choice = rawChoice
+            ? { ...rawChoice, tags: resolveChoiceTags(cat, rawChoice), artists: rawChoice.artists || [] }
+            : null
+          // Слабый/холодный вкус (мало доказательств, онбординг) — онлайну
+          // отдаём больше мест и ставим его с самого начала очереди, чтобы
+          // первый трек не оказался случайным соседом из бедного жанра.
+          const weakTaste = onboarding || !(ladder.meta && ladder.meta.ready)
+          const share = weakTaste ? Math.max(0.6, onlineShare(onboarding)) : onlineShare(onboarding)
+          const skipKeys = new Set(waveList.map((r) => trackKey(r.artist, r.title)))
+          if (excluded) {
+            for (const k of excluded) {
+              const cut = k.indexOf('|')
+              skipKeys.add(cut < 0 ? trackKey(k, '') : trackKey(k.slice(0, cut), k.slice(cut + 1)))
+            }
+          }
+          const picked = await onlineWaveCandidates(cat, {
+            events, choice, onboarding, limit, share,
+            waitMs: onboarding ? 7000 : 2200,
+            clean: cleanWave,
+            skipKeys,
+          })
+          if (picked.length) {
+            const merged = blendOnlineIntoWave(waveList, picked, { limit, share, from: weakTaste ? 0 : 3 })
+            waveList = merged.results
+            onlineAdded = merged.added
+          }
+        }
+      } catch { /* онлайн необязателен: волна остаётся каталожной */ }
+    }
     // Локальная подмешка и свежие релизы добавляются ПОСЛЕ cleanWave лестницы —
     // прогоняем весь список через тот же фильтр ещё раз, иначе скрытый артист
     // (в т.ч. «A & B» при скрытом A), язык или ИИ-трек возвращались в очередь.
@@ -6290,6 +6513,8 @@ if (url.pathname === '/wave') {
       session: (ladder.meta && ladder.meta.session) || null,
       // Сколько треков в выдаче пришло из библиотеки, а не из каталога.
       localCount: localAdded,
+      // Сколько — из онлайн-радио по вкусу (iTunes → полный звук через YouTube).
+      onlineCount: onlineAdded,
     })
   } catch (e) {
     return json(res, 500, { error: e.message })

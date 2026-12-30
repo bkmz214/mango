@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { openCatalog, setVector, upsertTrack } from './catalog.mjs';
 import { buildStyleTiles } from './onboarding.mjs';
 import { readSeedQueries, seedTags } from './first-run-seed.mjs';
+import { ALWAYS_TILE_TAGS } from './genre-styles.mjs';
 
 const VEC = Float32Array.from([1, 0.2, 0.1, 0.05]);
 
@@ -74,7 +75,9 @@ test('разреженный каталог: плитки не пропадаю�
   for (let i = 0; i < 183; i += 1) add(db, tags[i % tags.length], 1, 'S');
   const tiles = buildStyleTiles(db, { minCount: 8, limit: 60 });
   assert.ok(tiles.length >= 8, `плиток ${tiles.length}: мастер снова уйдёт в k-means`);
-  assert.ok(tiles.every((x) => x.count >= 2), 'порог всё-таки режет одиночек');
+  // Широкие жанры (поп, рок, джаз…) показываются и с одним треком — их
+  // добирает онлайн-радио; нишевые одиночки по-прежнему отсекаются порогом.
+  assert.ok(tiles.every((x) => x.count >= 2 || ALWAYS_TILE_TAGS.has(x.tag)), 'порог всё-таки режет одиночек');
   assert.ok(tiles.every((x) => x.kind === 'style' && x.tag), 'плитки — жанры, а не кластеры');
   assert.ok(tiles.every((x) => !/^[AS]S/.test(x.label)), 'подпись — жанр, а не имя артиста');
 });

@@ -1,0 +1,140 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  buildTasteSeeds, onlineSignature, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem,
+  selectOnline, blendOnlineIntoWave, onlineSlotPositions, onlineShare, splitArtistName, isHolidayTitle,
+} from './wave-online.mjs'
+
+const track = (id, artist, title, extra = {}) => ({
+  id: 'itunes:' + id, artist, title, album: 'A', cover: 'https://c/' + id, preview: 'https://p/' + id,
+  duration: 200, genre: 'Pop', source: 'itunes', ...extra,
+})
+
+test('splitArtistName: составной кредит делится на отдельных артистов', () => {
+  assert.deepEqual(splitArtistName('ICEGERGERT, A-THIS 52'), ['ICEGERGERT, A-THIS 52', 'ICEGERGERT', 'A-THIS 52'])
+  assert.ok(splitArtistName('NUEKI & TOLCHONOV').includes('NUEKI'))
+  assert.ok(splitArtistName('Artist One feat. Artist Two').includes('Artist Two'))
+  assert.deepEqual(splitArtistName(''), [])
+})
+
+test('buildTasteSeeds: артисты и стили онбординга + история, без дублей', () => {
+  const now = 1_800_000_000_000
+  const seeds = buildTasteSeeds({
+    now,
+    choice: { artists: ['NUEKI & TOLCHONOV'], tags: ['jazz', '12345'] },
+    events: [
+      { type: 'like', artist: 'NUEKI', title: 'X', ts: now - 1000 },
+      { type: 'finish', artist: 'Miles Davis', title: 'So What', ts: now - 2000 },
+      { type: 'skip', artist: 'Bad Artist', title: 'Y', ts: now - 3000, pos: 2 },
+    ],
+  })
+  assert.ok(seeds.some((s) => s.kind === 'style' && s.value === 'jazz'))
+  assert.ok(seeds.some((s) => s.kind === 'artist' && s.value === 'NUEKI' && s.weight === 3))
+  assert.ok(seeds.some((s) => s.kind === 'artist' && s.value === 'Miles Davis' && s.source === 'history'))
+  assert.ok(!seeds.some((s) => s.kind === 'style' && s.value === '12345'))
+  assert.equal(new Set(seeds.map((s) => s.kind + ':' + s.value.toLowerCase())).size, seeds.length)
+  assert.equal(onlineSignature(seeds), onlineSignature([...seeds]))
+  assert.match(onlineSignature(seeds), /style:jazz/)
+  assert.notEqual(onlineSignature(seeds), onlineSignature([{ kind: 'artist', value: 'Other', weight: 1 }]))
+})
+
+test('fetchArtistRadio: свои треки + похожие артисты, без мусора и коротких', async () => {
+  const calls = []
+  const deps = {
+    itunesSearch: async (q, lim) => {
+      calls.push([q, lim])
+      if (q === 'Miles Davis') return [
+        track(1, 'Miles Davis', 'So What'),
+        track(2, 'Miles Davis', 'Short', { duration: 20 }),
+        track(3, 'Miles Davis Quartet', 'Blue in Green'),
+        track(4, 'Some Cover Band', 'So What'),
+        track(5, 'Miles Davis', 'No Preview', { preview: '' }),
+      ]
+      if (q === 'John Coltrane') return [track(6, 'John Coltrane', 'Naima'), track(7, 'John Coltrane', 'Giant Steps')]
+      return []
+    },
+    relatedArtists: async () => ['John Coltrane', 'Miles Davis', 'Thelonious Monk'],
+  }
+  const res = await fetchArtistRadio('Miles Davis', deps, { ownLimit: 5, relatedArtists: 2, relatedPer: 2 })
+  const own = res.filter((r) => r.via === 'artist')
+  const rel = res.filter((r) => r.via === 'related')
+  assert.deepEqual(own.map((r) => r.track.title), ['So What', 'Blue in Green'])
+  assert.ok(rel.length >= 1 && rel[0].relatedTo === 'Miles Davis' && rel[0].via === 'related')
+  assert.ok(rel.every((r) => r.track.artist !== 'Some Cover Band'))
+  assert.ok(!calls.some(([q]) => q === 'Miles Davis' && calls.filter(([x]) => x === q).length > 1))
+})
+
+test('scoreOnlineTrack: свой артист весит больше похожего', () => {
+  const seed = { kind: 'artist', value: 'Miles Davis', weight: 3 }
+  const own = scoreOnlineTrack({ via: 'artist', position: 0 }, seed)
+  const rel = scoreOnlineTrack({ via: 'related', position: 0, relatedRank: 0 }, seed)
+  assert.ok(own > rel)
+  assert.ok(own > 0 && rel > 0)
+})
+
+test('selectOnline: сортировка, свежие повторы, один трек на артиста и без новогодних синглов', () => {
+  const now = 1_800_000_000_000
+  const pool = [
+    { ...onlineWaveItem({ track: track(1, 'A', 'One'), via: 'artist', position: 0 }, { value: 'A', weight: 3 }, 3) },
+    { ...onlineWaveItem({ track: track(5, 'A', 'Santa Claus Is Coming to Town'), via: 'artist', position: 0 }, { value: 'A', weight: 3 }, 5) },
+    { ...onlineWaveItem({ track: track(2, 'B', 'Two'), via: 'artist', position: 0 }, { value: 'B', weight: 2 }, 2) },
+    { ...onlineWaveItem({ track: track(3, 'C', 'Three'), via: 'artist', position: 0 }, { value: 'C', weight: 1 }, 1) },
+    { ...onlineWaveItem({ track: track(4, 'C', 'Four'), via: 'artist', position: 1 }, { value: 'C', weight: 1 }, 0.9) },
+  ]
+  const events = [
+    { type: 'start', artist: 'A', title: 'One', ts: now - 1000 },
+    { type: 'start', artist: 'B', title: 'Two', ts: now - 20 * 86400000 },
+  ]
+  const picked = selectOnline(pool, { limit: 10, events, now })
+  assert.deepEqual(picked.map((x) => x.title), ['Two', 'Three'])
+  assert.equal(new Set(picked.map((x) => x.artist)).size, picked.length)
+  assert.ok(isHolidayTitle('Sleigh Ride'))
+  assert.equal(isHolidayTitle('So What'), false)
+  assert.ok(isHolidayTitle('С Новым годом, Москва'))
+})
+
+test('blendOnlineIntoWave: первые три не трогает, хвост перемешивает, дублей нет', () => {
+  const head = Array.from({ length: 20 }, (_, i) => ({ id: 'cat:' + i, artist: 'Artist' + i, title: 'T' + i }))
+  const online = [
+    { id: 'itunes:1', artist: 'Online1', title: 'O1' },
+    { id: 'itunes:2', artist: 'Online2', title: 'O2' },
+    { id: 'itunes:3', artist: 'Online3', title: 'O3' },
+    { id: 'itunes:4', artist: 'Online4', title: 'O4' },
+    { id: 'itunes:5', artist: 'Artist4', title: 'T4' }, // дубль каталога
+  ]
+  const { results, added } = blendOnlineIntoWave(head, online, { limit: 20, share: 0.4 })
+  assert.equal(results.length, 20)
+  assert.equal(added, 4)
+  assert.deepEqual(results.slice(0, 3).map((r) => r.id), ['cat:0', 'cat:1', 'cat:2'])
+  assert.equal(results.filter((r) => r.online || /^itunes:/.test(r.id)).length, 4)
+  assert.equal(new Set(results.map((r) => r.artist + '|' + r.title)).size, 20)
+  assert.ok(results.slice(3).every((r) => r.id !== 'itunes:5'))
+})
+
+test('blendOnlineIntoWave: короткая очередь добивается онлайном до limit', () => {
+  const head = [{ id: 'cat:1', artist: 'A', title: 'One' }, { id: 'cat:2', artist: 'B', title: 'Two' }]
+  const online = Array.from({ length: 10 }, (_, i) => ({ id: 'itunes:' + i, artist: 'O' + i, title: 'T' + i }))
+  const { results, added } = blendOnlineIntoWave(head, online, { limit: 8, share: 0.45 })
+  assert.equal(results.length, 8)
+  assert.equal(added, 6)
+  assert.deepEqual(results.slice(0, 2).map((r) => r.id), ['cat:1', 'cat:2'])
+})
+
+test('blendOnlineIntoWave: пустая очередь и пустой онлайн безопасны', () => {
+  assert.deepEqual(blendOnlineIntoWave([], [], { limit: 10 }), { results: [], added: 0 })
+  assert.equal(blendOnlineIntoWave([], [{ id: 'itunes:1', artist: 'A', title: 'B' }], { limit: 10 }).added, 1)
+})
+
+test('onlineSlotPositions: только хвост после первых трёх, без дублей', () => {
+  const pos = onlineSlotPositions(20, 8)
+  assert.equal(pos.length, 8)
+  assert.ok(pos.every((p) => p >= 3 && p < 20))
+  assert.equal(new Set(pos).size, pos.length)
+  // Слабый вкус: онлайну можно открывать волну с нулевого слота.
+  const lead = onlineSlotPositions(20, 10, 0)
+  assert.equal(lead[0], 0)
+  assert.ok(lead.every((p, i) => i === 0 || p > lead[i - 1]))
+  assert.deepEqual(onlineSlotPositions(3, 2), [])
+  assert.deepEqual(onlineSlotPositions(10, 0), [])
+  assert.equal(onlineShare(true) > onlineShare(false), true)
+})

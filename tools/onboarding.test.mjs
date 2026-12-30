@@ -138,16 +138,16 @@ test('buildStyleTiles: «Фонк» получает курируемую обл
     { artist: 'Kids Music Now', title: 'BARNEY THEME SONG (PHONK)', tag: 'phonk', cover_url: 'https://cover/barney.jpg', vec: vec([1, 0, 0]) },
     { artist: 'Maurizzle & Obbley', title: 'Phonk', tag: 'phonk', cover_url: 'https://cover/phonk.jpg', vec: vec([1, 0.1, 0]) },
     { artist: 'Portwave', title: 'Shadow Lady', tag: 'phonk', cover_url: 'https://cover/lady.jpg', vec: vec([1, 0.2, 0]) },
-    { artist: 'Кто-то', title: 'Джаз', tag: 'jazz', cover_url: 'https://cover/jazz.jpg', vec: vec([0, 1, 0]) },
+    { artist: 'Кто-то', title: 'Хардстайл', tag: 'hardstyle', cover_url: 'https://cover/hardstyle.jpg', vec: vec([0, 1, 0]) },
   ];
   const db = tempDb(t, rows);
   const tiles = buildStyleTiles(db, { minCount: 1, limit: 60 });
   const phonk = tiles.find((c) => c.tag === 'phonk');
-  const jazz = tiles.find((c) => c.tag === 'jazz');
+  const hardstyle = tiles.find((c) => c.tag === 'hardstyle');
   assert.ok(phonk);
   assert.equal(phonk.cover_url, STYLE_COVER_OVERRIDES.phonk);
   assert.notEqual(phonk.cover_url, 'https://cover/barney.jpg');
-  assert.equal(jazz.cover_url, 'https://cover/jazz.jpg');
+  assert.equal(hardstyle.cover_url, 'https://cover/hardstyle.jpg');
   // Все курируемые обложки — валидные https-URL, а не пустые строки.
   for (const [tag, url] of Object.entries(STYLE_COVER_OVERRIDES)) {
     assert.match(url, /^https:\/\//, `обложка ${tag}`);

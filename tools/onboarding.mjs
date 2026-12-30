@@ -7,6 +7,7 @@ import { openCatalog, listWithVectors } from './catalog.mjs';
 import { cosine } from './wave-catalog.mjs';
 import { seedTags } from './first-run-seed.mjs';
 import { playlistTrackKey } from './playlist-taste.mjs';
+import { ALWAYS_TILE_TAGS, TILE_TAG_ORDER } from './genre-styles.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DB = resolve(HERE, '../data/catalog.db');
@@ -278,6 +279,26 @@ export const STYLE_COVER_OVERRIDES = {
   'dubstep': 'https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/31/70/da/3170da66-9280-ccd2-1f97-57d8a1996f9e/075679970930.jpg/600x600bb.jpg',
   'idm': 'https://is1-ssl.mzstatic.com/image/thumb/Features125/v4/b5/4c/c2/b54cc20d-03f5-f2c4-4a0d-9b51ad65af89/dj.txuslqgv.jpg/600x600bb.jpg',
   'uptempo hardcore': 'https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/94/19/6d/94196dc1-586f-d355-18f2-0947b77d79d4/7300346291500.jpg/600x600bb.jpg',
+  // Широкие жанры, которые раньше не доходили до плиток (каталог засеяли
+  // только первыми 50 запросами). Обложки — узнаваемые альбомы жанра.
+  pop: 'https://cdn-images.dzcdn.net/images/cover/f8364f090ba04f1b19b381ec0390f3e4/500x500-000000-80-0-0.jpg',
+  rock: 'https://cdn-images.dzcdn.net/images/cover/f0282817b697279e56df13909962a54a/500x500-000000-80-0-0.jpg',
+  jazz: 'https://is1-ssl.mzstatic.com/image/thumb/Music/7f/9f/d6/mzi.vtnaewef.jpg/600x600bb.jpg',
+  electronic: 'https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/68/e0/8c/68e08c2d-0176-7790-5aa4-26da7d688c72/5056556115564_cover.jpg/600x600bb.jpg',
+  classical: 'https://is1-ssl.mzstatic.com/image/thumb/Music128/v4/ce/c6/9e/cec69efe-daa4-b308-905d-ec43844202e4/00028943900621.rgb.jpg/600x600bb.jpg',
+  soul: 'https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/d1/f4/bb/d1f4bbe5-bac3-2cdb-eebb-bb30b0fbde4e/19UMGIM40715.rgb.jpg/600x600bb.jpg',
+  metal: 'https://is1-ssl.mzstatic.com/image/thumb/Music118/v4/ed/ee/7f/edee7f18-85b6-ebb4-0620-89cbe56fe205/858978005554.png/600x600bb.jpg',
+  country: 'https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/f3/75/c1/f375c1d8-9666-0119-c54b-f06e9759da5b/886444492690.jpg/600x600bb.jpg',
+  funk: 'https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/5c/8e/19/5c8e191d-b458-fc29-54ef-bd9367835044/886447618547.jpg/600x600bb.jpg',
+  folk: 'https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/63/3c/98/633c98ab-b4f3-3f40-798b-bdb49d923468/074640878626.jpg/600x600bb.jpg',
+  reggae: 'https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/3c/c2/0d/3cc20dcc-8f4e-f060-36dd-7de52a7ec8fe/12UMGIM14712.rgb.jpg/600x600bb.jpg',
+  latin: 'https://is1-ssl.mzstatic.com/image/thumb/Music114/v4/8c/0f/81/8c0f81f2-9f10-5e3d-b9de-5961a73e8e52/195081078724.jpg/600x600bb.jpg',
+  reggaeton: 'https://cdn-images.dzcdn.net/images/cover/ef1cb84fc7b70a390d80af20768cf065/500x500-000000-80-0-0.jpg',
+  soundtrack: 'https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/f4/5b/73/f45b735a-8d7a-9713-b217-0f8e1593c28b/794043201943.jpg/600x600bb.jpg',
+  blues: 'https://is1-ssl.mzstatic.com/image/thumb/Music118/v4/bc/fa/b8/bcfab88a-c67d-54c2-418d-dcd28420a507/00602547481955.rgb.jpg/600x600bb.jpg',
+  dance: 'https://cdn-images.dzcdn.net/images/cover/ec97306735b46ec334e0ce562290775b/500x500-000000-80-0-0.jpg',
+  'k-pop': 'https://is1-ssl.mzstatic.com/image/thumb/Music122/v4/52/8e/5a/528e5a30-52b0-b68c-f184-635fcf15e6d7/22UM1IM01017.rgb.jpg/600x600bb.jpg',
+  'j-pop': 'https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/7f/8c/90/7f8c90dd-e11f-30d5-271d-4b72eee970bd/195497666737.jpg/600x600bb.jpg',
 };
 
 function groupsFrom(rows, k, seed) {
@@ -308,6 +329,13 @@ const TAG_RU = {
   'slowed reverb': 'Slowed',
   'sped up': 'Sped up',
   nightcore: 'Найткор',
+  rock: 'Рок',
+  metal: 'Метал',
+  electronic: 'Электроника',
+  dance: 'Танцевальная',
+  hardcore: 'Хардкор',
+  'baile funk': 'Бэйл-фанк',
+  'indie pop': 'Инди-поп',
   techno: 'Техно',
   'melodic techno': 'Мелодик-техно',
   'minimal techno': 'Минимал-техно',
@@ -405,7 +433,7 @@ function tagHash(tag) {
   return (h >>> 1) % 2000000000;
 }
 
-function tagLabel(tag) {
+export function tagLabel(tag) {
   const key = String(tag || '').trim().toLowerCase();
   if (TAG_RU[key]) return TAG_RU[key];
   return key ? key.charAt(0).toUpperCase() + key.slice(1) : '';
@@ -467,7 +495,9 @@ export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
   }
   const tiles = [];
   for (const [tag, members] of groups) {
-    if (members.length < floor) continue;
+    // Широкие жанры показываем, даже если треков в каталоге пока мало: их
+    // добирает онлайн-радио, а человек должен увидеть знакомую плитку.
+    if (members.length < floor && !ALWAYS_TILE_TAGS.has(tag)) continue;
     const cover = STYLE_COVER_OVERRIDES[tag] || topCover(members);
     tiles.push({
       id: tagHash(tag),
@@ -482,12 +512,17 @@ export function buildStyleTiles(db, { minCount = 12, limit = 24 } = {}) {
   // Холодный старт: каталога нет вообще — показываем базовые жанры.
   // Иначе онбординг пуст и новому пользователю нечего выбрать.
   if (!tiles.length && !rows.length) {
-    return tags.slice(0, limit).map((tag) => ({
+    const cold = [...TILE_TAG_ORDER, ...tags].filter((t, i, a) => a.indexOf(t) === i);
+    return cold.slice(0, limit).map((tag) => ({
       id: tagHash(tag), tag, label: tagLabel(tag), kind: 'style', count: 0, cover_url: null, samples: [],
     }));
   }
   const rank = baseRank(tags)
-  return tiles.sort((a, b) => rank(a.tag) - rank(b.tag) || b.count - a.count || a.label.localeCompare(b.label)).slice(0, limit);
+  const tileRank = (tag) => {
+    const i = TILE_TAG_ORDER.indexOf(tag);
+    return i >= 0 ? i : TILE_TAG_ORDER.length + rank(tag);
+  };
+  return tiles.sort((a, b) => tileRank(a.tag) - tileRank(b.tag) || b.count - a.count || a.label.localeCompare(b.label)).slice(0, limit);
 }
 
 /** Средний вектор треков выбранных стилей. */

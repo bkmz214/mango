@@ -9,7 +9,9 @@ test('detectFfmpeg: своя сборка в bin/ важнее системно�
   const ff = detectFfmpeg();
   // В репозитории bin/ffmpeg.exe ставится tools/fetch-runtime.mjs.
   assert.ok(ff, 'ffmpeg найден');
-  assert.match(ff.replace(/\\/g, '/'), /musichub\/bin\/ffmpeg\.exe$/, 'берём свою сборку, а не C:\\ffmpeg');
+  // Имя корневой папки репозитория может быть разным (mango-fix-2.0.52,
+  // musichub, релизный junction) — проверяем именно bin/ffmpeg.exe проекта.
+  assert.match(ff.replace(/\\/g, '/'), /\/bin\/ffmpeg\.exe$/, 'берём свою сборку, а не C:\\ffmpeg');
 });
 
 test('detectFfprobe: ffprobe лежит рядом с ffmpeg', () => {
