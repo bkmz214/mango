@@ -21,6 +21,12 @@ const BAD = ['karaoke', 'караоке', 'instrumental', 'минус', 'cover',
   'nightcore', 'slowed', 'speedup', 'sped up', '8d', 'reverb', 'reaction', 'tutorial', 'lesson',
   'guitar', 'piano version', 'acapella', 'a cappella', 'chipmunk', 'bass boost'];
 const GOOD = ['topic', 'audio', 'official', 'lyrics', 'lyric', 'hq', 'hd', 'visualizer'];
+// Слова версии/жанра, которые можно дописать к однословному названию:
+// «floorage, Enmity - Outside (Hardtekk)» — это тот же трек «Outside».
+// Незнакомые лишние слова («Trap Niggas» для «Trap») по-прежнему запрещены.
+const TITLE_MODIFIERS = new Set(['hardtekk', 'hardstyle', 'hardcore', 'uptempo', 'rawstyle',
+  'hardbass', 'jumpstyle', 'mylancore', 'phonk', 'funk', 'slowed', 'sped', 'speedup',
+  'nightcore', 'reverb', 'super', 'ultra']);
 
 // Сравниваем версию отдельно: общий хвост «sped up» не доказывает совпадение названий.
 // Только метка в конце заголовка, не имя канала и не слова внутри «We Slowed Down».
@@ -76,7 +82,7 @@ function mixedCyrillic(word) {
   return word.replace(/[abcehkmnoptxy]/g, c => 'авсенкмнортху'['abcehkmnoptxy'.indexOf(c)]);
 }
 
-export function scoreCandidate(c, artist, title, rank = 0) {
+export function scoreCandidate(c, artist, title, rank = 0, releaseDuration = 0) {
   const dur = Number(c.duration || 0);
   if (!Number.isFinite(dur) || dur < 40 || dur > 900) return -Infinity; // обрезки и часовые миксы
   const requested = tempoTitle(stripCredits(title) || title);
@@ -121,7 +127,16 @@ export function scoreCandidate(c, artist, title, rank = 0) {
   // Extended Mix — отдельная длинная аранжировка: не подменяет обычную или
   // tiktok-версию (жалоба: Hoodspire G «tiktok edition» играл Robbie Doherty Extended Mix).
   const extended = (s) => /\bextended(?:\s+(?:mix|version))?\b/i.test(String(s || ''));
-  if (extended(title) !== extended(c.title)) return -Infinity;
+  const wantExtended = extended(title);
+  const gotExtended = extended(c.title);
+  if (wantExtended !== gotExtended) {
+    // Иногда экстендед лежит без пометки в названии. Подменять версию можно
+    // только по точной длительности релиза: 5:42 против 5:25 — разные версии.
+    const ref = Number(releaseDuration);
+    const sameLength = wantExtended && !gotExtended && Number.isFinite(ref) && ref > 0 &&
+      Math.abs(dur - ref) <= Math.max(3, ref * 0.01);
+    if (!sameLength) return -Infinity;
+  }
   // Заголовок вида «Чужой Артист - Название» с левым префиксом другого исполнителя:
   // даже при совпадении 80% слов это чужой релиз, а не перезалив нашего трека.
   if (!artistHit && artWords.length) {
@@ -169,7 +184,7 @@ export function scoreCandidate(c, artist, title, rank = 0) {
     const only = [...topics][0];
     if (only.length > 2) {
       const noise = new Set(['official', 'audio', 'video', 'lyrics', 'lyric', 'visualizer', 'music', 'hq', 'hd', 'topic', 'explicit', 'clean', 'feat', 'ft', 'featuring']);
-      const allowed = new Set([...topics, ...tokens(artist), ...noise]);
+      const allowed = new Set([...topics, ...tokens(artist), ...noise, ...TITLE_MODIFIERS]);
       if (hit.some((w) => w.length > 2 && !allowed.has(w))) return -Infinity;
     }
   }
@@ -208,12 +223,12 @@ export function scoreCandidate(c, artist, title, rank = 0) {
  *
  * @param {{id:string,title:string,duration:number,channel?:string,categories?:string[]}[]} candidates
  */
-export function pickBest(candidates, artist, title) {
+export function pickBest(candidates, artist, title, releaseDuration = 0) {
   const pick = (list) => {
     let best = null;
     let bestScore = -Infinity;
     for (let i = 0; i < list.length; i += 1) {
-      const s = scoreCandidate(list[i], artist, title, i);
+      const s = scoreCandidate(list[i], artist, title, i, releaseDuration);
       if (s > bestScore) { bestScore = s; best = list[i]; }
     }
     return bestScore === -Infinity || bestScore < 0 ? null : best;

@@ -207,6 +207,14 @@ export function ytQueryVariants(artist, title) {
   const plain = s => s.replace(/[’‘ʼ]/g, "'").replace(/[“”«»]/g, ' ').replace(/[–—]/g, ' ')
   const short = stripCredits(plain(t))
   if (short) push(plain(a) + ' ' + short)
+  // Нейтральная пометка издания («[Extended Mix]», «Original Mix») мешает
+  // поиску: ролик может называться без неё. Снимаем её только в запросе;
+  // pickBest всё равно сверяет версию и, для Extended, длительность релиза.
+  const base = stripEditionSuffix(plain(t))
+  if (base && base !== plain(t)) {
+    if (a) push(plain(a) + ' ' + base)
+    if (first) push(first + ' ' + base)
+  }
   if (first && first.toLowerCase() !== a.toLowerCase()) push(first + ' ' + t)
   push(t)
   return out

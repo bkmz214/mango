@@ -20,6 +20,15 @@ test('однословное название не растягивается д
   assert.equal(pickBest([right], 'Future', 'Trap')?.id, right.id);
 });
 
+test('однословное название принимает жанровую пометку, но не чужой трек', () => {
+  const right = C('sSD8Jo9m7yc', 'floorage, Enmity - Outside (Hardtekk)', 139, 'Enmity');
+  assert.equal(pickBest([right], 'floorage & Enmity', 'Outside')?.id, right.id);
+  const slowed = C('RWZ-2i29TKo', 'floorage, Enmity - Outside (Hardtekk) (Slowed)', 136, 'FireSoundZ');
+  assert.equal(pickBest([slowed], 'floorage & Enmity', 'Outside'), null);
+  const wrong = C('Nb_yknZaw2Y', 'Future - Trap Niggas', 184, 'Future');
+  assert.equal(pickBest([wrong], 'Future', 'Trap'), null);
+});
+
 test('tokens: пунктуация и регистр не мешают', () => {
   assert.deepEqual(tokens('Skryptonite — Вечно Молодой (feat. X)'), ['skryptonite', 'вечно', 'молодой', 'feat', 'x']);
 });
@@ -299,6 +308,15 @@ test('pickBest: Extended Mix не заменяет обычную версию �
   assert.equal(pickBest([ext], 'Nashi', 'NUMA'), null);
   assert.equal(pickBest([orig], 'Nashi', 'NUMA (Extended Mix)'), null);
   assert.equal(pickBest([ext], 'Nashi', 'NUMA (Extended Mix)')?.id, 'ext1');
+});
+
+test('Extended Mix без пометки принимается только при совпадении длительности релиза', () => {
+  const ext = C('kmWLgc_rBaA', 'Spitnoise & Alee - Our Harmony (Official Harmony Of Hardcore 2022 Anthem)', 342, 'MUKKE - MUSIC & PLAY');
+  const orig = C('cP7b6PpTpwg', 'Our Harmony (Official Harmony of Hardcore 2022 Anthem)', 325, 'Spitnoise - Topic');
+  const title = 'Our Harmony (Official Harmony of Hardcore 2022 Anthem) [Extended Mix]';
+  assert.equal(pickBest([ext], 'Spitnoise & Alee', title), null, 'без длительности версия не подменяется');
+  assert.equal(pickBest([orig], 'Spitnoise & Alee', title, 341), null, 'другая длительность — другая версия');
+  assert.equal(pickBest([orig, ext], 'Spitnoise & Alee', title, 341)?.id, ext.id);
 });
 
 test('pickBest: правильный перезалив с исполнителем в префиксе и в канале продолжает работать', () => {

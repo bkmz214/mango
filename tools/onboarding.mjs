@@ -143,6 +143,20 @@ export function artistNameParts(artist) {
     .filter(Boolean);
 }
 
+/**
+ * Совпадают ли кредиты артистов хотя бы одним именем.
+ *
+ * В подсказках онбординга артист приходит строкой кредита («Hardx, NX!ZE»),
+ * а в каталоге и iTunes та же пара записана как «Hardx & NXZE». Сравнение
+ * целых строк теряло таких исполнителей, и в профиль попадал только один
+ * жанр. Достаточно совпадения любого имени из состава.
+ */
+export function artistCreditMatches(a, b) {
+  const left = artistNameParts(a);
+  const right = new Set(artistNameParts(b));
+  return left.some((part) => right.has(part));
+}
+
 export function primaryArtist(artist) {
 
   return String(artist || '')
@@ -692,7 +706,7 @@ export function buildOnboardingProfile(db, choice, { k = 12, seed = 42, artistEx
       if (!want) continue;
       const vecs = [];
       for (const r of rows) {
-        if (artistNameParts(r.artist).includes(want)) vecs.push(r.vec);
+        if (artistCreditMatches(r.artist, want)) vecs.push(r.vec);
       }
       const extra = artistExtras && artistExtras.get ? artistExtras.get(want) : null;
       if (extra && Array.isArray(extra.vecs) && extra.vecs.length) {

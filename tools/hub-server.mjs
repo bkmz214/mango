@@ -1044,9 +1044,31 @@ async function handle(req, res) {
     for (let wi = 0; wi < wanted.length; wi += 1) {
       const want = wanted[wi]
       if (onStep) onStep(wi, wanted.length)
+      // В онбординге артист может прийти строкой кредита («ViRxSdz, ISAXV,
+      // BX3VV»). Ищем по первому имени и сверяем любой из составляющих:
+      // иначе iTunes по полной строке часто пуст, и выбранный артист
+      // молча выпадал из профиля.
+      const wantedTokens = artistTokens(want)
+      const query = wantedTokens[0] || want
+      // Точное совпадение имени или транслита; опечатка на одну букву
+      // допускается только у длинных имён. Иначе «Maskid» ловит MADKID.
+      const normName = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+      const sameCredit = (a, b) => {
+        const na = normName(a), nb = normName(b)
+        if (!na || !nb) return false
+        if (na === nb) return true
+        const ta = translitRu(na), tb = translitRu(nb)
+        if (ta && ta === tb) return true
+        return ta.length >= 8 && tb.length >= 8 && editDistanceAtMost(ta, tb, 1) <= 1
+      }
+      const creditMatches = (artist) => {
+        const got = artistTokens(artist)
+        return wantedTokens.some((w) => got.some((t) => sameCredit(t, w)))
+      }
       let songs = []
       try {
-        const j = await ndRestJson(ndBase, ndAuth, '/search3?query=' + encodeURIComponent(want) + '&songCount=25&artistCount=0&albumCount=0')
+        const j = await ndRestJson(ndBase, ndAuth, '/search3?query=' + encodeURIComponent(query) + '&songCount=25&artistCount=0&albumCount=0')
         songs = (((j['subsonic-response'] || {}).searchResult3 || {}).song) || []
       } catch (e) {
         console.error('library vectors search:', String((e && e.message) || e))
@@ -1061,7 +1083,7 @@ async function handle(req, res) {
       }
       for (const song of songs) {
         if (!song || !song.id) continue
-        if (!artistTokens(song.artist).some((t) => sameArtist(t, want))) continue
+        if (!creditMatches(song.artist)) continue
         const hit = cache[song.id]
         if (hit && Array.isArray(hit.vec) && hit.vec.length) { vecs.push(Float32Array.from(hit.vec)); continue }
         if (vecs.length >= 8 || Date.now() > deadline) break
@@ -1078,11 +1100,11 @@ async function handle(req, res) {
       // Библиотека пуста или бедна — добираем превью из iTunes (онлайн), кэш тот же файл.
       if (vecs.length < 3 && Date.now() < deadline) {
         try {
-          const tracks = await itunesSearch(want, 10)
+          const tracks = await itunesSearch(query, 10)
           let fresh = 0
           for (const t of tracks) {
             if (!t || !t.preview) continue
-            if (!artistTokens(t.artist).some((x) => sameArtist(x, want))) continue
+            if (!creditMatches(t.artist)) continue
             const key = 'it:' + t.id
             if (pushCached(key, t)) continue
             if (vecs.length >= 8 || fresh >= 3 || Date.now() > deadline) break
@@ -1213,7 +1235,9 @@ async function handle(req, res) {
           for (const row of (db ? listWithVectors(db) : [])) {
             for (const part of artistNameParts(row.artist)) known.add(String(part || '').toLowerCase().trim())
           }
-          missing = wanted.filter((name) => !known.has(String(name || '').toLowerCase().trim()))
+          // У выбранного артиста может быть строка кредита («Hardx, NX!ZE»):
+          // он уже в каталоге, если совпадает хотя бы одно имя из состава.
+          missing = wanted.filter((name) => !artistNameParts(name).some((part) => known.has(part)))
           covered = wanted.length - missing.length
         } catch { /* каталог недоступен — доберём всех артистов через сеть */ }
         job.done = covered
@@ -2512,7 +2536,9 @@ function releaseRef(artist, title, allowSolo = false) {
   return entry.job
 }
 function ytPick(artist, title, prio = YT_PRIO_PLAY, deadline = Infinity) {
-  const reference = releaseRef(artist, title)
+  // Extended Mix проверяем по длительности релиза, когда точной пометки
+  // в ролике нет. Для одиночного артиста справочник тоже нужен.
+  const reference = releaseRef(artist, title, /\bextended\b/i.test(title))
   const matching = async rows => {
     const release = await reference
     return release ? rows.filter(row => Math.abs(row.duration - release.duration) <= 3) : rows
@@ -2581,7 +2607,8 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY, deadline = Infinity) {
       }
       const rows = await matching(found || [])
       hadCandidates ||= rows.length > 0
-      const best = rows.length ? pickBest(rows, artist, title) : null
+      const release = rows.length ? await reference : null
+      const best = rows.length ? pickBest(rows, artist, title, release?.duration) : null
       if (best) {
         if (ytSearchSrc.size > 500) ytSearchSrc.clear()
         ytSearchSrc.set((artist + '|' + title).toLowerCase(), 'каталог')
@@ -2619,7 +2646,8 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY, deadline = Infinity) {
       if (rows.length && await reference) checked.add(q)
       hadCandidates ||= rows.length > 0
       usable = artistCandidates(usable, q, artist, title)
-      best = pickBest(usable, artist, title)
+      const release = usable.length ? await reference : null
+      best = pickBest(usable, artist, title, release?.duration)
       if (best) { won = q; break }
     }
     // Каждый пустой поиск стоит ~0.9-1.9 с тишины. Если вариантов понадобилось

@@ -116,6 +116,14 @@ test('варианты: одиночный артист не дублирует�
   ])
 })
 
+test('варианты: нейтральная пометка Extended Mix снимается только в запросе', () => {
+  const title = 'Our Harmony (Official Harmony of Hardcore 2022 Anthem) [Extended Mix]'
+  const list = ytQueryVariants('Spitnoise & Alee', title)
+  assert.ok(list[0].includes('[Extended Mix]'), 'точный запрос остаётся первым')
+  assert.ok(list.includes('Spitnoise & Alee Our Harmony (Official Harmony of Hardcore 2022 Anthem)'))
+  assert.ok(list.includes('Spitnoise Our Harmony (Official Harmony of Hardcore 2022 Anthem)'))
+})
+
 test('варианты: без артиста остаётся один запрос', () => {
   assert.deepEqual(ytQueryVariants('', 'Зачем'), ['Зачем'])
 })

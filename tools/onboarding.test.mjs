@@ -218,6 +218,28 @@ test('buildOnboardingProfile: только артисты тоже работа�
   assert.equal(p.evidence, 1);
 });
 
+test('buildOnboardingProfile: составной кредит артиста считается по любому имени', (t) => {
+  const db = tempDb(t, [
+    { artist: 'Hardx & NXZE', title: 'a', vec: vec([1, 0, 0]) },
+    { artist: 'Илья Содеролов & ArtVaDen', title: 'b', vec: vec([0, 1, 0]) },
+    { artist: 'Sorus', title: 'Maskid', vec: vec([0, 0, 1]) },
+  ]);
+  const p = buildOnboardingProfile(db, {
+    artists: ['Hardx, NX!ZE', 'Илья Содеролов, Samik, Eightsight, Intuicia', 'Maskid'],
+  });
+  assert.equal(p.artists, 2);
+  assert.equal(p.evidence, 2);
+  assert.ok(Math.abs(p.vec[0] - Math.SQRT1_2) < 1e-5);
+  assert.ok(Math.abs(p.vec[1] - Math.SQRT1_2) < 1e-5);
+  assert.equal(p.vec[2], 0, 'чужой артист с названием-тёзкой трека не считается');
+
+  const extra = buildOnboardingProfile(null, { artists: ['ViRxSdz, ISAXV, BX3VV'] }, {
+    artistExtras: new Map([['virxsdz, isaxv, bx3vv', { vecs: [vec([0, 0, 1])] }]]),
+  });
+  assert.equal(extra.artists, 1);
+  assert.deepEqual(Array.from(extra.vec), [0, 0, 1]);
+});
+
 test('saveChoice/readChoice: запись, чтение, устойчивость к мусору', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'onb-choice-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
