@@ -417,3 +417,31 @@ test('холодный старт без профиля меняет выбор�
     assert.notDeepEqual(a, c);
   } finally { db.close(); }
 });
+
+test('кэш buildProfile не путает треки с одинаковыми ts и типом события', () => {
+  const db = freshDb('profile-key-collision');
+  try {
+    const a = addTrack(db, 'A', 'Song', [1, 0, 0]);
+    const b = addTrack(db, 'B', 'Song', [0, 1, 0]);
+    const ts = Date.now();
+    const pa = buildProfile(db, [{ type: 'like', artist: 'A', title: 'Song', catalogId: a, ts }]);
+    const pb = buildProfile(db, [{ type: 'like', artist: 'B', title: 'Song', catalogId: b, ts }]);
+    assert.ok(pa.vec[0] > 0.9);
+    assert.ok(pb.vec[1] > 0.9, 'профиль B не должен получить закэшированный вектор A');
+    const pa2 = buildProfile(db, [{ type: 'like', artist: 'A', title: 'Song', catalogId: a, ts }]);
+    assert.ok(pa2.vec[0] > 0.9);
+  } finally { db.close(); }
+});
+
+test('кэш buildProfiles не путает журналы одинаковой длины с одинаковым последним ts', () => {
+  const db = freshDb('profiles-key-collision');
+  try {
+    const a = addTrack(db, 'A', 'Song', [1, 0, 0]);
+    const b = addTrack(db, 'B', 'Song', [0, 1, 0]);
+    const ts = Date.now();
+    const p1 = buildProfiles(db, [{ type: 'like', artist: 'A', title: 'Song', catalogId: a, ts }], { maxProfiles: 2 });
+    const p2 = buildProfiles(db, [{ type: 'like', artist: 'B', title: 'Song', catalogId: b, ts }], { maxProfiles: 2 });
+    assert.ok(p1.profiles[0].vec[0] > 0.9);
+    assert.ok(p2.profiles[0].vec[1] > 0.9, 'профиль B не должен получить закэшированный профиль A');
+  } finally { db.close(); }
+});

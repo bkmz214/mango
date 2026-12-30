@@ -887,9 +887,12 @@ async function handle(req, res) {
     // без этого фильтра в выдачу попадали треки, которых нет в библиотеке,
     // и они играли только через yt-dlp. Плюс устаревшие songId удалённых файлов.
     let map = null
-    try { map = await navidromeSongMap(400) } catch { map = null }
+    try { map = await navidromeSongMap(0) } catch { map = null }
     const memo = (globalThis.__localIndex ||= { m: null, cache: null, map: null, value: null })
-    if (memo.value && memo.m === m && memo.cache === cache && memo.map === map) return memo.value
+    const cachedMap = map || ndCache.map || null
+    if (memo.value && memo.m === m && memo.cache === cache && memo.map === cachedMap) return memo.value
+    // Карты ещё нет — ждём коротко, чтобы холодный /mix не остался без локальных.
+    if (!map) { try { map = await navidromeSongMap(400) } catch { map = null } }
     const index = {}
     for (const [key, e] of Object.entries(cache)) {
       if (!e || !Array.isArray(e.vec) || e.vec.length !== m.dim) continue
@@ -2273,8 +2276,10 @@ function currentPlaylistTaste(db) {
     return null
   }
 }
-function rememberSeedVec(key, vec, model, source) {
-  seedVecs[key] = { vec, model, source, at: Date.now() }
+function rememberSeedVec(key, vec, model, source, artist = '', title = '') {
+  seedVecs[key] = { vec, model, source, at: Date.now(), artist, title }
+  // seedVecs мутируется in-place: индекс и кэши профилей должны увидеть запись.
+  globalThis.__seedVecsVersion = (globalThis.__seedVecsVersion || 0) + 1
   // Таймер общий на процесс: локальная переменная жила один запрос, поэтому
   // антидубль не срабатывал и каждый запрос планировал свою запись файла.
   if (!globalThis.__seedFlush) {
@@ -3997,7 +4002,7 @@ async function navidromeSongMap(waitMs = 6000) {
 // --- локальные станции: k-means по 28 мерам звука, без Яндекса ---
 const STATIONS_TTL = 10 * 60 * 1000
 const stationsCache = (globalThis.__stationsCache ||= { at: 0, localList: null, clusters: null, pending: null })
-const catalogShelvesCache = { at: 0, db: null, tracks: 0, list: [] }
+const catalogShelvesCache = (globalThis.__catalogShelvesCache ||= { at: 0, db: null, tracks: 0, list: [] })
 const STATION_NAMES = ['Ночное', 'Спокойное', 'Медленное', 'Разное', 'Танцевальное', 'Энергичное', 'Быстрое', 'Тяжёлое']
 
 function ndCoverUrl(coverArt) {
@@ -5351,14 +5356,15 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   const noProfile = Boolean(opts.noProfile)
   // Затравка трека — не вкус: её не выбрасываем даже на шаге «без профиля».
   const onboarding = Boolean(opts.onboardingProfile)
-  let profile = opts.onboardingProfile || (opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : noProfile ? null : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs }))
+  let profile = opts.onboardingProfile ? { ...opts.onboardingProfile, onboarding: true }
+    : (opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : noProfile ? null : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs }))
   // A weak artist-only import may represent fewer recordings than the saved collection.
   // Use the confirmed collection recordings, not names or popularity, as the first-wave axis.
   const personalTaste = opts.personal && !noProfile && !seedId && !opts.seedVec
   const collection = onboarding || personalTaste ? currentPlaylistTaste(db) : null
   const collectionCovered = Boolean(collection && collection.matched >= 8 && collection.total > 0 &&
     collection.matched >= Math.ceil(collection.total * 0.1))
-  const useCollectionAxis = Boolean(onboarding && collectionCovered && !profile.clusters &&
+  const useCollectionAxis = Boolean(onboarding && collectionCovered && !profile.clusters && Number(profile.artists) > 0 &&
     collection.matched >= Math.max(8, 2 * profile.evidence) && collection.axis.some(x => x !== 0))
   if (useCollectionAxis) profile = { ...profile, vec: collection.axis, evidence: collection.matched }
   yield
@@ -5615,7 +5621,7 @@ function waveResult(rows, profile, seedId, langs, session) {
   return {
     results: rows.map(catalogItem),
     // Готовность — не «есть хоть какой-то вектор», а «набралось достаточно сигнала».
-    ready: Boolean(profile && profile.vec) && evidence >= READY_EVIDENCE,
+    ready: Boolean(profile && profile.vec) && (profile.onboarding === true || evidence >= READY_EVIDENCE),
     evidence,
     threshold: READY_EVIDENCE,
     source: 'catalog',
@@ -5811,7 +5817,7 @@ async function resolveSeedVector(artist, title, opts = {}) {
   if (scUrl) {
     try {
       const vec = await embedFromUrl('http://127.0.0.1:4540/sc-audio?u=' + encodeURIComponent(scUrl), 'soundcloud')
-      rememberSeedVec(key, vec, 'sc', 'soundcloud')
+      rememberSeedVec(key, vec, 'sc', 'soundcloud', artist, title)
       return { vec, source: 'soundcloud', cached: false }
     } catch { /* SC не отдал — падаем на превью ниже */ }
   }
@@ -5834,7 +5840,7 @@ async function resolveSeedVector(artist, title, opts = {}) {
   // Эмбеддер не ходит по TLS к CDN напрямую: превью отдаём через собственный прокси.
   const proxied = 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(preview)
   const vec = await embedFromUrl(proxied, src)
-  rememberSeedVec(key, vec, 'preview', src)
+  rememberSeedVec(key, vec, 'preview', src, artist, title)
   return { vec, source: src, cached: false }
 }
 
@@ -6338,7 +6344,7 @@ if (url.pathname === '/mix') {
 }
 
 if (url.pathname === '/weekly') {
-  const limit = Number(url.searchParams.get('limit') || 18)
+  const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 18) || 18))
   // Основной путь — тот же каталожный скорер, что у /wave: профиль по
   // событиям, онбординг-приор, направления, skip/fatigue и cap артиста.
   try {
@@ -8073,7 +8079,7 @@ const audsetLyricsCache = (globalThis.__audsetLyricsCache ||= new Map())
     const noAi = wantsNoAi(url)
     const hit = cacheGet('sg:' + q + (noAi ? '|noai' : ''))
     if (hit) return json(res, 200, { results: hit, cached: true })
-    const partial = cacheGetPrefix('sg:', q, noAi)
+    const partial = url.searchParams.get('refresh') === '1' ? null : cacheGetPrefix('sg:', q, noAi)
     if (partial) return json(res, 200, { results: partial, cached: true, partial: true })
     try {
       const items = await catalogSearch(q, { variants: 1, limits: { itunes: 12, deezer: 10, ym: 8 }, max: 14 })

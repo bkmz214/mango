@@ -201,8 +201,9 @@ function libVectorIndex(source) {
 }
 function seedVectorIndex(source) {
   const count = source && typeof source === 'object' ? Object.keys(source).length : 0;
+  const version = source && typeof source === 'object' && globalThis.__seedVectors === source ? (globalThis.__seedVecsVersion || 0) : 0;
   const hit = source && typeof source === 'object' ? seedVectorIndexes.get(source) : null;
-  if (hit && hit.count === count) return hit;
+  if (hit && hit.count === count && hit.version === version) return hit;
   const byKey = new Map();
   const byArtist = new Map();
   for (const [key, entry] of Object.entries(source || {})) {
@@ -217,7 +218,7 @@ function seedVectorIndex(source) {
       else byArtist.set(group, [v]);
     }
   }
-  const value = { count, byKey, byArtist };
+  const value = { count, version, byKey, byArtist };
   if (source && typeof source === 'object') seedVectorIndexes.set(source, value);
   return value;
 }
@@ -244,8 +245,9 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
   const artists = new Map();
   // Скип, за которым было дослушивание, в профиль не идёт: человек трек принял.
   for (const ev of feedbackEvents(events, now, session)) {
-    const scale = Number.isFinite(Number(ev.weightScale)) ? Math.max(0, Math.min(1, Number(ev.weightScale))) : 1;
-    const weight = eventWeight(ev) * scale;
+    // weightScale (постепенный возврат старой истории) уже учтён в eventWeight,
+    // поэтому штрафы скипов и усталость артиста видят ту же шкалу.
+    const weight = eventWeight(ev);
     if (!weight) continue;
     const ageDays = Math.max(0, (now - (ev.ts || now)) / DAY);
     const decay = Math.exp(-ageDays / decayDays);
@@ -374,32 +376,56 @@ function aggregateRows(rows, dim, scales = null) {
 
 const round2 = (x) => Math.round(x * 100) / 100;
 
-const profileMemo = new WeakMap();
+const profileMemo = new WeakMap(); // db -> Map<key, { at, value }>
+
+/**
+ * Сигнатура журнала событий для кэшей: все поля, влияющие на вес/вектор.
+ * Одних ts/type.length недостаточно — like A и like B с тем же временем
+ * давали одинаковый ключ и чужой профиль из кэша.
+ */
+function eventListSignature(list) {
+  let h1 = 2166136261;
+  let h2 = 0x9e3779b9;
+  for (const ev of list || []) {
+    const s = [
+      ev?.type ?? '', ev?.artist ?? '', ev?.title ?? '', ev?.catalogId ?? '', ev?.songId ?? '', ev?.ymId ?? '',
+      ev?.ts ?? '', ev?.weightScale ?? 1, ev?.selected ? 1 : 0, ev?.preview ? 1 : 0, ev?.technical ? 1 : 0,
+      ev?.quickSkip ? 1 : 0, ev?.ratio ?? '', ev?.pos ?? '', ev?.dur ?? '', ev?.boundedSkip ?? '', ev?.resolvedStart ? 1 : 0,
+    ].join('\u0001');
+    for (let i = 0; i < s.length; i += 1) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 16777619);
+      h2 = Math.imul(h2 ^ c, 2246822519);
+      h2 = (h2 << 13) | (h2 >>> 19);
+    }
+    h1 = Math.imul(h1 ^ 0x1f, 16777619);
+    h2 = Math.imul(h2 ^ 0x2f, 2246822519);
+  }
+  return `${(list || []).length}:${h1 >>> 0}:${h2 >>> 0}`;
+}
+
 export function buildProfile(db, events, opts = {}) {
   const t0 = Date.now();
   try {
     const list = events || [];
-    let sig = 2166136261;
-    for (const ev of list) {
-      sig = Math.imul(sig ^ (Number(ev?.ts) || 0), 16777619);
-      sig = Math.imul(sig ^ String(ev?.type || '').length, 16777619);
-      sig = Math.imul(sig ^ (Number(ev?.weightScale ?? 1) * 1000), 16777619);
-    }
     let dbStamp = 0;
     try {
       dbStamp = `${db.prepare('PRAGMA data_version').get().data_version}:${db.prepare('SELECT total_changes() AS n').get().n}`;
     } catch { /* тестовый db без PRAGMA */ }
     const seedCount = opts.seedVectors ? Object.keys(opts.seedVectors).length : 0;
     const libCount = opts.libVectors ? Object.keys(opts.libVectors).length : 0;
-    const key = `${list.length}:${sig >>> 0}:${opts.decayDays || 21}:${opts.now || ''}:${seedCount}:${vectorSourceId(opts.seedVectors)}:${libCount}:${vectorSourceId(opts.libVectors)}:${dbStamp}`;
-    const memo = db && typeof db === 'object' ? profileMemo.get(db) : null;
-    if (memo && memo.key === key && Date.now() - memo.at < 60000) return memo.value;
+    // now влияет на decay, но локальный слой зовёт buildProfile(..., now=Date.now())
+    // на каждый запрос: округляем до минуты, иначе кэш не попадает никогда.
+    const nowBucket = Math.floor((Number(opts.now) || Date.now()) / 60000);
+    const key = `${eventListSignature(list)}:${opts.decayDays || 21}:${nowBucket}:${seedCount}:${vectorSourceId(opts.seedVectors)}:${libCount}:${vectorSourceId(opts.libVectors)}:${dbStamp}`;
+    const memoHit = memoGet(profileMemo, db, key);
+    if (memoHit) return memoHit;
     const { rows, artists } = collectEvents(db, events, opts);
     const dim = rows.length ? rows[0].vec.length : 0;
     const { vec, evidence } = aggregateRows(rows, dim);
     const topArtists = [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name);
     const value = { vec, evidence: round2(evidence), topArtists };
-    if (db && typeof db === 'object') profileMemo.set(db, { key, at: Date.now(), value });
+    memoSet(profileMemo, db, key, value);
     return value;
   } finally {
     globalThis.__perf?.record('buildProfile', Date.now() - t0);
@@ -489,14 +515,35 @@ export function playlistDirections(rows = []) {
  * Вкус как несколько направлений, а не одна средняя точка: у меlомана «среднее» по всем
  * жанрам не значит ничего, а 3-5 центроидов дают каждому жанру своего кандидата.
  */
-const profilesMemo = new WeakMap(); // db -> { key, at, value }
+const profilesMemo = new WeakMap(); // db -> Map<key, { at, value }>
 const vectorSourceIds = new WeakMap();
 let nextVectorSourceId = 1;
 function vectorSourceId(source) {
   if (!source || typeof source !== 'object') return 0;
   let id = vectorSourceIds.get(source);
   if (!id) { id = nextVectorSourceId++; vectorSourceIds.set(source, id); }
-  return id;
+  // seedVecs мутируется in-place (rememberSeedVec), поэтому одной идентичности
+  // объекта мало: версия растёт при каждой записи и инвалидирует индексы/кэши.
+  const version = globalThis.__seedVectors === source ? (globalThis.__seedVecsVersion || 0) : 0;
+  return `${id}:${version}`;
+}
+
+function memoGet(store, db, key) {
+  const map = db && typeof db === 'object' ? store.get(db) : null;
+  const hit = map && map.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at >= 60000) { map.delete(key); return null; }
+  map.delete(key);
+  map.set(key, hit);
+  return hit.value;
+}
+function memoSet(store, db, key, value, cap = 8) {
+  if (!db || typeof db !== 'object') return;
+  let map = store.get(db);
+  if (!map) { map = new Map(); store.set(db, map); }
+  map.delete(key);
+  map.set(key, { at: Date.now(), value });
+  while (map.size > cap) map.delete(map.keys().next().value);
 }
 
 function buildProfilesImpl(db, events, { maxProfiles = 8, minShare = 0.05, recentWindow = 30, ...opts } = {}) {
@@ -516,14 +563,14 @@ function buildProfilesImpl(db, events, { maxProfiles = 8, minShare = 0.05, recen
   try {
     dbStamp = `${db.prepare('PRAGMA data_version').get().data_version}:${db.prepare('SELECT total_changes() AS n').get().n}`;
   } catch { /* тестовый/нестандартный db — без версии */ }
-  const memoKey = `${list.length}:${(list[list.length - 1] || {}).ts || 0}:${maxProfiles}:${minShare}:${opts.decayDays || 21}:${seedCount}:${seedId}:${libCount}:${libId}:${dbStamp}`;
-  const memoHit = profilesMemo.get(db);
-  if (memoHit && memoHit.key === memoKey && Date.now() - memoHit.at < 60000) return memoHit.value;
+  const memoKey = `${eventListSignature(list)}:${maxProfiles}:${minShare}:${opts.decayDays || 21}:${seedCount}:${seedId}:${libCount}:${libId}:${dbStamp}`;
+  const memoHit = memoGet(profilesMemo, db, memoKey);
+  if (memoHit) return memoHit;
 
   const { rows } = collectEvents(db, events, opts);
   if (!rows.length) {
     const empty = { profiles: [], evidence: 0, count: 0 };
-    profilesMemo.set(db, { key: memoKey, at: Date.now(), value: empty });
+    memoSet(profilesMemo, db, memoKey, empty);
     return empty;
   }
   const dim = rows[0].vec.length;
@@ -638,7 +685,7 @@ function buildProfilesImpl(db, events, { maxProfiles = 8, minShare = 0.05, recen
 
   const kept = merged.filter((p) => p.share >= minShare && (p.pos || 0) > 0);
   const value = { profiles: kept.length ? kept : merged.slice(0, 1), evidence: round2(totalNet), count: kept.length };
-  profilesMemo.set(db, { key: memoKey, at: Date.now(), value });
+  memoSet(profilesMemo, db, memoKey, value);
   return value;
 }
 

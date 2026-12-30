@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { rmSync } from 'node:fs';
 import {
   eventWeight, playedRatio, dislikedTracks, dislikedArtistCounts, annotateSkips,
-  SKIP_STEPS, skipWeight, skipPenalties, rankMix, trackKey, ARTIST_DISLIKE_BAN, localDateKey, SKIP_IGNORE_SEC,
+  SKIP_STEPS, skipWeight, skipPenalties, rankMix, trackKey, ARTIST_DISLIKE_BAN, localDateKey, SKIP_IGNORE_SEC, WEIGHTS,
 } from './rank.mjs';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
 import { rankCatalog } from './wave-catalog.mjs';
@@ -78,6 +78,11 @@ test('eventWeight: скип после половины — не сигнал', 
   assert.equal(eventWeight({ type: 'skip', ratio: 0.9 }), 0);
   // без ratio/dur не гадаем по одному pos: это такой же ранний скип, как ratio=0.1
   assert.equal(eventWeight({ type: 'skip', pos: 45 }), skipWeight({ type: 'skip' }));
+});
+
+test('eventWeight: weightScale старой истории масштабирует любой сигнал', () => {
+  assert.equal(eventWeight({ type: 'finish', artist: 'Old', title: 'Song', ts: 1, weightScale: 0 }), 0);
+  assert.equal(eventWeight({ type: 'like', artist: 'Old', title: 'Song', ts: 1, weightScale: 0.25 }), WEIGHTS.like * 0.25);
 });
 
 test('eventWeight: finish масштабируется долей, like — нет', () => {

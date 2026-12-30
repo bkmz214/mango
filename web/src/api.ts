@@ -856,9 +856,18 @@ export async function hubSearch(q: string, onPartial?: (rows: HubMedia[]) => voi
 
 /** Быстрые подсказки для выпадашки: один вариант запроса, мало источников. */
 export async function hubSuggest(q: string): Promise<HubMedia[]> {
+  let partial: HubMedia[] = []
   try {
     const raw = await hubCall('/suggest?q=' + encodeURIComponent(q))
-    return JSON.parse(raw).results ?? []
+    const parsed = JSON.parse(raw)
+    if (!parsed.partial) return parsed.results ?? []
+    partial = parsed.results ?? []
+    try {
+      const full = await hubCall('/suggest?q=' + encodeURIComponent(q) + '&refresh=1')
+      return JSON.parse(full).results ?? partial
+    } catch {
+      return partial
+    }
   } catch {
     return []
   }

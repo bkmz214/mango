@@ -258,7 +258,7 @@ export function annotateSkips(events = [], now = Date.now(), { windowDays = SKIP
   return out
 }
 
-export function eventWeight(ev) {
+function eventWeightBase(ev) {
   const type = String((ev && ev.type) || '')
   // Превью — не прослушивание. Трек длится 4 минуты, а превью 30 секунд, поэтому
   // ratio у него 1.0 и finish получал полный вес 1.0: модель считала, что человек
@@ -288,6 +288,15 @@ export function eventWeight(ev) {
   }
   // like/dislike/start — явные действия или короткий сигнал, доля не уточняет.
   return w
+}
+
+export function eventWeight(ev) {
+  const base = eventWeightBase(ev)
+  if (!base) return base
+  const scale = ev && ev.weightScale != null && Number.isFinite(Number(ev.weightScale))
+    ? Math.max(0, Math.min(1, Number(ev.weightScale)))
+    : 1
+  return base * scale
 }
 
 /**
