@@ -122,8 +122,18 @@ export function setVector(db, trackId, vec, model = 'unknown') {
 }
 
 /** @returns {Float32Array|null} */
+const vectorStatements = new WeakMap();
+function vectorStatement(db) {
+  let stmt = vectorStatements.get(db);
+  if (!stmt) {
+    stmt = db.prepare('SELECT dim, vec FROM vectors WHERE track_id = ?');
+    vectorStatements.set(db, stmt);
+  }
+  return stmt;
+}
+
 export function getVector(db, trackId) {
-  const row = db.prepare('SELECT dim, vec FROM vectors WHERE track_id = ?').get(trackId);
+  const row = vectorStatement(db).get(trackId);
   if (!row) return null;
   const buf = Buffer.from(row.vec);
   return new Float32Array(buf.buffer, buf.byteOffset, row.dim);

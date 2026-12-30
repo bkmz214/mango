@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spaceArtists } from './artist-spacing.mjs'
+import { spaceArtists, capArtists } from './artist-spacing.mjs'
 
 test('spaceArtists: один артист не чаще чем раз в 4 слота в первых 15', () => {
   const items = [
@@ -28,4 +28,18 @@ test('spaceArtists: учитывает previous перед началом окн
   const same = [{ artist: 'A', title: '1' }, { artist: 'A', title: '2' }]
   assert.deepEqual(spaceArtists(same), same)
   assert.deepEqual(spaceArtists([], {}), [])
+})
+
+test('capArtists: не больше двух треков одной группы исполнителей', () => {
+  const items = [
+    { artist: 'A', title: 'a1' },
+    { artist: 'A & B', title: 'a2' },
+    { artist: 'A feat. C', title: 'a3' },
+    { artist: 'B', title: 'b1' },
+    { artist: 'D', title: 'd1' },
+    { artist: 'D', title: 'd2' },
+    { artist: 'D', title: 'd3' },
+    { artist: 'E', title: 'e1' },
+  ]
+  assert.deepEqual(capArtists(items, 2).map((x) => x.title), ['a1', 'a2', 'b1', 'd1', 'd2', 'e1'])
 })

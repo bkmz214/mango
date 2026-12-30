@@ -6,7 +6,12 @@
 // прежним — и алгоритм продолжал подсовывать похожих.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { manualDislikeEvents, withManualDislikes, eventWeight, WEIGHTS } from './rank.mjs';
+import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
+import { buildProfile } from './wave-catalog.mjs';
 
 test('manualDislikeEvents: превращает записи в события dislike', () => {
   const out = manualDislikeEvents([{ artist: 'Кто-то', title: 'Трек' }], 1000);
@@ -74,4 +79,23 @@ test('withManualDislikes: не мутирует исходный журнал', 
   const copy = [...events];
   withManualDislikes(events, [{ artist: 'A', title: 'B' }], 1);
   assert.deepEqual(events, copy);
+});
+
+test('ручной дизлайк артиста (без title) сдвигает центр вкуса', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dislike-artist-'));
+  t.after(() => { try { db.close() } catch { /* уже закрыта */ } rmSync(dir, { recursive: true, force: true }) });
+  const db = openCatalog(join(dir, 'catalog.db'));
+  const good = upsertTrack(db, { deezer_id: 'it:good', artist: 'Good', title: 'G', preview_url: 'http://p/g' }).id;
+  const bad1 = upsertTrack(db, { deezer_id: 'it:bad1', artist: 'Bad', title: 'B1', preview_url: 'http://p/b1' }).id;
+  const bad2 = upsertTrack(db, { deezer_id: 'it:bad2', artist: 'Bad & Friend', title: 'B2', preview_url: 'http://p/b2' }).id;
+  setVector(db, good, Float32Array.from([1, 0, 0, 0]));
+  setVector(db, bad1, Float32Array.from([0, 1, 0, 0]));
+  setVector(db, bad2, Float32Array.from([0, 0, 1, 0]));
+  const now = Date.now();
+  const listened = [{ type: 'like', artist: 'Good', title: 'G', ts: now }];
+  const before = buildProfile(db, listened, { now });
+  const after = buildProfile(db, withManualDislikes(listened, [{ artist: 'Bad', title: '', scope: 'artist' }], now), { now });
+  assert.ok(before.vec[1] === 0 && after.vec[1] < -0.2, 'вектор ушёл от трека дизлайкнутого артиста');
+  assert.ok(after.vec[2] < -0.2, 'второй трек той же группы артистов тоже учтён');
+  assert.ok(after.evidence > before.evidence, 'дизлайк виден в объёме сигнала');
 });

@@ -174,6 +174,7 @@ function Image({ src, fallback, skip, onWaveLoad, pending, ready }: Props & { sr
   }, [resolved, displayOnly, onWaveLoad])
   return resolved ? <img ref={image} key={displayOnly ? 'plain' : 'initial'} className="real-cover"
     crossOrigin={sample ? 'anonymous' : undefined} src={resolved} alt="" draggable={false}
+    loading="lazy" decoding="async"
     style={pending ? {display:'none'} : undefined}
     onLoad={e => { ready?.(); paint(e.currentTarget) }}
     onError={sample ? () => setDisplayOnly(true) : skip} /> : fallback ?? null

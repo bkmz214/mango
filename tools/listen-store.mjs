@@ -40,9 +40,25 @@ export function buildListenEvent(b, { stationIdOf = () => '' } = {}) {
   }
 }
 export function createListenStore(file, { max = LISTEN_MAX, log = console.error } = {}) {
+  let cached = null
+  function stamp() {
+    try {
+      const st = fs.statSync(file)
+      return `${st.mtimeMs}:${st.size}`
+    } catch {
+      return 'missing'
+    }
+  }
+  function remember(state) {
+    cached = { stamp: stamp(), state }
+    return state
+  }
+  function invalidate() { cached = null }
   function read() {
+    const now = stamp()
+    if (cached && cached.stamp === now) return cached.state
     let text = null
-    try { text = fs.readFileSync(file, 'utf8') } catch { return { v: 2, events: [] } }
+    try { text = fs.readFileSync(file, 'utf8') } catch { return remember({ v: 2, events: [] }) }
     let raw = null
     try {
       raw = JSON.parse(text)
@@ -51,14 +67,15 @@ export function createListenStore(file, { max = LISTEN_MAX, log = console.error 
       // не пропал при следующей записи, и говорим об этом вслух.
       log('listen read:', String((e && e.message) || e))
       try { fs.renameSync(file, file + '.corrupt-' + Date.now()) } catch { /* уже увели */ }
-      return { v: 2, events: [] }
+      return remember({ v: 2, events: [] })
     }
     // Голый массив — формат до версии 2. Раньше он тоже читался как пустой журнал.
-    if (Array.isArray(raw)) return { v: 2, events: raw }
-    return raw && Array.isArray(raw.events) ? { v: 2, events: raw.events } : { v: 2, events: [] }
+    if (Array.isArray(raw)) return remember({ v: 2, events: raw })
+    return remember(raw && Array.isArray(raw.events) ? { v: 2, events: raw.events } : { v: 2, events: [] })
   }
 
   function write(state) {
+    invalidate()
     const events = (state && Array.isArray(state.events) ? state.events : []).slice(-max)
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true })

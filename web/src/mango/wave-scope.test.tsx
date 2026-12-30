@@ -10,7 +10,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-it('Моя волна не показывает ползунок и игнорирует сохранённую новизну', async () => {
+it('Моя волна показывает ползунок новизны и передаёт сохранённое значение', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('fixture only')))
   const wave = vi.spyOn(api, 'hubWaveDetail').mockResolvedValue({ results: [], degraded: null })
@@ -18,10 +18,29 @@ it('Моя волна не показывает ползунок и игнори
   localStorage.setItem('mango.novelty', '1')
   try {
     await act(async () => { render(<App2 />) })
-    expect(screen.queryByLabelText('Новизна волны')).toBeNull()
+    expect(screen.getByLabelText('Новизна волны')).toBeTruthy()
     const modes = within(screen.getByRole('group', { name: 'Источник волны' }))
     await act(async () => { fireEvent.click(modes.getByRole('button', { name: 'Моя волна' })) })
-    expect(wave.mock.calls.some(([, , scope, novelty]) => scope === 'all' && novelty === 0)).toBe(true)
+    expect(wave.mock.calls.some(([, , scope, novelty]) => scope === 'all' && novelty === 1)).toBe(true)
+  } finally {
+    if (previous === null) localStorage.removeItem('mango.novelty')
+    else localStorage.setItem('mango.novelty', previous)
+  }
+})
+
+it('ползунок новизны по умолчанию 30% и сохраняет выбранное значение', async () => {
+  const previous = localStorage.getItem('mango.novelty')
+  localStorage.removeItem('mango.novelty')
+  try {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('fixture only')))
+    vi.spyOn(api, 'hubWaveDetail').mockResolvedValue({ results: [], degraded: null })
+    await act(async () => { render(<App2 />) })
+    const slider = screen.getByLabelText('Новизна волны') as HTMLInputElement
+    expect(slider.value).toBe('0.3')
+    await act(async () => { fireEvent.change(slider, { target: { value: '0.65' } }) })
+    expect(localStorage.getItem('mango.novelty')).toBe('0.65')
+    expect(screen.getByText('65%')).toBeTruthy()
   } finally {
     if (previous === null) localStorage.removeItem('mango.novelty')
     else localStorage.setItem('mango.novelty', previous)

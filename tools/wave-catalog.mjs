@@ -5,7 +5,7 @@ import { matrixFor, profileCosine, cosinePair, centerVector } from './vector-cac
 import { eventWeight, feedbackEvents, READY_EVIDENCE, buildWhy, MAX_PER_ARTIST, trackKey } from './rank.mjs'
 import { decadeOfYear, yearBonus } from './year-signal.mjs'
 import { trackLang, langBonus, langLabel, langPenalty, LANG_BONUS_MAX } from './lang.mjs'
-import { artistKeyOf, affinityMap, AFFINITY_BOOST } from './artist-affinity.mjs'
+import { artistKeyOf, artistGroupKey, affinityMap, AFFINITY_BOOST } from './artist-affinity.mjs'
 import { waveKeyOf } from './wave-exclude.mjs'
 
 const DAY = 86400000;
@@ -16,6 +16,26 @@ const DAY = 86400000;
  * доминирующее направление перестаёт быть доминирующим.
  */
 export const SHARE_POW = 0.7
+
+/** Финальный проход по лимиту исполнителя: одна причина для всех веток. */
+function capArtistRows(rows, limit, perArtist = MAX_PER_ARTIST) {
+  const seen = new Set()
+  const counts = new Map()
+  const out = []
+  for (const row of rows || []) {
+    if (!row || seen.has(row.id)) continue
+    const key = artistGroupKey(row.artist)
+    if (key) {
+      const n = counts.get(key) || 0
+      if (n >= perArtist) continue
+      counts.set(key, n + 1)
+    }
+    seen.add(row.id)
+    out.push(row)
+    if (out.length >= limit) break
+  }
+  return out
+}
 
 /**
  * Потолок добавки за темп. Держим маленьким: разброс косинусов в пуле 0.85,
@@ -106,6 +126,7 @@ function normalize(vec) {
 // Профилю нужны сырые векторы только из истории. Сохраняем прежнее правило:
 // при совпадении нормализованных названий берём последний трек с вектором.
 const eventIndexes = new WeakMap();
+const artistVectorIndexes = new WeakMap();
 function eventIndex(db) {
   const version = db.prepare('PRAGMA data_version').get().data_version;
   const changes = db.prepare('SELECT total_changes() AS n').get().n;
@@ -117,6 +138,30 @@ function eventIndex(db) {
   }
   eventIndexes.set(db, { version, changes, ids });
   return ids;
+}
+
+// Векторы всех каталожных треков артиста нужны только для ручного дизлайка
+// артиста (scope:'artist'): раньше событие с пустым title не находило ни одного
+// вектора и не влияло на центр вкуса. Кэш по data_version/total_changes.
+function artistVectors(db, name) {
+  const key = artistGroupKey(name)
+  if (!key) return []
+  const version = db.prepare('PRAGMA data_version').get().data_version
+  const changes = db.prepare('SELECT total_changes() AS n').get().n
+  let cached = artistVectorIndexes.get(db)
+  if (!cached || cached.version !== version || cached.changes !== changes) {
+    cached = { version, changes, byKey: new Map() }
+    artistVectorIndexes.set(db, cached)
+  }
+  if (cached.byKey.has(key)) return cached.byKey.get(key)
+  const list = []
+  for (const row of db.prepare('SELECT t.id, t.artist FROM tracks t JOIN vectors v ON v.track_id = t.id').iterate()) {
+    if (artistGroupKey(row.artist) !== key) continue
+    const vec = getVector(db, row.id)
+    if (vec) list.push(vec)
+  }
+  cached.byKey.set(key, list)
+  return list
 }
 
 function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVectors = null, seedVectors = null, session = false } = {}) {
@@ -154,6 +199,24 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
   for (const ev of feedbackEvents(events, now, session)) {
     const weight = eventWeight(ev);
     if (!weight) continue;
+    const ageDays = Math.max(0, (now - (ev.ts || now)) / DAY);
+    const decay = Math.exp(-ageDays / decayDays);
+    // Ручной дизлайк артиста (scope:'artist') приходит с пустым title.
+    // Размазываем его вес -2 по векторам треков артиста: центр вкуса
+    // сдвигается от него, но один артист не переворачивает профиль.
+    if (ev.type === 'dislike' && !String(ev.title || '').trim()) {
+      const vecs = artistVectors(db, ev.artist);
+      if (!vecs.length) continue;
+      const share = weight / vecs.length;
+      for (const vec of vecs) {
+        rows.push({
+          vec, weight: share, decay, artist: ev.artist,
+          track: 'artist:' + artistGroupKey(ev.artist),
+          ts: Number(ev.ts) || now, type: String(ev.type || ''), quickSkip: Boolean(ev.quickSkip),
+        });
+      }
+      continue;
+    }
     const vec = ev.catalogId
       ? vector(ev.catalogId)
       : (ev.songId ? libById.get(String(ev.songId)) : null)
@@ -161,8 +224,6 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
         || libByKey.get(normalizeKey(ev.artist, ev.title))
         || seedByKey.get(normalizeKey(ev.artist, ev.title));
     if (!vec) continue;
-    const ageDays = Math.max(0, (now - (ev.ts || now)) / DAY);
-    const decay = Math.exp(-ageDays / decayDays);
     // topArtists — «кого я слушаю», а не «кого я лайкнул»: положительный вес
     // с затуханием. Раньше здесь были только like/dislike, и профиль показывал
     // 2 артиста при 72 в истории — отсюда ложный диагноз «профиль тонкий»
@@ -192,17 +253,40 @@ export function sessionRows(db, events, opts = {}) {
   return collectEvents(db, events, { ...opts, session: true }).rows;
 }
 
+export const ARTIST_MASS_CAP = 0.12
+
 function aggregateRows(rows, dim) {
+  // Один артист не должен съедать центр вкуса: 15 дослушиваний одного
+  // исполнителя раньше перевешивали несколько других. Положительную массу
+  // артиста ограничиваем 12% от общего положительного веса. Отрицательные
+  // веса (дизлайки) не масштабируем, evidence считаем по исходным весам.
+  let posTotal = 0
+  const posByArtist = new Map()
+  for (const r of rows) {
+    if (r.vec.length !== dim) continue
+    const w = r.weight * r.decay
+    if (!(w > 0)) continue
+    posTotal += w
+    const key = artistGroupKey(r.artist || '')
+    if (key) posByArtist.set(key, (posByArtist.get(key) || 0) + w)
+  }
+  const scale = new Map()
+  if (posByArtist.size > 1 && posTotal > 0) {
+    for (const [key, mass] of posByArtist) {
+      if (mass > posTotal * ARTIST_MASS_CAP) scale.set(key, (posTotal * ARTIST_MASS_CAP) / mass)
+    }
+  }
   let acc = null;
   let evidence = 0;
   for (const r of rows) {
     if (r.vec.length !== dim) continue;
     if (!acc) acc = new Float32Array(dim);
-    const w = r.weight * r.decay;
+    const raw = r.weight * r.decay;
+    const w = raw > 0 ? raw * (scale.get(artistGroupKey(r.artist || '')) || 1) : raw;
     for (let i = 0; i < dim; i += 1) acc[i] += r.vec[i] * w;
     // Вектор — со знаком (дизлайк уводит в сторону), evidence — по модулю:
     // это мера количества сигнала, а не его направления.
-    evidence += Math.abs(w);
+    evidence += Math.abs(raw);
   }
   return { vec: acc ? normalize(acc) : null, evidence };
 }
@@ -309,7 +393,8 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
   // Число seed-векторов в ключе: вектор трека появляется ПОЗЖЕ события, и без
   // этого кэш мог отдать профиль, посчитанный до его появления.
   const seedCount = opts.seedVectors ? Object.keys(opts.seedVectors).length : 0;
-  const memoKey = `${list.length}:${(list[list.length - 1] || {}).ts || 0}:${maxProfiles}:${minShare}:${opts.decayDays || 21}:${seedCount}`;
+  const libCount = opts.libVectors ? Object.keys(opts.libVectors).length : 0;
+  const memoKey = `${list.length}:${(list[list.length - 1] || {}).ts || 0}:${maxProfiles}:${minShare}:${opts.decayDays || 21}:${seedCount}:${libCount}`;
   const memoHit = profilesMemo.get(db);
   if (memoHit && memoHit.key === memoKey && Date.now() - memoHit.at < 60000) return memoHit.value;
 
@@ -508,16 +593,7 @@ export function rankMatrix(m, options, tasteWindows = null) {
     novelty: 0, salt: 0, playlistBonus: null, trendBoost: 0, affinity: null })
   const tail = rankWithDiscovery(m, options)
   if (!head.length) return tail
-  const rows = new Map(), counts = new Map()
-  for (const row of head.map(row => ({ ...row, closeOpening: true })).concat(tail)) {
-    const artist = artistKeyOf(row.artist)
-    const count = counts.get(artist) || 0
-    if (rows.has(row.id) || count >= perArtist) continue
-    rows.set(row.id,row)
-    counts.set(artist,count+1)
-    if (rows.size >= limit) break
-  }
-  return [...rows.values()]
+  return capArtistRows(head.map(row => ({ ...row, closeOpening: true })).concat(tail), limit, perArtist)
 }
 
 function rankWithDiscovery(m, options) {
@@ -526,17 +602,7 @@ function rankWithDiscovery(m, options) {
     const primary = rankBase(m, { ...options, profiles: null })
     const directions = rankBase(m, options)
     const keep = Math.floor(Math.min(visible, limit) * 0.75)
-    const rows = new Map()
-    const artists = new Map()
-    for (const row of [...primary.slice(0, keep), ...directions, ...primary]) {
-      const artist = artistKeyOf(row.artist)
-      const count = artists.get(artist) || 0
-      if (rows.has(row.id) || count >= perArtist) continue
-      rows.set(row.id, row)
-      artists.set(artist, count + 1)
-      if (rows.size >= limit) break
-    }
-    return [...rows.values()]
+    return capArtistRows([...primary.slice(0, keep), ...directions, ...primary], limit, perArtist)
   }
   if (playlistBonus?.length !== m.count || !playlistBonus.some(Boolean)) return rankBase(m, options)
   // Резерв для фильтров не должен увеличивать защищённую часть видимой очереди.
@@ -546,19 +612,23 @@ function rankWithDiscovery(m, options) {
   const result = rows.slice(0, protect)
   const chosen = new Set(result.map(r => r.id))
   const counts = new Map()
-  for (const r of result) counts.set(r.artist, (counts.get(r.artist) || 0) + 1)
+  for (const r of result) {
+    const key = artistGroupKey(r.artist)
+    counts.set(key, (counts.get(key) || 0) + 1)
+  }
   for (const r of rankBase(m, options).concat(rows)) {
     if (result.length >= rows.length) break
-    const count = counts.get(r.artist) || 0
+    const key = artistGroupKey(r.artist)
+    const count = counts.get(key) || 0
     if (chosen.has(r.id) || count >= perArtist) continue
     result.push(r)
     chosen.add(r.id)
-    counts.set(r.artist, count + 1)
+    counts.set(key, count + 1)
   }
-  return result
+  return capArtistRows(result, limit, perArtist)
 }
 
-function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null, excluded = null, minSimilarity = null, tasteGuard = false, tasteWindows = null }) {
+function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null, artistFatigue = null, excluded = null, minSimilarity = null, tasteGuard = false, tasteWindows = null }) {
   // Приоритетные жанры станции: квота, а не добавка к оценке.
   //
   // Почему квота. Жанры в каталоге крайне неравны: Dance — 849 треков,
@@ -585,7 +655,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
         profile, profiles, prior, limit: quota + seen.size, perArtist, excludeIds, reasonWhenEmpty,
         genres: coreList, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
         langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
-        affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties,
+        affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue,
       }) || []
       for (const item of corePart) {
         if (out.length >= quota) break
@@ -598,7 +668,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
           profile, profiles, prior, limit: limit + seen.size, perArtist, excludeIds, reasonWhenEmpty,
           genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
           langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
-          affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties,
+          affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue,
         }) || []
         for (const item of rest) {
           if (out.length >= limit) break
@@ -653,9 +723,9 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       for (const item of part) {
         if (out.length >= limit || added >= take) break;
         if (seen.has(item.id)) continue;
-        const artist = artistKeyOf(item.artist);
+        const artist = artistGroupKey(item.artist);
         const artistCount = artistCounts.get(artist) || 0;
-        if ((minSimilarity != null || tasteGuard) && artistCount >= perArtist) continue;
+        if (artistCount >= perArtist) continue;
         artistCounts.set(artist, artistCount + 1);
         seen.add(item.id);
         out.push(item);
@@ -681,9 +751,10 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
         takeFrom(canExtend ? rankDirection(sorted[pi], limit) : part, limit - out.length, buckets[pi]);
       }
     }
-    if (minSimilarity == null && !tasteGuard) return out;
-    return Array.from({length: Math.max(...buckets.map(b => b.length))}, (_, i) =>
+    if (minSimilarity == null && !tasteGuard) return capArtistRows(out, limit, perArtist);
+    const interleaved = Array.from({length: Math.max(...buckets.map(b => b.length))}, (_, i) =>
       buckets.map(b => b[i]).filter(Boolean)).flat();
+    return capArtistRows(interleaved, limit, perArtist);
   }
   const rawProfile = profile && Object.hasOwn(profile, 'vec') ? profile.vec : profile
   // Одна плоская матрица на каталог вместо чтения всех строк на каждый запрос:
@@ -946,6 +1017,10 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       const pen = skipPenalties.get(trackKey(rowMeta.artist, rowMeta.title))
       if (pen) { base[i] -= pen; signals.skipPenalty = pen }
     }
+    if (artistFatigue?.size) {
+      const pen = artistFatigue.get(artistGroupKey(m.meta[i].artist))
+      if (pen) { base[i] -= pen; signals.artistFatigue = pen }
+    }
     if (jitter) base[i] += (jitter() - 0.5) * 0.02
     whyOf[i] = signals
     order.push(i)
@@ -986,7 +1061,9 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
   const winSizeOf = (nv0) => Math.floor(limit * 3 * (1 + nv0 * 6));
   const winFits = order.length > limit * 4 && winSizeOf(nv) < order.length * 0.5;
   if (saltRand && winFits) {
-    const head = Math.max(2, Math.floor(limit / 3));
+    // «Обновить» должно менять не только хвост: держим 2–3 якоря (раньше при
+    // limit=24 голова была 8 треков и почти половина первой страницы не менялась).
+    const head = Math.max(2, Math.min(3, Math.floor(limit / 8)));
     const winSize = Math.min(order.length - head, winSizeOf(nv));
     // bandEnd обязан быть шире окна, иначе span = 0 и окно не сдвигается
     // вовсе: при большом winSize (новизна близко к 1) полоса упиралась в
@@ -1035,7 +1112,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
     for (let p = 0; p < pool.length; p += 1) {
       const i = pool[p]
       const cand = m.meta[i]
-      if ((artistCount.get(cand.artist) || 0) >= perArtist) continue
+      if ((artistCount.get(artistGroupKey(cand.artist)) || 0) >= perArtist) continue
       let maxSim = similarities[i]
       if (chosen.length) {
         const sim = cosinePair(m, i, chosen[chosen.length - 1].i)
@@ -1059,7 +1136,8 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
     const bestPos = pick.p
     const picked = pool.splice(bestPos, 1)[0]
     const row = m.meta[picked]
-    artistCount.set(row.artist, (artistCount.get(row.artist) || 0) + 1)
+    const artistGroup = artistGroupKey(row.artist)
+    artistCount.set(artistGroup, (artistCount.get(artistGroup) || 0) + 1)
     chosen.push({
       i: picked,
       item: {

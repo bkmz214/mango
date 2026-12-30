@@ -2,6 +2,8 @@
 // Только чистые функции: никакого I/O, всё приходит аргументами.
 // Подключается в tools/hub-server.mjs (/listen, /taste/profile, /mix).
 
+import { artistGroupKey } from './artist-affinity.mjs'
+
 export const LISTEN_TYPES = new Set(['start', 'finish', 'skip', 'like', 'dislike'])
 
 // --- скип: «не сегодня», а не «фу» -----------------------------------------
@@ -357,6 +359,32 @@ export function skipPenalties(events, now = Date.now(), { decayDays = 14, window
     const floor = (counts.get(k) || 0) >= 2 ? minRepeatPenalty : 0
     const pen = Math.max(floor, maxPenalty * (1 - Math.exp(-m * gain)))
     if (pen > 0.001) out.set(k, pen)
+  }
+  return out
+}
+
+/**
+ * Усталость от артиста: недавно и много слушал — его треки чуть ниже.
+ * Максимум 0.15, чтобы разнообразие не перебивало вкус. Считается по
+ * группе «A feat. B» и используется скорером мягко, как добавка к оценке.
+ */
+export function artistFatigue(events = [], now = Date.now()) {
+  const last = new Map()
+  const plays = new Map()
+  const dayAgo = now - 24 * 60 * 60 * 1000
+  for (const ev of feedbackEvents(events, now, false)) {
+    if (!ev || eventWeight(ev) <= 0) continue
+    const key = artistGroupKey(ev.artist)
+    if (!key) continue
+    const ts = Number(ev.ts) || 0
+    if (ts > (last.get(key) || 0)) last.set(key, ts)
+    if (ev.type !== 'skip' && ts >= dayAgo) plays.set(key, (plays.get(key) || 0) + 1)
+  }
+  const out = new Map()
+  for (const [key, ts] of last) {
+    const hours = Math.max(0, (now - ts) / 3600000)
+    const value = Math.min(0.15, 0.10 * Math.exp(-hours / 72) + 0.02 * Math.min(plays.get(key) || 0, 5))
+    if (value > 0.002) out.set(key, Math.round(value * 1000) / 1000)
   }
   return out
 }
@@ -718,6 +746,14 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
   const artistDislikes = dislikedArtistCounts(events, dislikes)
   // Артист уходит из выдачи только если дизлайкнули несколько его треков.
   const badArtists = new Set([...artistDislikes].filter(([, n]) => n >= ARTIST_DISLIKE_BAN).map(([a]) => a))
+  // Явный ручной дизлайк артиста (scope:'artist') — жёсткий бан сразу.
+  for (const d of dislikes || []) {
+    if (!d || d.scope !== 'artist') continue
+    const a = normStr(firstArtist(d.artist))
+    if (a) badArtists.add(a)
+  }
+  const pens = skipPenalties(events, now)
+  const fatigue = artistFatigue(events, now)
   const stats = artistStats(events, now)
   const ids = knownIds(events)
   // Для объяснения: когда артист и трек звучали последний раз.
@@ -782,6 +818,7 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
       const score = (ready && profile.v
         ? MMR_LAMBDA * cand.sim + (1 - MMR_LAMBDA) * div
         : (1 - MMR_LAMBDA) * div + 0.01 * novelty) * penalty + dayJitter(cand.row.key, daySalt)
+        - (pens.get(cand.row.key) || 0) - (fatigue.get(artistGroupKey(cand.row.artist)) || 0)
       if (score > bestScore) { bestScore = score; best = cand }
     }
     if (!best) {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { VolumeX, WifiOff } from 'lucide-react'
 import { TasteSummary } from './TasteSummary'
 import { DiscordSettings, useDiscord } from './Discord'
-import { parseTheme, type Theme } from './profileSettings'
+import { parseTheme, parseNovelty, type Theme } from './profileSettings'
 import { ytIdFromPath } from './ytCover'
 import { loadConfig } from '../api'
 import { WaveLandscape, waveTones } from './WaveLandscape'
@@ -618,31 +618,74 @@ function normArtistName(s?: string): string {
   return normWords(String(s || '').replace(/\s*-\s*topic\b.*$/i, ''))
 }
 
+type DownloadIndex = {
+  byId: Map<string, Song>
+  byYm: Map<string, Song>
+  byYt: Map<string, Song>
+  byNormTitle: Map<string, Song[]>
+  byExactTitle: Map<string, Song[]>
+}
+
+// Индекс пересобирается один раз на массив библиотеки. Раньше на каждую
+// строку списка делалось до пяти полных lib.find, то есть O(N²) на рендер.
+const downloadIndexes = new WeakMap<Song[], DownloadIndex>()
+
+function splitArtistCredits(v?: string) {
+  return String(v || '').split(/\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b)\s*/i).map(normArtistName).filter(Boolean)
+}
+
+function downloadIndexOf(all: Song[]): DownloadIndex {
+  const cached = downloadIndexes.get(all)
+  if (cached) return cached
+  const index: DownloadIndex = {
+    byId: new Map(), byYm: new Map(), byYt: new Map(), byNormTitle: new Map(), byExactTitle: new Map(),
+  }
+  const addTitle = (map: Map<string, Song[]>, key: string, s: Song) => {
+    if (!key) return
+    const list = map.get(key)
+    if (list) list.push(s)
+    else map.set(key, [s])
+  }
+  for (const s of Array.isArray(all) ? all : []) {
+    if (!s) continue
+    if (s.id != null && !index.byId.has(String(s.id))) index.byId.set(String(s.id), s)
+    const path = String(s.path || '')
+    const ym = path.match(/ \[ym-(\d+)\]\./)
+    if (ym && !index.byYm.has(ym[1])) index.byYm.set(ym[1], s)
+    const yt = path.match(/ \[yt-([0-9a-f]+)\]\./i)
+    if (yt && !index.byYt.has(yt[1].toLowerCase())) index.byYt.set(yt[1].toLowerCase(), s)
+    addTitle(index.byNormTitle, normWords(s.title || ''), s)
+    addTitle(index.byExactTitle, String(s.title || '').toLowerCase().trim(), s)
+  }
+  downloadIndexes.set(all, index)
+  return index
+}
+
 /** Ищет уже скачанный в библиотеку файл: по суффиксу [ym-ID]/[yt-hex], а для каталога — по нормализованной паре artist+title. */
 export function downloadedSong(all: Song[], title: string, mediaId: string, artist?: string) {
+  const index = downloadIndexOf(all)
   const rawMid = String(mediaId || '')
   const ymDigits = rawMid.match(/(?:cat:)?ym:(\d+)/)?.[1]
   const wantT = normWords(title)
   const wantA = normArtistName(artist)
-  const splitCredits = (v?: string) => String(v || '').split(/\s*(?:,|&|\/|\bfeat\.?\b|\bft\.?\b)\s*/i).map(normArtistName).filter(Boolean)
-  const wantCredits = splitCredits(artist)
+  const wantCredits = splitArtistCredits(artist)
   const byPair = () => {
     if (!wantT) return undefined
-    return all.find(s => {
-      if (normWords(s.title || '') !== wantT) return false
-      if (!wantA) return true
-      const credits = splitCredits(s.artist)
-      return normArtistName(s.artist) === wantA || credits.includes(wantA) || (wantCredits.length > 0 && wantCredits.some(w => credits.includes(w)))
-    })
+    for (const s of index.byNormTitle.get(wantT) || []) {
+      if (!wantA) return s
+      const credits = splitArtistCredits(s.artist)
+      if (normArtistName(s.artist) === wantA || credits.includes(wantA) || (wantCredits.length > 0 && wantCredits.some(w => credits.includes(w)))) return s
+    }
+    return undefined
   }
   if (ymDigits) {
-    const byYm = all.find(s => s.path?.endsWith(` [ym-${ymDigits}].mp3`) || s.path?.includes(` [ym-${ymDigits}].`))
+    const byYm = index.byYm.get(ymDigits)
     if (byYm) return byYm
   }
   if (rawMid.startsWith('yt:')) {
     // Суффикс downloadTrackInner сохраняет регистр ID на Windows.
     const hex = Array.from(rawMid.slice(3), c => c.charCodeAt(0).toString(16)).join('')
-    const byYt = all.find(s => s.path?.endsWith(` [yt-${hex}].mp3`) || s.path?.includes(` [yt-${hex}].`))
+    const byYt = index.byYt.get(hex)
     if (byYt) return byYt
     return wantA ? byPair() : undefined
   }
@@ -650,20 +693,21 @@ export function downloadedSong(all: Song[], title: string, mediaId: string, arti
   if (byP) return byP
   // Если артист известен, чужой трек с тем же названием не засчитываем как скачанный.
   if (wantA) return undefined
-  const want = title.toLowerCase().trim()
+  const want = String(title || '').toLowerCase().trim()
   if (!want) return undefined
-  return all.find(s => (s.title || '').toLowerCase().trim() === want)
+  return (index.byExactTitle.get(want) || [])[0]
 }
 
 /** Проверка «Скачано» для любого трека UI: локальный songId → mediaId (ym:/cat:/yt: и т.п.) → пара артист+название. */
 export function downloadedForItem(all: Song[], item: PickItem): Song | undefined {
   if (!item || !item.title) return undefined
+  const index = downloadIndexOf(all)
   if (item.songId) {
-    const byId = all.find(s => s.id === item.songId)
+    const byId = index.byId.get(String(item.songId))
     if (byId) return byId
   }
   if (item.mediaId) {
-    const byMid = all.find(s => s.id === item.mediaId)
+    const byMid = index.byId.get(String(item.mediaId))
     if (byMid) return byMid
   }
   const mid = item.mediaId || item.ymId && 'ym:' + item.ymId || downloadIdOf(item) || String(item.key || '')
@@ -1394,6 +1438,9 @@ export default function App2() {
   const [searched, setSearched] = useState(false)
 
   const [lib, setLib] = useState<Song[]>([])
+  // Библиотека на 4700 строк не должна каждый раз монтировать все DOM-узлы.
+  // Показываем первые 100, остальные — по кнопке.
+  const [libShown, setLibShown] = useState(100)
   // Отдельное состояние сбоя: «библиотека пустая» и «библиотека не отдалась»
   // не должны выглядеть одинаково (баг 2026-12-10: 0 треков без объяснения).
   const [libError, setLibError] = useState('')
@@ -1949,7 +1996,10 @@ export default function App2() {
 
   useEffect(() => {
     let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
     const tick = async () => {
+      if (!alive) return
+      const started = Date.now()
       const ok = await hubHealth()
       if (!alive) return
       setHubOk(ok)
@@ -1958,9 +2008,12 @@ export default function App2() {
       // Сервис мог не подняться: тогда библиотека пустая не потому, что пустая.
       const sv = await hubServices()
       if (alive) { setServiceProblem(describeServiceProblem(sv)); setEmbedderRetryable(canRetryEmbedder(sv)) }
+      // Отсчёт от начала запроса, а не от конца: серия медленных /health
+      // иначе отодвигала бы следующий опрос на собственное время ожидания.
+      if (alive) timer = setTimeout(tick, Math.max(0, 12000 - (Date.now() - started)))
     }
-    tick(); const id = setInterval(tick, 12000)
-    return () => { alive = false; clearInterval(id) }
+    tick()
+    return () => { alive = false; if (timer) clearTimeout(timer) }
   }, [])
 
   useEffect(() => {
@@ -2498,6 +2551,8 @@ export default function App2() {
     return v === 'own' || v === 'new' ? v : 'all'
   })
   useEffect(() => { localStorage.setItem('mango.waveScope', waveScope) }, [waveScope])
+  const [novelty, setNovelty] = useState(() => parseNovelty(localStorage.getItem('mango.novelty')))
+  useEffect(() => { try { localStorage.setItem('mango.novelty', String(novelty)) } catch { /* нет хранилища — не беда */ } }, [novelty])
   // Затравка волны: трек, от которого играет волна. null — обычная волна по вкусу.
   // Затравка волны. kind нужен, чтобы отличать «волна по треку» от «по плейлисту»:
   // у плейлиста нет артиста, а подпись и кикер у них разные.
@@ -2787,8 +2842,6 @@ export default function App2() {
     setWaveQueue(v)
   }
 
-  // Personalize by taste without an extra discovery boost from a saved slider.
-  const novelty = 0
   useEffect(() => {
     try {
       if (waveSeed) localStorage.setItem('mango.waveSeed', JSON.stringify(waveSeed))
@@ -4554,12 +4607,9 @@ export default function App2() {
   )
   const visibleSearchResults = hideAi ? results.filter(h => !isAiItem(searchItem(h))) : results
   const plItems = useMemo(() => plSongs.map(playlistItem).filter((it) => !(hideAi && isAiItem(it))), [plSongs, lib, hideAi, isAiItem, localYm])
-  useEffect(() => {
-    if (!plOpen?.id) return
-    let on = true
-    getAllSongs().then(s => { if (on && s.length) setLib(s) }).catch(() => {})
-    return () => { on = false }
-  }, [plOpen?.id])
+  // Библиотека уже загружена при старте и обновляется после скачивания/удаления.
+  // Повторный getAllSongs() на каждое открытие плейлиста загружал тысячи песен
+  // из Navidrome заново и задерживал интерфейс.
   // Поиск внутри плейлиста: слова ищутся по «название + исполнитель», все сразу.
   const plShown = useMemo(() => {
     const q = normWords(plQuery)
@@ -4946,6 +4996,15 @@ export default function App2() {
                 {/* Пометка деградации живёт в hero-kicker, а не здесь: на 980 полоса
                     и так в один ряд, и лишний элемент ломал её в два. */}
                 <span className="wave-bar-spacer" />
+                <label className="wave-novelty" data-tip="0% — строго по вкусу, 100% — больше новых треков">
+                  <span>Новизна</span>
+                  <input
+                    type="range" min="0" max="1" step="0.05" value={novelty}
+                    aria-label="Новизна волны"
+                    onChange={(e) => setNovelty(Number(e.target.value))}
+                  />
+                  <b>{Math.round(novelty * 100)}%</b>
+                </label>
                 {/* Единственный вход в пересборку волны: кнопку из топбара убрали,
                     она дублировала эту и работала с любой вкладки. */}
                 <button className="wave-bar-btn" disabled={waveLoading} onClick={() => startWave()}>
@@ -5225,7 +5284,7 @@ export default function App2() {
                   })}
                 </>
               )}
-              {libItems.map((it, i) => (
+              {libItems.slice(0, libShown).map((it, i) => (
                 <div key={it.key} className={'track' + (current?.key === it.key ? ' current' : '')} {...rowKeys(() => playItem(libItems, i))} onClick={() => playItem(libItems, i)} onContextMenu={(e) => openCtx(e, it)}>
                   <div className="track-num">{current?.key === it.key ? <span className={'eq' + (playing ? '' : ' paused')}><i /><i /><i /><i /></span> : i + 1}</div>
                   <button className="cover cover-btn" data-ai={isAiItem(it) ? '1' : undefined} aria-label={'Все версии: ' + it.title} data-tip="Все версии трека" onClick={(e) => { e.stopPropagation(); void openSong(it.artist, it.title, it.cover, it.songId) }}><Cover src={it.cover} songId={it.songId} /></button>
@@ -5252,6 +5311,13 @@ export default function App2() {
                   <div className="track-dur">{fmt(it.duration)}</div>
                 </div>
               ))}
+              {libItems.length > libShown && (
+                <div className="lib-more">
+                  <button className="btn" onClick={() => setLibShown((n) => Math.min(libItems.length, n + 100))}>
+                    Показать ещё {Math.min(100, libItems.length - libShown)}
+                  </button>
+                </div>
+              )}
             </>
           )}
 

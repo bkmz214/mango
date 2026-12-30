@@ -1,12 +1,27 @@
 // Мягкая разрядка одного первичного артиста после всех перестановок очереди.
 // Ничего не удаляет и не добавляет: только переставляет местами (swap) слоты.
 
-import { normalizeKey } from './catalog.mjs'
+import { artistGroupKey } from './artist-affinity.mjs'
 
-function primaryKey(item, isBoundary = false) {
-  const artist = isBoundary ? item?.artist : String(item?.artist || '').split(/[,,&]/)[0]
-  if (!artist) return ''
-  return normalizeKey(String(artist), '').split('|')[0]
+function primaryKey(item) {
+  return artistGroupKey(item?.artist)
+}
+
+/** Жёсткий финальный лимит: не больше perArtist треков одной группы артиста. */
+export function capArtists(items, perArtist = 2) {
+  if (!Array.isArray(items) || perArtist < 1) return items
+  const counts = new Map()
+  const out = []
+  for (const item of items) {
+    const key = primaryKey(item)
+    if (key) {
+      const n = counts.get(key) || 0
+      if (n >= perArtist) continue
+      counts.set(key, n + 1)
+    }
+    out.push(item)
+  }
+  return out
 }
 
 /**

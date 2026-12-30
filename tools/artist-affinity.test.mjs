@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { affinityMap, artistKeyOf, affinityCoverage, affinitySeeds, graphReserve, AFFINITY_BOOST } from './artist-affinity.mjs';
+import { affinityMap, artistKeyOf, artistGroupKey, affinityCoverage, affinitySeeds, graphReserve, AFFINITY_BOOST } from './artist-affinity.mjs';
 
 /** Маленький граф в том же виде, что data/artist-graph.json. */
 const graph = (edges) => {
@@ -18,6 +18,15 @@ test('artistKeyOf: нормализует регистр и пунктуацию
   assert.equal(artistKeyOf('Massive Attack'), artistKeyOf('massive  attack'));
   assert.equal(artistKeyOf(''), '');
   assert.equal(artistKeyOf(null), '');
+});
+
+test('artistGroupKey: feat./&/,///+ дают одну группу', () => {
+  const key = artistGroupKey('A');
+  for (const name of ['A & B', 'A feat. B', 'A ft. B', 'A, B', 'A / B', 'A + B', 'A x B', 'A with B', 'a']) {
+    assert.equal(artistGroupKey(name), key, name);
+  }
+  assert.equal(artistGroupKey(''), '');
+  assert.equal(artistGroupKey(null), '');
 });
 
 test('affinityMap: соседи любимых артистов попадают в карту', () => {

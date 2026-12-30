@@ -8,13 +8,13 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { cfg } from './config.mjs'
+import { cfg, DATA_DIR } from './config.mjs'
 
 const run = promisify(execFile)
 const FF = cfg().paths.ffmpeg
 const LIB = cfg().paths.library
-const OUT = path.join(cfg().root, 'data', 'features.json')
-const BACKUP = path.join(cfg().root, 'data', 'features.v1.json')
+const OUT = path.join(DATA_DIR, 'features.json')
+const BACKUP = path.join(DATA_DIR, 'features.v1.json')
 const SR = 22050
 const SECONDS = 45
 const ALGO = 'v2'   // версия вектора: меняется -> пересчёт всех треков

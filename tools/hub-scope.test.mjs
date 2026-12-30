@@ -83,6 +83,22 @@ test('нулевая новизна сохраняет очередь и рез�
  */
 function codeBracesOnly(line, st) {
   let out = ''
+  if (!('last' in st)) { st.last = ''; st.word = '' }
+  function setNormal(ch) {
+    if (!ch) return
+    if (/\s/.test(ch)) { st.word = ''; return }
+    if (/[A-Za-z0-9_$]/.test(ch)) { st.word += ch; st.last = st.word; return }
+    st.word = ''
+    st.last = ch
+  }
+  function regexAllowed() {
+    const last = st.last || ''
+    if (!last || last === 'regex' || last === 'value') return !last
+    if (/^[A-Za-z0-9_$]+$/.test(last)) {
+      return ['return', 'case', 'throw', 'typeof', 'void', 'delete', 'in', 'of', 'instanceof', 'new', 'else', 'do', 'yield', 'await'].includes(last)
+    }
+    return /^[({[=,:;!&|?+\-*%^~<>]$/.test(last)
+  }
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i]
     const next = line[i + 1]
@@ -90,14 +106,36 @@ function codeBracesOnly(line, st) {
     if (!top || top.t === 'expr') {
       if (ch === '/' && next === '/') break
       if (ch === '/' && next === '*') { st.push({ t: 'bc' }); i += 1; continue }
-      if (ch === "'") { st.push({ t: 'sq' }); continue }
-      if (ch === '"') { st.push({ t: 'dq' }); continue }
-      if (ch === '`') { st.push({ t: 'tpl' }); continue }
-      if (top && top.t === 'expr') {
-        if (ch === '{') top.d += 1
-        else if (ch === '}') { top.d -= 1; if (top.d === 0) { st.pop(); continue } }
+      if (ch === "'") { st.push({ t: 'sq' }); st.last = 'value'; st.word = ''; continue }
+      if (ch === '"') { st.push({ t: 'dq' }); st.last = 'value'; st.word = ''; continue }
+      if (ch === '`') { st.push({ t: 'tpl' }); st.last = 'value'; st.word = ''; continue }
+      if (ch === '/' && regexAllowed()) {
+        i += 1
+        let inClass = false
+        for (; i < line.length; i += 1) {
+          const c = line[i]
+          if (c === '\\') { i += 1; continue }
+          if (c === '[') inClass = true
+          else if (c === ']') inClass = false
+          else if (c === '/' && !inClass) break
+        }
+        while (i + 1 < line.length && /[a-z]/i.test(line[i + 1])) i += 1
+        st.last = 'regex'
+        st.word = ''
+        out += ' '
         continue
       }
+      if (top && top.t === 'expr') {
+        if (ch === '{') top.d += 1
+        else if (ch === '}') {
+          top.d -= 1
+          if (top.d === 0) { st.pop(); st.last = 'value'; st.word = ''; continue }
+        }
+        setNormal(ch)
+        out += ch
+        continue
+      }
+      setNormal(ch)
       out += ch
       continue
     }
@@ -113,7 +151,7 @@ function codeBracesOnly(line, st) {
     if (top.t === 'tpl') {
       if (ch === '\\') { i += 1; continue }
       if (ch === '`') { st.pop(); continue }
-      if (ch === '$' && next === '{') { st.push({ t: 'expr', d: 1 }); i += 1 }
+      if (ch === '$' && next === '{') { st.push({ t: 'expr', d: 1 }); st.last = '{'; st.word = ''; i += 1 }
     }
   }
   return out
@@ -150,6 +188,7 @@ test('handle() найден, границы определены', () => {
   assert.ok(handle, 'async function handle(req, res) не найдена')
   // Файл большой: если границы съехали, все проверки ниже станут бессмысленными.
   assert.ok(handle.end - handle.start > 3000, `handle подозрительно короткий: ${handle.start}..${handle.end}`)
+  assert.ok(handle.end - handle.start > 7000, `handle обрезан на regex-литерале: ${handle.start}..${handle.end}`)
 })
 
 test('evictYtCache объявлен ДО handle, а не внутри него', () => {
@@ -209,6 +248,13 @@ const MUST_BE_GLOBAL = [
   // когда её спрашивают: «эмбеддер работает», пока он на паузе (2026-12-12).
   { name: 'флаг паузы эмбеддера', re: /globalThis\.__embedderPaused = shouldPause/ },
   { name: 'путь к certifi', re: /globalThis\.__sslCertFile = found/ },
+  { name: 'кэш результата certifi', re: /^const sslCert = \(globalThis\.__sslCert \|\|= /m },
+  { name: 'дедупликация раннего поиска', re: /^const earlySearchBusy = \(globalThis\.__earlySearchBusy \|\|= /m },
+  { name: 'память пула Яндекса', re: /^const ymPoolMemory = \(globalThis\.__ymPoolMemory \|\|= /m },
+  { name: 'in-flight запрос пула Яндекса', re: /^const ymPoolFlight = \(globalThis\.__ymPoolFlight \|\|= /m },
+  { name: 'таймер прогрева пула Яндекса', re: /^const ymPoolWarm = \(globalThis\.__ymPoolWarm \|\|= /m },
+  { name: 'подтверждённый возрастной отказ', re: /^const ageRejectedPlayback = \(globalThis\.__ageRejectedPlayback \|\|= new Map\(\)\)/m },
+  { name: 'кэш лирики audset', re: /^const audsetLyricsCache = \(globalThis\.__audsetLyricsCache \|\|= new Map\(\)\)/m },
   { name: 'таймер seed-векторов', re: /globalThis\.__seedFlush = setTimeout/ },
   { name: 'таймер кэша резолва', re: /globalThis\.__resolveFlush = setTimeout/ },
 ]
@@ -246,6 +292,13 @@ test('локальных объявлений этого состояния не
     /^\s*const TEMPO_BOX = \{/m,
     /^\s*const libWarming = new Set\(\)/m,
     /^\s*const trackWarming = new Set\(\)/m,
+    /^\s*let sslCertFile = /m,
+    /^\s*let earlySearchBusy = /m,
+    /^\s*let ymPoolMemory = /m,
+    /^\s*let ymPoolFlight = /m,
+    /^\s*const ymPoolWarmTimer = setTimeout/m,
+    /^\s*const ageRejectedPlayback = new Map\(\)/m,
+    /^\s*const audsetLyricsCache = new Map\(\)/m,
   ]) {
     assert.doesNotMatch(SRC, decl, 'вернулось локальное объявление: ' + decl)
   }

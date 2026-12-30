@@ -915,6 +915,10 @@ button:focus:not(:focus-visible) { outline: none; }
 .lib-actions .rail-tools { gap: 8px; }
 .lib-actions .btn { height: 36px; padding: 0 14px; }
 .lib-actions .rail-title { font-size: 24px; font-weight: 800; letter-spacing: -.025em; }
+.lib-more { display: flex; justify-content: center; padding: 12px 0 18px; }
+.wave-novelty { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; opacity: .82; }
+.wave-novelty input { width: 92px; accent-color: var(--accent); }
+.wave-novelty b { min-width: 34px; font-variant-numeric: tabular-nums; font-weight: 600; opacity: .9; }
 
 /* дизлайк: активная кнопка */
 .icon-btn.dislike.on { color: #ff8a8a; background: rgba(255,108,108,.14); }

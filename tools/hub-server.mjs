@@ -30,7 +30,7 @@ import { createExtractor } from './yt-daemon.mjs'
 import { embedderShouldPause } from './playback-pause.mjs'
 import { raceCold, streamToResponse } from './yt-stream.mjs'
 import { indexAll } from './embed.mjs'
-import { LISTEN_TYPES, WEIGHTS, eventWeight, feedbackEvents, skipPenalties, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, buildWhy, RECENT_DAYS } from './rank.mjs'
+import { LISTEN_TYPES, WEIGHTS, eventWeight, feedbackEvents, skipPenalties, artistFatigue, playedRatio, rankMix, tasteProfile, trackKey, normStr, normalizeSongId, normalizeYmId, buildSongIdMap, resolveSongIds, SONG_ID_RE, localDateKey, withManualDislikes, listenedRecently, dislikedTracks, buildWhy, RECENT_DAYS, MAX_PER_ARTIST } from './rank.mjs'
 import { openCatalog, countTracks, countWithVectors, findByKey, findByDeezerId, getVector, normalizeKey, listWithVectors, upsertTrack, setVector, setTrend, liveTrends } from './catalog.mjs'
 import { makeTimings, matrixBytes, humanBytes } from './perf.mjs'
 import { evictLru, cacheStats as dirCacheStats, capMbFromEnv, cacheFileOk, dropBadCacheFile, sharedCapBytes, ytCacheKey } from './cache-lru.mjs'
@@ -73,7 +73,7 @@ import { ymTasteLists } from './hub.mjs'
 import { matchTasteTracks } from './onboarding.mjs'
 import { matrixFor, centerVector, profileCosine, cosinePair, forgetMatrix } from './vector-cache.mjs'
 import { buildVersionTaste, addSpeedHints, arrangeVersions, capSpeedVersions } from './version-taste.mjs'
-import { spaceArtists } from './artist-spacing.mjs'
+import { spaceArtists, capArtists } from './artist-spacing.mjs'
 import { withFallbackTimestamps } from './dislikes-time.mjs'
 import { pickMatchingPreview } from './preview-match.mjs'
 import { enrichGraphFromListenBrainz, loadJsonCache } from './listenbrainz.mjs'
@@ -344,6 +344,7 @@ function writeJsonAtomic(file, value) {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(tmp, JSON.stringify(value))
     fs.renameSync(tmp, file)
+    globalThis.__jsonListCache?.delete(file)
     return true
   } catch (e) {
     console.error('json save ' + path.basename(file) + ':', String((e && e.message) || e))
@@ -422,12 +423,19 @@ const MIN_CACHE_FLOOR = 64 * 1024 * 1024
  * из таймера вне handle, и версия внутри handle давала ReferenceError —
  * хаб падал через 5 секунд после старта.
  */
-function evictYtCache(dir) {
+function evictYtCache(dir, force = false) {
+  // Полный readdir/stat кэша после каждого скачанного трека — лишняя
+  // синхронная работа в горячем /yt-audio. Раз в 30 секунд достаточно:
+  // потолок 1.5 ГБ не успевает уехать заметно за это время.
+  const now = Date.now()
+  const state = (globalThis.__evictYtState ||= { at: 0 })
+  if (!force && now - state.at < 30000) return
+  state.at = now
   evictLru(dir, sharedCapBytes(YT_CACHE_CAP, otherCacheBytes(dir), MIN_CACHE_FLOOR))
 }
 
 function pruneAudioCache() {
-  return evictYtCache(ytCacheDir())
+  return evictYtCache(ytCacheDir(), true)
 }
 
 /** Сколько сейчас занято и сколько разрешено — для /perf и настроек. */
@@ -2251,13 +2259,15 @@ if (!testListen && !globalThis.__embedderPauseTimer) {
 // меняется, поэтому успешный результат кэшируется на globalThis. Пустой
 // результат НЕ кэшируется: python могли поставить позже, и тогда поиск
 // должен повториться.
-let sslCertFile = globalThis.__sslCertFile || process.env.SSL_CERT_FILE || ''
-if (!testListen && !sslCertFile) {
+const sslCert = (globalThis.__sslCert ||= { file: globalThis.__sslCertFile || process.env.SSL_CERT_FILE || '', checkedAt: 0 })
+if (!testListen && !sslCert.file && Date.now() - sslCert.checkedAt > 5 * 60 * 1000) {
+  sslCert.checkedAt = Date.now()
   try {
     const found = String(execFileSync(pyBin(), ['-c', 'import certifi;print(certifi.where())'], { timeout: 20000, windowsHide: true }) || '').trim()
-    if (found) { sslCertFile = found; globalThis.__sslCertFile = found }
-  } catch { sslCertFile = '' }
+    if (found) { sslCert.file = found; globalThis.__sslCertFile = found }
+  } catch { /* повторим через 5 минут, а не на каждом запросе */ }
 }
+const sslCertFile = sslCert.file
 
 // Все вызовы yt-dlp идут через одну очередь: два процесса одновременно, и
 // воспроизведение обгоняет прогрев. Замер: без очереди пять параллельных yt-dlp
@@ -2526,7 +2536,7 @@ function isDefinitiveMiss(e) {
   return ['unavailable', 'rights', 'age'].includes(e.unavailableReason)
 }
 
-let earlySearchBusy = false
+const earlySearchBusy = (globalThis.__earlySearchBusy ||= { busy: false })
 const releaseRefs = (globalThis.__releaseRefs ||= new Map())
 function releaseRef(artist, title, allowSolo = false) {
   const solo = !/, | & /.test(artist)
@@ -2605,11 +2615,11 @@ function ytPick(artist, title, prio = YT_PRIO_PLAY, deadline = Infinity) {
         const usable = rows.filter(c => !deadVideos.has(c.id))
         return usable.length ? usable : null
       })
-      const found = Number(prio) === YT_PRIO_PLAY && !earlySearchBusy
+      const found = Number(prio) === YT_PRIO_PLAY && !earlySearchBusy.busy
         ? await catalogOrBackup(catalog, async () => {
-            if (earlySearchBusy) return null
-            earlySearchBusy = true
-            try { return await cli() } finally { earlySearchBusy = false }
+            if (earlySearchBusy.busy) return null
+            earlySearchBusy.busy = true
+            try { return await cli() } finally { earlySearchBusy.busy = false }
           })
         : await catalog
       if (found && !Array.isArray(found)) {
@@ -3503,13 +3513,20 @@ function eventsWithDislikes(events) {
 function readDislikes() {
   const list = readJsonList(DISLIKES_FILE)
   if (!list.length) return list
+  let mtime = 0
+  let size = 0
+  try { const st = fs.statSync(DISLIKES_FILE); mtime = st.mtimeMs; size = st.size } catch { /* нет файла */ }
+  const stamp = `${mtime}:${size}:${list.length}`
+  const cache = (globalThis.__dislikesRead ||= { stamp: '', list: null })
+  if (cache.stamp === stamp && cache.list) return cache.list
   let fallbackTs = Date.now()
   try { fallbackTs = Math.floor(fs.statSync(DISLIKES_FILE).mtimeMs) || fallbackTs } catch { /* нет файла — возьмём now */ }
   const res = withFallbackTimestamps(list, fallbackTs)
   if (res.changed) writeDislikes(res.list)
+  else { cache.stamp = stamp; cache.list = res.list }
   return res.list
 }
-function writeDislikes(list) { writeJsonAtomic(DISLIKES_FILE, list.slice(0, 500)) }
+function writeDislikes(list) { if (globalThis.__dislikesRead) { globalThis.__dislikesRead.stamp = ''; globalThis.__dislikesRead.list = null } writeJsonAtomic(DISLIKES_FILE, list.slice(0, 500)) }
 /**
  * Канонический ключ дизлайка для дедупликации и удаления.
  *
@@ -3645,8 +3662,16 @@ const SEARCH_HIST = path.join(path.dirname(FEATURES), 'searches.json')
  * Отсутствие файла — норма (первый запуск), это не ошибка.
  */
 function readJsonList(file) {
+  const cache = (globalThis.__jsonListCache ||= new Map())
+  let stamp = 'missing'
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'))
+    const st = fs.statSync(file)
+    stamp = `${st.mtimeMs}:${st.size}`
+    const hit = cache.get(file)
+    if (hit && hit.stamp === stamp) return hit.value
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'))
+    cache.set(file, { stamp, value })
+    return value
   } catch (e) {
     if (e && e.code !== 'ENOENT') {
       console.error('json read ' + path.basename(file) + ': ' + String((e && e.message) || e) + ' — начинаю с пустого списка')
@@ -5034,8 +5059,8 @@ function catalogItem(row) {
 const YM_POOL_FILE = path.join(DATA_DIR, 'ym-station-pool.json')
 const YM_POOL_TTL = 30 * 60 * 1000
 const YM_POOL_V = 2
-let ymPoolMemory = { at: 0, tracks: null, diskTried: false }
-let ymPoolFlight = null
+const ymPoolMemory = (globalThis.__ymPoolMemory ||= { at: 0, tracks: null, diskTried: false })
+const ymPoolFlight = (globalThis.__ymPoolFlight ||= { current: null })
 
 function readYmPoolDisk() {
   if (ymPoolMemory.diskTried) return
@@ -5064,8 +5089,8 @@ function ymCatalogGenres() {
 }
 
 function refreshYmPool() {
-  if (ymPoolFlight) return ymPoolFlight
-  ymPoolFlight = (async () => {
+  if (ymPoolFlight.current) return ymPoolFlight.current
+  ymPoolFlight.current = (async () => {
     if (!ymToken() || ymAuthState().state === 'expired') return ymPoolMemory.tracks || []
     const lists = await ymTasteLists()
     const genreByKey = ymCatalogGenres()
@@ -5094,15 +5119,15 @@ function refreshYmPool() {
       }
     }
     const tracks = [...byId.values()]
-    ymPoolMemory = { at: Date.now(), tracks, diskTried: true }
+    Object.assign(ymPoolMemory, { at: Date.now(), tracks, diskTried: true })
     try {
       const tmp = YM_POOL_FILE + '.tmp'
       fs.writeFileSync(tmp, JSON.stringify({ v: YM_POOL_V, at: ymPoolMemory.at, tracks }))
       fs.renameSync(tmp, YM_POOL_FILE)
     } catch { /* в памяти треки уже есть */ }
     return tracks
-  })().finally(() => { ymPoolFlight = null })
-  return ymPoolFlight
+  })().finally(() => { ymPoolFlight.current = null })
+  return ymPoolFlight.current
 }
 
 async function getYmPool(maxWaitMs = 3500) {
@@ -5124,8 +5149,15 @@ async function getYmPool(maxWaitMs = 3500) {
   } catch { return ymPoolMemory.tracks || [] }
 }
 
-const ymPoolWarmTimer = setTimeout(() => { if (ymToken()) refreshYmPool().catch(() => {}) }, 8000)
-if (ymPoolWarmTimer.unref) ymPoolWarmTimer.unref()
+const ymPoolWarm = (globalThis.__ymPoolWarm ||= { timer: null, at: 0 })
+if (!testListen && ymToken() && !ymPoolWarm.timer && Date.now() - ymPoolWarm.at > 5 * 60 * 1000) {
+  ymPoolWarm.timer = setTimeout(() => {
+    ymPoolWarm.timer = null
+    ymPoolWarm.at = Date.now()
+    if (ymToken()) refreshYmPool().catch(() => {})
+  }, 8000)
+  if (ymPoolWarm.timer.unref) ymPoolWarm.timer.unref()
+}
 
 /**
  * События прослушивания, относящиеся к жанрам станции.
@@ -5267,7 +5299,19 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     {
       // Только векторы треков, которые сейчас лежат на диске: кэш векторов
       // накопительный и хранит давно удалённое.
-      const onDisk = matchLibraryFiles(loadLibVectors(), libraryFileNames())
+      const libVecs = loadLibVectors()
+      const libNames = libraryFileNames()
+      let namesHash = 2166136261
+      for (const n of libNames) {
+        for (let j = 0; j < n.length; j++) { namesHash ^= n.charCodeAt(j); namesHash = Math.imul(namesHash, 16777619) }
+      }
+      const matchKey = `${Object.keys(libVecs).length}:${libNames.length}:${namesHash >>> 0}`
+      const matchCache = (globalThis.__libMatchCache ||= { key: '', value: null })
+      if (matchCache.key !== matchKey) {
+        matchCache.key = matchKey
+        matchCache.value = matchLibraryFiles(libVecs, libNames)
+      }
+      const onDisk = matchCache.value || {}
       const seeded = coldStartPrior(onDisk, { choiceProfile: prior && prior.vec ? prior : null })
       if (seeded && seeded.vec) prior = seeded
     }
@@ -5408,6 +5452,7 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     // Прямой штраф очка за непогашенные скипы — только в личной волне: у станций жанра
     // своя цель, там векторный профиль остаётся единственным учётом скипов.
     skipPenalties: !onboarding && opts.personal && !noProfile ? skipPenalties(events) : null,
+    artistFatigue: !onboarding && opts.personal && !noProfile ? artistFatigue(events) : null,
     // heardDays: 14 по умолчанию, 7 и null — ступени ослабления фильтра услышанного.
     // days=null исключает всю историю; days=0 оставляет только дизлайки.
     excludeIds: (() => {
@@ -5804,8 +5849,8 @@ if (url.pathname === '/wave-playlist') {
     const novelty = Number.isFinite(noveltyRaw) ? Math.min(1, Math.max(0, noveltyRaw)) : 0.3
     const wave = catalogWave(events, want, null, { seedVec, novelty })
     if (!wave) return json(res, 200, { results: [], error: 'каталог без векторов' })
-    const clean = filterAiMarked(filterDisliked(wave.results), wantsNoAi(url))
-    return json(res, 200, { results: applyTrackCovers(dropExcluded(clean, excluded).slice(0, limit)), seeds: used })
+    const clean = capArtists(unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(wave.results), wantsNoAi(url)), excluded)), MAX_PER_ARTIST)
+    return json(res, 200, { results: applyTrackCovers(clean.slice(0, limit)), seeds: used })
   } catch (e) {
     return json(res, 500, { error: String((e && e.message) || e).slice(0, 120) })
   }
@@ -6052,6 +6097,7 @@ if (url.pathname === '/wave') {
     }
     // Разрядка первичного артиста — самым последним шагом, после всех склеек и sequencePersonal.
     {
+      waveList = capArtists(unplayableWave.filter(waveList), MAX_PER_ARTIST)
       let previous
       try {
         const pair = JSON.parse(url.searchParams.get('previous'))
@@ -6126,7 +6172,8 @@ if (url.pathname === '/mix') {
   }
   // localPool — сколько треков с диска реально участвовало в выборе.
   // Без него не видно, работает ли добор каталога и не сузился ли пул.
-  return json(res, 200, { ready: mix.ready, evidence: mix.evidence, localPool: mix.localPool || 0, results: applyTrackCovers(filterAiMarked(results, wantsNoAi(url))) })
+  const cleanMix = capArtists(unplayableWave.filter(filterDisliked(filterAiMarked(results, wantsNoAi(url)))), MAX_PER_ARTIST)
+  return json(res, 200, { ready: mix.ready, evidence: mix.evidence, localPool: mix.localPool || 0, results: applyTrackCovers(cleanMix) })
 }
 
 if (url.pathname === '/weekly') {
@@ -6147,7 +6194,8 @@ if (url.pathname === '/weekly') {
   const fresh = rows.filter((r) => !played.has(norm(r.artist, r.title)))
   const scored = fresh.map((r) => ({ artist: r.artist, title: r.title, score: prof && r.v.length ? cos(prof, r.v) : 0.5 }))
   scored.sort((a, b) => b.score - a.score)
-  return json(res, 200, { results: filterAiMarked(scored, wantsNoAi(url)).slice(0, limit).map((r) => ({ ...r, score: Math.round(r.score * 1000) / 1000 })), source: prof ? 'vectors' : 'random' })
+  const cleanWeekly = capArtists(unplayableWave.filter(filterDisliked(filterAiMarked(scored, wantsNoAi(url)))), MAX_PER_ARTIST)
+  return json(res, 200, { results: cleanWeekly.slice(0, limit).map((r) => ({ ...r, score: Math.round(r.score * 1000) / 1000 })), source: prof ? 'vectors' : 'random' })
 }
 
 if (url.pathname === '/delete-file') {
@@ -6280,7 +6328,7 @@ const scPickCache = (globalThis.__scPickCache ||= new Map())
 const scLookups = (globalThis.__scLookups ||= new Map())
 const scHealth = (globalThis.__scHealth ||= reserveHealth())
 const unavailableAudio = (globalThis.__unavailableAudio ||= unavailableTracks())
-const ageRejectedPlayback = new Map()
+const ageRejectedPlayback = (globalThis.__ageRejectedPlayback ||= new Map())
 function sharedScLookup(artist, title, quality, speculative = false, budgetMs = 0) {
   const key = scReleaseKey(artist, title, quality)
   const pending = scLookups.get(key)
@@ -7342,6 +7390,7 @@ if (url.pathname === '/yt-url') {
     const limit = Math.max(1, Math.min(40, Number(url.searchParams.get('limit') || 20) || 20))
     // Догрузка станции: фронт перечисляет, что уже в очереди, и просим с запасом.
     const excluded = excludeSetOfParams(url.searchParams)
+    const finishStation = (list) => capArtists(unplayableWave.filter(filterDisliked(list)), MAX_PER_ARTIST).slice(0, limit)
     // Убираем очередь до попарного сравнения кандидатов: размер порции
     // не должен расти вместе с историей воспроизведения.
     const want = excluded?.size ? Math.max(60, limit * 3) : 50
@@ -7409,7 +7458,7 @@ if (url.pathname === '/yt-url') {
         const tempo = tempoMap()
         return activityPool(rows, meta.genres, t => tempo.get(trackKey(t.artist,t.title)) || tempo.get(Number(t.id.slice(4))))
       }
-      return fillStation(meta, pool(local), limit, excluded, filterDisliked, url.searchParams.get('start') === '1', order, fallback)
+      return fillStation(meta, pool(local), limit, excluded, (list) => unplayableWave.filter(filterDisliked(list)), url.searchParams.get('start') === '1', order, fallback)
     }
     try {
       // Жанровые и деятельные станции: играем каталог, отфильтрованный по жанрам.
@@ -7483,7 +7532,7 @@ if (url.pathname === '/yt-url') {
         const cat = await stationRank(events, want, { seedVec: Float32Array.from(center) })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
         const meta = catMoods.find((x) => x.id === id) || { id }
-        return json(res, 200, { results: await mixOwn(await select(meta, items), meta, false), station: meta })
+        return json(res, 200, { results: finishStation(await mixOwn(await select(meta, items), meta, false)), station: meta })
       }
       const lMatch = /^lang:([a-z]{2})$/.exec(id)
       if (lMatch) {
@@ -7494,7 +7543,7 @@ if (url.pathname === '/yt-url') {
         // а не про отдельный вкус к русскому.
         const cat = await stationRank(events, want, { langs: meta.langs })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
-        return json(res, 200, { results: await mixOwn(await select(meta, items), meta, false), station: meta })
+        return json(res, 200, { results: finishStation(await mixOwn(await select(meta, items), meta, false)), station: meta })
       }
       const eMatch = /^era:(\d{4})$/.exec(id)
       if (eMatch || id === 'activity:Ностальгия') {
@@ -7505,7 +7554,7 @@ if (url.pathname === '/yt-url') {
         // выпуска, а не про отдельный вкус к 90-м.
         const cat = await stationRank(events, want, { yearFrom: meta.yearFrom, yearTo: meta.yearTo })
         const items = dropExcluded(filterDisliked((cat && cat.results) || []), excluded)
-        return json(res, 200, { results: await mixOwn(await select(meta, items), meta, false), station: meta })
+        return json(res, 200, { results: finishStation(await mixOwn(await select(meta, items), meta, false)), station: meta })
       }
       const gMatch = /^genre:(.+)$/.exec(id)
       const aMatch = /^activity:(.+)$/.exec(id)
@@ -7576,13 +7625,23 @@ if (url.pathname === '/yt-url') {
         // cb4d0d6 работала только у станций без оси. Вес памяти ограничен
         // (blendAxis), чтобы пара прослушиваний не развернула направление.
         let seedVec = axisVec
-        if (axisVec && stationEvents.length) {
+        if (axisVec) {
           try {
             const mx = matrixFor(getCatalog())
-            const built = buildProfile(getCatalog(), eventsWithDislikes(stationEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs })
-            if (built && built.vec) {
-              const centered = centerVector(mx, built.vec) || built.vec
-              seedVec = blendAxis(axisVec, centered, { evidence: stationEvents.length }) || axisVec
+            // Ось отвечает за настроение станции, но не заменяет вкус целиком:
+            // общий профиль подмешивается с ограниченным весом (до 25%), затем
+            // поверх него — память именно этой станции (до 40%).
+            const global = buildProfile(getCatalog(), eventsWithDislikes(history), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+            if (global && global.vec) {
+              const centeredGlobal = centerVector(mx, global.vec) || global.vec
+              seedVec = blendAxis(axisVec, centeredGlobal, { evidence: global.evidence, maxShare: 0.25 }) || axisVec
+            }
+            if (stationEvents.length) {
+              const built = buildProfile(getCatalog(), eventsWithDislikes(stationEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+              if (built && built.vec) {
+                const centered = centerVector(mx, built.vec) || built.vec
+                seedVec = blendAxis(seedVec, centered, { evidence: stationEvents.length }) || seedVec
+              }
             }
           } catch { seedVec = axisVec }
         }
@@ -7639,7 +7698,7 @@ if (url.pathname === '/yt-url') {
         // own — сколько станция помнит своих прослушиваний. Без этого числа
         // не видно, работает память или станция живёт на общем вкусе.
         return json(res, 200, {
-          results: items.slice(0, limit),
+          results: finishStation(items),
           station: { ...(meta || { id, genres }), own: stationEvents.length,
             taste: stationEvents.length ? 'station' : (axisVec ? 'energy' : (genreEvents.length ? 'genre' : 'global')),
             axis: axisVec ? axisKind : null, tempo: tempoTarget || null },
@@ -7665,7 +7724,7 @@ if (url.pathname === '/yt-url') {
       // пришли из каталога — тогда st.list[N-1] это чужой элемент.
       const ci = Number(m[1]) - 1
       const meta = { id, name: (st.clusters[ci] && st.clusters[ci].name) || 'Разное', kind: 'mood' }
-      return json(res, 200, { results: items.slice(0, limit), station: meta })
+      return json(res, 200, { results: finishStation(items), station: meta })
     } catch (e) {
       return json(res, 500, { error: e.message })
     }
@@ -7683,7 +7742,7 @@ if (url.pathname === '/yt-url') {
     }
   }
 
-const audsetLyricsCache = new Map()
+const audsetLyricsCache = (globalThis.__audsetLyricsCache ||= new Map())
   if (url.pathname === '/lyrics-audset') {
     const opts = {
       artist: (url.searchParams.get('artist') || '').slice(0, 200),

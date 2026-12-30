@@ -1766,8 +1766,15 @@ fn embedder_bin(dir: &std::path::Path) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+/// Общий HTTP-агент на процесс: соединения переиспользуются (keep-alive),
+/// TLS-сессия не поднимается заново на каждый запрос к хабу/Navidrome.
+fn http_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(Duration::from_secs(25)).build())
+}
+
 fn http_get(url: String) -> Result<String, String> {
-    match ureq::get(&url).timeout(Duration::from_secs(25)).call() {
+    match http_agent().get(&url).timeout(Duration::from_secs(25)).call() {
         Ok(resp) => resp.into_string().map_err(|e| e.to_string()),
         Err(ureq::Error::Status(code, resp)) => Ok(resp
             .into_string()
@@ -1814,7 +1821,7 @@ mod local_service_url_tests {
 }
 
 fn http_post(url: String, body: String) -> Result<String, String> {
-    let res = ureq::post(&url)
+    let res = http_agent().post(&url)
         .set("Content-Type", "application/json")
         .timeout(Duration::from_secs(30))
         .send_string(&body);

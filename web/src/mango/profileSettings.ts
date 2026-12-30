@@ -5,6 +5,11 @@ const themeNames: readonly string[] = ['graphite', 'black', 'white', 'glass']
 export function parseTheme(value: unknown): Theme {
   return typeof value === 'string' && themeNames.includes(value) ? value as Theme : 'graphite'
 }
+export function parseNovelty(value: unknown, fallback = 0.3) {
+  if (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/.test(value)) return fallback
+  const n = Number(value)
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : fallback
+}
 const range = (min: number, max: number) => (value: string) =>
   /^\d+(?:\.\d+)?$/.test(value) && Number(value) >= min && Number(value) <= max
 

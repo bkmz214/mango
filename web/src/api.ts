@@ -461,10 +461,10 @@ export type HubMedia = {
   }
 }
 
-export async function hubCall(path: string, body?: string, method?: string): Promise<string> {
+export async function hubCall(path: string, body?: string, method?: string, attempts = 3): Promise<string> {
   const tauri = (window as any).__TAURI__
   let lastErr = 'hub недоступен'
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < Math.max(1, attempts); i++) {
     try {
       if (tauri?.core?.invoke) {
         return body
@@ -776,16 +776,34 @@ export async function hubSources(): Promise<{ at: number; order: string[]; probe
   return JSON.parse(await hubCall('/sources'))
 }
 
+// Три функции ниже раньше делали три последовательных запроса /health каждые
+// 12 секунд. Один снимок на секунду склеивает их в один запрос, не ломая API.
+let healthCache: { at: number; value: any } | null = null
+let healthFlight: Promise<any> | null = null
+
+async function healthSnapshot(): Promise<any | null> {
+  if (healthCache && Date.now() - healthCache.at < 1000) return healthCache.value
+  if (healthFlight) return healthFlight
+  healthFlight = (async () => {
+    try {
+      const t = await hubCall('/health', undefined, undefined, 2)
+      const value = JSON.parse(t)
+      healthCache = { at: Date.now(), value }
+      return value
+    } catch {
+      return null
+    } finally {
+      healthFlight = null
+    }
+  })()
+  return healthFlight
+}
+
 export async function hubHealth(): Promise<boolean> {
-  try {
-    const t = await hubCall('/health')
-    // Разбираем ответ, а не ищем подстроку: "ok":false тоже содержит "ok",
-    // и заблокированный профиль выглядел бы здоровым.
-    const j = JSON.parse(t)
-    return j && j.ok === true
-  } catch {
-    return false
-  }
+  const j = await healthSnapshot()
+  // Разбираем ответ, а не ищем подстроку: "ok":false тоже содержит "ok",
+  // и заблокированный профиль выглядел бы здоровым.
+  return j && j.ok === true
 }
 
 /**
@@ -797,25 +815,17 @@ export async function hubHealth(): Promise<boolean> {
 export type ServiceState = { state: string; detail?: string }
 
 export async function hubServices(): Promise<Record<string, ServiceState>> {
-  try {
-    const j = JSON.parse(await hubCall('/health'))
-    return (j && j.services) || {}
-  } catch {
-    return {}
-  }
+  const j = await healthSnapshot()
+  return (j && j.services) || {}
 }
 
 /** Версия формата данных и причина отказа (пустая строка — всё в порядке). */
 export async function hubSchema(): Promise<{ version: number; supported: number; error: string }> {
-  try {
-    const j = JSON.parse(await hubCall('/health'))
-    return {
-      version: Number(j.schemaVersion) || 0,
-      supported: Number(j.schemaSupported) || 0,
-      error: String(j.error || ''),
-    }
-  } catch {
-    return { version: 0, supported: 0, error: '' }
+  const j = await healthSnapshot()
+  return {
+    version: Number(j?.schemaVersion) || 0,
+    supported: Number(j?.schemaSupported) || 0,
+    error: String(j?.error || ''),
   }
 }
 

@@ -64,6 +64,22 @@ it('downloadedSong / downloadedForItem находят файл по суффик
   expect(downloadedForItem(after, { key: 'cat:66', title: 'Hardstyle', artist: 'Axeldbp' })).toBeUndefined()
 })
 
+it('библиотека из 105 треков сначала показывает 100 и догружает остаток по кнопке', async () => {
+  const lib = Array.from({ length: 105 }, (_, i) => ({
+    id: 'lib-' + i, title: 'Track ' + String(i + 1).padStart(3, '0'), artist: 'Artist ' + i,
+    path: 'Artist - Track ' + i + '.mp3', duration: 180,
+  }))
+  setupBase({ lib })
+  await act(async () => { render(<App2 />) })
+  await act(async () => { fireEvent.click(screen.getByLabelText('Библиотека')) })
+  const main = document.querySelector('main') as HTMLElement
+  await waitFor(() => expect(main.querySelectorAll('.track').length).toBe(100))
+  const more = screen.getByRole('button', { name: 'Показать ещё 5' })
+  await act(async () => { fireEvent.click(more) })
+  expect(main.querySelectorAll('.track').length).toBe(105)
+  expect(screen.queryByRole('button', { name: /Показать ещё/ })).toBeNull()
+})
+
 it('история: для скачанного трека в меню «…» нет «Скачать», есть «Скачано» и «Удалить с диска»; удаление убирает метку', async () => {
   const { libStore, dlSpy } = setupBase({
     lib: [{ id: 's-local-1', title: 'Hardstyle', artist: 'Axeldbp', path: 'Axeldbp - Hardstyle [ym-555].mp3' }],
