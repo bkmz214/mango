@@ -43,6 +43,19 @@ it('чистый запуск открывает волну без выбора 
   expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
   expect(api.hubWaveDetail).toHaveBeenCalledOnce()
 })
+
+it('первая волна собирается, даже если проверка внешней сети успела сказать «офлайн»', async () => {
+  await launch(false)
+  fireEvent.click(await screen.findByText('Настроить самостоятельно'))
+  fireEvent.click(await screen.findByText('Synth'))
+  fireEvent.click(screen.getByText('Далее')); fireEvent.click(screen.getByText('Далее'))
+  // Раньше подбор сразу возвращал «Нет подключения», хотя локальный Hub жив.
+  await act(async () => { window.dispatchEvent(new Event('offline')) })
+  fireEvent.click(screen.getByText('Собрать волну'))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.queryByText(/Нет подключения/)).toBeNull()
+  expect(api.hubWaveDetail).toHaveBeenCalledOnce()
+})
 it.each(['auto', 'manual', 'exhausted'] as const)('первая волна: отказ записи (%s)', async (mode) => {
   const manual = mode === 'manual'
   const resolve = vi.spyOn(api, 'hubStreamResolve').mockImplementation(async id => {

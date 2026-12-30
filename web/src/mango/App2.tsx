@@ -1303,6 +1303,16 @@ function useOffline(activeStream: { current: boolean }) {
     let timer = 0
     let request: AbortController | undefined
     let failures = 0
+    // Origins must stay in sync with connect-src in src-tauri/tauri.conf.json.
+    // Один Yandex Music в РФ недоступен, YouTube — не везде; проверяем несколько
+    // независимых HTTPS-хостов, чтобы не показывать «нет сети» при рабочем Hub.
+    const probes = [
+      'https://music.yandex.ru/',
+      'https://www.youtube.com/',
+      'https://api.music.yandex.net/',
+      'https://api.deezer.com/',
+      'https://lrclib.net/',
+    ]
     function stop() {
       clearTimeout(timer)
       request?.abort()
@@ -1316,13 +1326,12 @@ function useOffline(activeStream: { current: boolean }) {
     }
     async function check() {
       stop()
-      if (!navigator.onLine) return disconnected()
       const controller = new AbortController()
       request = controller
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(3000)])
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])
       try {
-        // A local Hub response says nothing about the WAN. Either independent HTTPS origin suffices.
-        await Promise.any(['https://music.yandex.ru/', 'https://www.youtube.com/'].map(url =>
+        // A local Hub response says nothing about the WAN. Any independent HTTPS origin suffices.
+        await Promise.any(probes.map(url =>
           fetch(url, {method:'HEAD', mode:'no-cors', credentials:'omit', cache:'no-store', referrerPolicy:'no-referrer', signal})))
         if (controller.signal.aborted) return
         failures = 0
@@ -4744,12 +4753,12 @@ export default function App2() {
               setWavePreview(null)
               return true
             }
-            const connectionError = 'Нет подключения. Повторите подбор после восстановления связи.'
-            if (offlineRef.current) return connectionError
+            // Hub локальный: волну по каталогу он собирает и при недоступном WAN.
+            // Не блокируем первый подбор внешним флагом сети — сбой Hub вернёт
+            // response.error ниже, а ложный таймаут проверки больше не мешает.
             const salt = newSalt()
             const result = hubWaveDetail(24, undefined, 'all', novelty, undefined, salt, undefined, true)
             const response = await result
-            if (offlineRef.current) return connectionError
             if (response.catalogProgress) return response.catalogProgress
             if (!response.results.length) return response.error || false
             const entry = { salt, result, until: Date.now() + 60000, onboarding: true, ready: new Set<string>(), stop: new AbortController(), quality }

@@ -173,7 +173,12 @@ it('без локальных песен сбрасывает поток, пов
   expect(audio.getAttribute('src')).toBeNull()
   expect(screen.getByLabelText('Очередь пуста')).toBeTruthy()
   expect(screen.getByText('Не в сети')).toBeTruthy()
-  vi.stubGlobal('fetch',vi.fn(async (_url,init)=>{if(init?.method==='HEAD') return new Response(); throw new Error('stub')}))
+  // Доступен только один из нескольких источников: этого достаточно, чтобы
+  // считать сеть живой (раньше проверка молчала при navigator.onLine=false).
+  vi.stubGlobal('fetch',vi.fn(async (url,init)=>{
+    if(init?.method==='HEAD' && String(url)==='https://api.deezer.com/') return new Response()
+    throw new Error('stub')
+  }))
   await act(async()=>{await vi.advanceTimersByTimeAsync(5000)})
   expect(screen.queryByText('Не в сети')).toBeNull()
 })
