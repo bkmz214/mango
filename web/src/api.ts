@@ -1031,7 +1031,9 @@ export async function hubOnbStatus(): Promise<{ done: boolean; evidence?: number
 /** Ползунок новизны: 0 — строго по вкусу, 1 — исследовать. */
 export function waveNovelty(): number {
   try {
-    const v = Number(localStorage.getItem('mango.novelty'))
+    const raw = localStorage.getItem('mango.novelty')
+    if (raw == null || raw === '') return 0.3
+    const v = Number(raw)
     return Number.isFinite(v) && v >= 0 ? Math.min(1, v) : 0.3
   } catch { return 0.3 }
 }

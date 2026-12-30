@@ -47,6 +47,23 @@ it('ползунок новизны по умолчанию 30% и сохран�
   }
 })
 
+it('без сохранённой новизны API запрашивает novelty=0.3, а явный ноль сохраняется', async () => {
+  const previous = localStorage.getItem('mango.novelty')
+  localStorage.removeItem('mango.novelty')
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, text: async () => '{"results":[]}' } as any)
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    await api.hubWaveDetail(5)
+    expect(String(fetchMock.mock.calls[0][0])).toContain('novelty=0.3')
+    localStorage.setItem('mango.novelty', '0')
+    await api.hubWaveDetail(5)
+    expect(String(fetchMock.mock.calls[1][0])).toContain('novelty=0')
+  } finally {
+    if (previous === null) localStorage.removeItem('mango.novelty')
+    else localStorage.setItem('mango.novelty', previous)
+  }
+})
+
 it('запрашивает обложку локального файла, если в волне нет cover', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   const fetchMock = vi.fn().mockRejectedValue(new Error('fixture only'))

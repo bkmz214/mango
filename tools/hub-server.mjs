@@ -5150,7 +5150,8 @@ async function getYmPool(maxWaitMs = 3500) {
 }
 
 const ymPoolWarm = (globalThis.__ymPoolWarm ||= { timer: null, at: 0 })
-if (!testListen && ymToken() && !ymPoolWarm.timer && Date.now() - ymPoolWarm.at > 5 * 60 * 1000) {
+// Дешёвые guard'ы до ymToken(): он читает и парсит файл токена синхронно.
+if (!testListen && !ymPoolWarm.timer && Date.now() - ymPoolWarm.at > 5 * 60 * 1000 && ymToken()) {
   ymPoolWarm.timer = setTimeout(() => {
     ymPoolWarm.timer = null
     ymPoolWarm.at = Date.now()
@@ -5436,6 +5437,8 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   const tasteGuarded = Boolean(personalTaste && profile?.vec?.length === matrixFor(db).dim &&
     profile.vec.every(Number.isFinite) && profile.vec.some(Boolean))
   // onlyNew — не повторять ничего из истории; иначе не повторять за последние 14 дней.
+  const personalNow = Date.now()
+  const personalFeedback = !onboarding && opts.personal && !noProfile ? feedbackEvents(events, personalNow, false) : null
   const rankOptions = {
     profile, profiles: multi, prior, limit, visible: opts.visible, excluded: opts.excluded,
     closeStart: noProfile ? 0 : opts.closeStart,
@@ -5451,8 +5454,8 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     affinity,
     // Прямой штраф очка за непогашенные скипы — только в личной волне: у станций жанра
     // своя цель, там векторный профиль остаётся единственным учётом скипов.
-    skipPenalties: !onboarding && opts.personal && !noProfile ? skipPenalties(events) : null,
-    artistFatigue: !onboarding && opts.personal && !noProfile ? artistFatigue(events) : null,
+    skipPenalties: personalFeedback ? skipPenalties(events, personalNow, {}, personalFeedback) : null,
+    artistFatigue: personalFeedback ? artistFatigue(events, personalNow, personalFeedback) : null,
     // heardDays: 14 по умолчанию, 7 и null — ступени ослабления фильтра услышанного.
     // days=null исключает всю историю; days=0 оставляет только дизлайки.
     excludeIds: (() => {
@@ -6068,6 +6071,10 @@ if (url.pathname === '/wave') {
       } catch { /* локальный пул недоступен — волна остаётся каталоговой */ }
     }
     if (personal && !onboarding && !ladder.degraded && novelty > 0) waveList = blendNewReleases(waveList, events, limit, cleanWave, Date.now(), { rankedOnly: ladder.meta.tasteGuarded })
+    // Локальная подмешка и свежие релизы добавляются ПОСЛЕ cleanWave лестницы —
+    // прогоняем весь список через тот же фильтр ещё раз, иначе скрытый артист
+    // (в т.ч. «A & B» при скрытом A), язык или ИИ-трек возвращались в очередь.
+    waveList = cleanWave(waveList)
     if (personal && !onboarding) waveList = deferSkipped(waveList, events, Date.now(), true)
     if (personal && !onboarding && !ladder.degraded && waveList.length > 1) {
       const db = getCatalog()
@@ -7390,7 +7397,7 @@ if (url.pathname === '/yt-url') {
     const limit = Math.max(1, Math.min(40, Number(url.searchParams.get('limit') || 20) || 20))
     // Догрузка станции: фронт перечисляет, что уже в очереди, и просим с запасом.
     const excluded = excludeSetOfParams(url.searchParams)
-    const finishStation = (list) => capArtists(unplayableWave.filter(filterDisliked(list)), MAX_PER_ARTIST).slice(0, limit)
+    const finishStation = (list) => capArtists(unplayableWave.filter(filterAiMarked(filterDisliked(list), wantsNoAi(url))), MAX_PER_ARTIST).slice(0, limit)
     // Убираем очередь до попарного сравнения кандидатов: размер порции
     // не должен расти вместе с историей воспроизведения.
     const want = excluded?.size ? Math.max(60, limit * 3) : 50
@@ -7458,7 +7465,7 @@ if (url.pathname === '/yt-url') {
         const tempo = tempoMap()
         return activityPool(rows, meta.genres, t => tempo.get(trackKey(t.artist,t.title)) || tempo.get(Number(t.id.slice(4))))
       }
-      return fillStation(meta, pool(local), limit, excluded, (list) => unplayableWave.filter(filterDisliked(list)), url.searchParams.get('start') === '1', order, fallback)
+      return fillStation(meta, pool(local), limit, excluded, (list) => unplayableWave.filter(filterAiMarked(filterDisliked(list), wantsNoAi(url))), url.searchParams.get('start') === '1', order, fallback)
     }
     try {
       // Жанровые и деятельные станции: играем каталог, отфильтрованный по жанрам.

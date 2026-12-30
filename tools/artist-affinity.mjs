@@ -54,7 +54,8 @@ export function artistKeyOf(name) {
 export function artistGroupKey(name) {
   const raw = String(name || '').trim()
   if (!raw) return ''
-  const primary = raw.split(/\s*(?:,|&|\/|\+)\s*|\s+(?:feat\.?|ft\.?|with\.?|vs\.?)\s+|\s+x\s+/i)[0].trim()
+  // Пробелы вокруг & / + обязательны: иначе AC/DC превращается в AC, а R&B — в R.
+  const primary = raw.split(/\s*;\s*|\s*,\s*|\s+[&+/]\s+|\s+(?:feat\.?|ft\.?|featuring|with\.?|vs\.?)\s*|\s+x\s+/i)[0].trim()
   return artistKeyOf(primary || raw)
 }
 

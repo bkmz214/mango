@@ -10,6 +10,7 @@
  */
 
 import { normStr } from './rank.mjs'
+import { artistGroupKey } from './artist-affinity.mjs'
 
 /** Ключ трека: регистр и лишние пробелы не должны мешать. */
 export function dislikeKeyOf(artist, title) {
@@ -33,7 +34,9 @@ export function artistDislikeSet(list) {
   const out = new Set()
   for (const x of Array.isArray(list) ? list : []) {
     if (!isArtistDislike(x)) continue
-    const a = normStr(x.artist)
+    // Тот же групповой ключ, что у лимита артиста и профиля: «скрыть A»
+    // должно скрывать и «A & B» / «A feat. B».
+    const a = artistGroupKey(x.artist)
     if (a) out.add(a)
   }
   return out
@@ -68,7 +71,7 @@ export function filterByDislikes(tracks, dislikes, langOf = null) {
   if (!bad.size && !artists.size && !langs.size) return list
   return list.filter((t) => {
     if (bad.has(dislikeKeyOf(t && t.artist, t && t.title))) return false
-    if (artists.size && artists.has(normStr(t && t.artist))) return false
+    if (artists.size && artists.has(artistGroupKey(t && t.artist))) return false
     if (langs.size && typeof langOf === 'function') {
       const l = String(langOf(t && t.artist, t && t.title) || '').toLowerCase()
       if (l && langs.has(l)) return false

@@ -69,8 +69,7 @@ function normalize(vec) {
   return vec
 }
 
-const normKey = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim()
-const firstArtist = (s) => String(s || '').split(',')[0].trim()
+import { artistGroupKey } from './artist-affinity.mjs'
 
 /**
  * События текущей сессии, от старых к новым.
@@ -161,7 +160,7 @@ export function sessionState(rows = [], now = Date.now(), opts = {}) {
   if (quick.length) {
     const perArtist = new Map()
     for (const r of [...list].sort((a,b) => a.ts - b.ts)) {
-      const a = normKey(firstArtist(r.artist))
+      const a = artistGroupKey(r.artist)
       if (!a) continue
       if (r.type === 'like' || (r.type === 'finish' && r.weight > 0)) {
         perArtist.delete(a)

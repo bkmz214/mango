@@ -246,7 +246,7 @@ export function annotateSkips(events = [], now = Date.now(), { windowDays = SKIP
     if ((ratio != null && ratio >= 0.5) || (posSec != null && Number(ev.dur) > 0 && posSec >= Number(ev.dur) / 2)) continue
     // Скип старше окна не усиливает свежий: это уже другое знакомство.
     if ((Number(ev.ts) || 0) < cut) continue
-    const a = normStr(firstArtist(ev.artist))
+    const a = artistGroupKey(ev.artist)
     const rep = (perTrack.get(k) || 0) + 1
     perTrack.set(k, rep)
     const artistSkips = a ? (perArtist.get(a) || 0) + 1 : 0
@@ -335,12 +335,12 @@ export function feedbackEvents(events, now = Date.now(), session = false) {
  * экспоненциальным затуханием. Форма насыщается: одиночный скип мягко сдвигает
  * трек из головы, повторные — надёжно уводят вниз, но не в бесконечность.
  */
-export function skipPenalties(events, now = Date.now(), { decayDays = 14, windowDays = 45, maxPenalty = 0.25, gain = 9, minRepeatPenalty = 0.12 } = {}) {
+export function skipPenalties(events, now = Date.now(), { decayDays = 14, windowDays = 45, maxPenalty = 0.25, gain = 9, minRepeatPenalty = 0.12 } = {}, prepared = null) {
   const mass = new Map()
   const counts = new Map()
   const decay = decayDays * DAY
   const cut = windowDays * DAY
-  for (const e of feedbackEvents(events || [], now, false)) {
+  for (const e of prepared || feedbackEvents(events || [], now, false)) {
     if (!e || e.type !== 'skip') continue
     const ts = Number(e.ts)
     const age = now - (Number.isFinite(ts) ? ts : now)
@@ -368,11 +368,11 @@ export function skipPenalties(events, now = Date.now(), { decayDays = 14, window
  * Максимум 0.15, чтобы разнообразие не перебивало вкус. Считается по
  * группе «A feat. B» и используется скорером мягко, как добавка к оценке.
  */
-export function artistFatigue(events = [], now = Date.now()) {
+export function artistFatigue(events = [], now = Date.now(), prepared = null) {
   const last = new Map()
   const plays = new Map()
   const dayAgo = now - 24 * 60 * 60 * 1000
-  for (const ev of feedbackEvents(events, now, false)) {
+  for (const ev of prepared || feedbackEvents(events, now, false)) {
     if (!ev || eventWeight(ev) <= 0) continue
     const key = artistGroupKey(ev.artist)
     if (!key) continue
@@ -524,7 +524,8 @@ export function artistStats(events, now = Date.now()) {
   for (const ev of feedbackEvents(events, now)) {
     const name = firstArtist(ev && ev.artist)
     if (!name) continue
-    const k = normStr(name)
+    const k = artistGroupKey(ev.artist)
+    if (!k) continue
     const cur = m.get(k) || { name, weight: 0, plays: 0 }
     const w = eventWeight(ev)
     if (w) cur.weight += w * timeDecay(ev.ts, now)
@@ -590,7 +591,7 @@ export function dislikedTracks(events = [], dislikes = []) {
 /** Сколько треков артиста дизлайкнули: много — значит дело в артисте, а не в треке. */
 export function dislikedArtistCounts(events = [], dislikes = []) {
   const m = new Map()
-  const push = (a) => { const n = normStr(firstArtist(a)); if (n) m.set(n, (m.get(n) || 0) + 1) }
+  const push = (a) => { const n = artistGroupKey(a); if (n) m.set(n, (m.get(n) || 0) + 1) }
   for (const d of dislikes || []) push(d && d.artist)
   for (const ev of events) if (ev.type === 'dislike') push(ev.artist)
   return m
@@ -749,11 +750,12 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
   // Явный ручной дизлайк артиста (scope:'artist') — жёсткий бан сразу.
   for (const d of dislikes || []) {
     if (!d || d.scope !== 'artist') continue
-    const a = normStr(firstArtist(d.artist))
+    const a = artistGroupKey(d.artist)
     if (a) badArtists.add(a)
   }
-  const pens = skipPenalties(events, now)
-  const fatigue = artistFatigue(events, now)
+  const feedback = feedbackEvents(events, now, false)
+  const pens = skipPenalties(events, now, {}, feedback)
+  const fatigue = artistFatigue(events, now, feedback)
   const stats = artistStats(events, now)
   const ids = knownIds(events)
   // Для объяснения: когда артист и трек звучали последний раз.
@@ -762,7 +764,7 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
   for (const ev of events || []) {
     const t = Number(ev && ev.ts)
     if (!Number.isFinite(t) || t <= 0) continue
-    const an = normStr(firstArtist(ev.artist))
+    const an = artistGroupKey(ev.artist)
     if (an && t > (lastByArtist.get(an) || 0)) lastByArtist.set(an, t)
     const tk = trackKey(ev.artist, ev.title)
     if (tk && tk !== '|' && t > (lastByTrack.get(tk) || 0)) lastByTrack.set(tk, t)
@@ -776,7 +778,7 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
       if (seen.has(k)) continue
       seen.add(k)
       if (!dropRecent && recent.has(k)) continue
-      const a = normStr(firstArtist(row.artist))
+      const a = artistGroupKey(row.artist)
       // Дизлайк бьёт по конкретному треку, а не по всему артисту.
       if (badTracks.has(k)) continue
       if (a && badArtists.has(a)) continue
@@ -818,7 +820,7 @@ export function rankMix({ events = [], features = {}, dislikes = [], now = Date.
       const score = (ready && profile.v
         ? MMR_LAMBDA * cand.sim + (1 - MMR_LAMBDA) * div
         : (1 - MMR_LAMBDA) * div + 0.01 * novelty) * penalty + dayJitter(cand.row.key, daySalt)
-        - (pens.get(cand.row.key) || 0) - (fatigue.get(artistGroupKey(cand.row.artist)) || 0)
+        - (pens.get(cand.row.key) || 0) - (fatigue.get(cand.row.artistNorm) || 0)
       if (score > bestScore) { bestScore = score; best = cand }
     }
     if (!best) {

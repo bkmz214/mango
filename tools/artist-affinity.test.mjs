@@ -22,9 +22,11 @@ test('artistKeyOf: нормализует регистр и пунктуацию
 
 test('artistGroupKey: feat./&/,///+ дают одну группу', () => {
   const key = artistGroupKey('A');
-  for (const name of ['A & B', 'A feat. B', 'A ft. B', 'A, B', 'A / B', 'A + B', 'A x B', 'A with B', 'a']) {
+  for (const name of ['A & B', 'A feat. B', 'A feat.B', 'A ft. B', 'A, B', 'A; B', 'A / B', 'A + B', 'A x B', 'A with B', 'a']) {
     assert.equal(artistGroupKey(name), key, name);
   }
+  assert.notEqual(artistGroupKey('AC/DC'), artistGroupKey('AC'));
+  assert.notEqual(artistGroupKey('R&B'), artistGroupKey('R'));
   assert.equal(artistGroupKey(''), '');
   assert.equal(artistGroupKey(null), '');
 });

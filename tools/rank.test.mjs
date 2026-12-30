@@ -160,6 +160,22 @@ test('rankMix: артист уходит только после несколь�
   assert.ok(artists.includes('C'));
 });
 
+test('rankMix: ручной дизлайк артиста сразу банит его и коллаборации', () => {
+  const feats = features([
+    ['A', 'solo', [1, 0, 0]],
+    ['A & B', 'amp', [0.8, 0.2, 0]],
+    ['A feat. C', 'feat', [0.7, 0.3, 0]],
+    ['D', 'other', [0, 1, 0]],
+  ]);
+  const mix = rankMix({
+    events: [],
+    features: feats,
+    dislikes: [{ artist: 'A', scope: 'artist' }],
+    limit: 10,
+  });
+  assert.deepEqual(mix.results.map((r) => r.title), ['other']);
+});
+
 // --- новизна --------------------------------------------------------------
 
 function freshDb(name) {

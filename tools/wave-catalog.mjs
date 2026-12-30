@@ -150,18 +150,22 @@ function artistVectors(db, name) {
   const changes = db.prepare('SELECT total_changes() AS n').get().n
   let cached = artistVectorIndexes.get(db)
   if (!cached || cached.version !== version || cached.changes !== changes) {
-    cached = { version, changes, byKey: new Map() }
+    // Индекс всех артистов строится один раз на версию БД, а не полным сканом
+    // каталога на каждый дизлайкнутый ключ: при K дизлайках это 1×N вместо K×N.
+    const byKey = new Map()
+    for (const row of db.prepare('SELECT t.id, t.artist FROM tracks t JOIN vectors v ON v.track_id = t.id').iterate()) {
+      const group = artistGroupKey(row.artist)
+      if (!group) continue
+      const vec = getVector(db, row.id)
+      if (!vec) continue
+      let list = byKey.get(group)
+      if (!list) { list = []; byKey.set(group, list) }
+      list.push(vec)
+    }
+    cached = { version, changes, byKey }
     artistVectorIndexes.set(db, cached)
   }
-  if (cached.byKey.has(key)) return cached.byKey.get(key)
-  const list = []
-  for (const row of db.prepare('SELECT t.id, t.artist FROM tracks t JOIN vectors v ON v.track_id = t.id').iterate()) {
-    if (artistGroupKey(row.artist) !== key) continue
-    const vec = getVector(db, row.id)
-    if (vec) list.push(vec)
-  }
-  cached.byKey.set(key, list)
-  return list
+  return cached.byKey.get(key) || []
 }
 
 function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVectors = null, seedVectors = null, session = false } = {}) {
@@ -255,34 +259,67 @@ export function sessionRows(db, events, opts = {}) {
 
 export const ARTIST_MASS_CAP = 0.12
 
-function aggregateRows(rows, dim) {
-  // Один артист не должен съедать центр вкуса: 15 дослушиваний одного
-  // исполнителя раньше перевешивали несколько других. Положительную массу
-  // артиста ограничиваем 12% от общего положительного веса. Отрицательные
-  // веса (дизлайки) не масштабируем, evidence считаем по исходным весам.
+function rowArtistGroup(row) {
+  if (!row) return ''
+  if (row._ag !== undefined) return row._ag
+  return (row._ag = artistGroupKey(row.artist || ''))
+}
+
+/**
+ * Множители для баланса артистов в профиле.
+ *
+ * Раньше один артист с 15 дослушиваниями перевешивал несколько других.
+ * Доля артиста в итоговой положительной массе ограничивается max(12%, 1/N):
+ * при двух артистах это 50/50, при десяти — не больше 12%. Ограничение
+ * применяется к ПРОФИЛЮ ЦЕЛИКОМ (до разбиения на направления), а множитель
+ * масштабирует и положительные, и отрицательные веса артиста — иначе дизлайк
+ * становился бы относительно сильнее. Evidence считается по исходным весам.
+ */
+function artistBalanceScale(rows) {
   let posTotal = 0
   const posByArtist = new Map()
   for (const r of rows) {
-    if (r.vec.length !== dim) continue
     const w = r.weight * r.decay
     if (!(w > 0)) continue
     posTotal += w
-    const key = artistGroupKey(r.artist || '')
+    const key = rowArtistGroup(r)
     if (key) posByArtist.set(key, (posByArtist.get(key) || 0) + w)
   }
   const scale = new Map()
-  if (posByArtist.size > 1 && posTotal > 0) {
+  const count = posByArtist.size
+  if (count > 1 && posTotal > 0) {
+    const targetShare = Math.max(ARTIST_MASS_CAP, 1 / count)
+    const capped = new Map(posByArtist)
+    // Ищем общий потолок T, при котором каждый вес > T опускается до T.
+    // Для двух артистов сходится к 50/50, для десяти — к доле 12%.
+    for (let iter = 0; iter < 60; iter += 1) {
+      let total = 0
+      for (const v of capped.values()) total += v
+      if (!(total > 0)) break
+      const limit = total * targetShare
+      let changed = false
+      for (const [key, value] of capped) {
+        if (value > limit * (1 + 1e-9)) { capped.set(key, limit); changed = true }
+      }
+      if (!changed) break
+    }
     for (const [key, mass] of posByArtist) {
-      if (mass > posTotal * ARTIST_MASS_CAP) scale.set(key, (posTotal * ARTIST_MASS_CAP) / mass)
+      const limit = capped.get(key)
+      if (limit < mass - 1e-9) scale.set(key, Math.max(0, limit / mass))
     }
   }
+  return scale
+}
+
+function aggregateRows(rows, dim, scales = null) {
+  const scale = scales || artistBalanceScale(rows)
   let acc = null;
   let evidence = 0;
   for (const r of rows) {
     if (r.vec.length !== dim) continue;
     if (!acc) acc = new Float32Array(dim);
     const raw = r.weight * r.decay;
-    const w = raw > 0 ? raw * (scale.get(artistGroupKey(r.artist || '')) || 1) : raw;
+    const w = raw * (scale.get(rowArtistGroup(r)) || 1);
     for (let i = 0; i < dim; i += 1) acc[i] += r.vec[i] * w;
     // Вектор — со знаком (дизлайк уводит в сторону), evidence — по модулю:
     // это мера количества сигнала, а не его направления.
@@ -407,6 +444,10 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
   const dim = rows[0].vec.length;
   const usable = rows.filter((r) => r.vec.length === dim);
   if (!usable.length) return { profiles: [], evidence: 0, count: 0 };
+  // Баланс артистов считаем один раз по всему профилю, а не отдельно в каждом
+  // кластере: иначе доминирующий артист занимал бы долю в каждом направлении.
+  const globalScale = artistBalanceScale(usable);
+  const balanceOf = (r) => globalScale.get(rowArtistGroup(r)) || 1;
 
   // «Последнее» — не переключатель, а вес: если свежие прослушивания цельные (одно
   // настроение), они перевешивают; если разбросаны по всему — профиль остаётся широким.
@@ -431,18 +472,19 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
   // волны направлению с балансом «23 за, 27 против», то есть под то, что человек
   // в сумме отвергает. Считаем net = pos + neg, отрицательный вклад убирает
   // направление из выдачи.
-  const netOf = (r) => r.weight * r.decay;
+  const netOf = (r) => r.weight * r.decay * balanceOf(r);
   const totalNet = usable.reduce((a, r) => a + Math.max(0, netOf(r)), 0) || 1;
   const profiles = [];
   for (const members of groups.values()) {
-    const { vec, evidence } = aggregateRows(members, dim);
+    const { vec, evidence } = aggregateRows(members, dim, globalScale);
     if (!vec) continue;
     let clusterEvidence = 0;
     let clusterRecent = 0;
     let posEvidence = 0;
     let negEvidence = 0;
     for (const m of members) {
-      const w = m.weight * m.decay;
+      const rawW = m.weight * m.decay;
+      const w = rawW * balanceOf(m);
       const aw = Math.abs(w);
       clusterEvidence += aw;
       if (m.recent) clusterRecent += aw;
@@ -455,7 +497,7 @@ export function buildProfiles(db, events, { maxProfiles = 8, minShare = 0.05, re
     const artists = new Map();
     for (const m of members) {
       if (!m.artist || m.weight <= 0) continue;
-      artists.set(m.artist, (artists.get(m.artist) || 0) + m.weight * m.decay);
+      artists.set(m.artist, (artists.get(m.artist) || 0) + m.weight * m.decay * balanceOf(m));
     }
     profiles.push({
       vec,
@@ -818,7 +860,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
   // «не сейчас», а не «навсегда». Живёт только в этой сессии и в профиль не
   // попадает, поэтому в долгосрочном вкусе артист остаётся.
   const banOk = banArtists && banArtists.size
-    ? (row) => !banArtists.has(artistKeyOf(row && row.artist))
+    ? (row) => !banArtists.has(artistGroupKey(row && row.artist))
     : null
   // Фильтр темпа: только у станций-занятий, которым важно «быстрее / медленнее».
   //
@@ -1018,7 +1060,9 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       if (pen) { base[i] -= pen; signals.skipPenalty = pen }
     }
     if (artistFatigue?.size) {
-      const pen = artistFatigue.get(artistGroupKey(m.meta[i].artist))
+      const rowMeta = m.meta[i]
+      const ag = rowMeta._ag !== undefined ? rowMeta._ag : (rowMeta._ag = artistGroupKey(rowMeta.artist))
+      const pen = artistFatigue.get(ag)
       if (pen) { base[i] -= pen; signals.artistFatigue = pen }
     }
     if (jitter) base[i] += (jitter() - 0.5) * 0.02

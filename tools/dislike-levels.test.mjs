@@ -41,6 +41,18 @@ test('дизлайк артиста убирает все его треки', ()
   assert.deepEqual(out.map((t) => t.title), ['Core', 'Не игра'])
 })
 
+test('дизлайк артиста убирает и его коллаборации (групповой ключ)', () => {
+  const collabs = [
+    { artist: 'A', title: 'solo' },
+    { artist: 'A & B', title: 'amp' },
+    { artist: 'A feat. B', title: 'feat' },
+    { artist: 'A, B', title: 'comma' },
+    { artist: 'B', title: 'other' },
+  ]
+  const out = filterByDislikes(collabs, [{ artist: 'A', scope: 'artist' }])
+  assert.deepEqual(out.map((t) => t.title), ['other'])
+})
+
 test('дизлайк языка убирает треки этого языка', () => {
   // «Другое» тоже кириллица — упрощённый определитель в тесте видит в нём ru.
   const out = filterByDislikes(tracks, [{ lang: 'ru', scope: 'lang' }], langOf)
