@@ -79,7 +79,7 @@ import { pickMatchingPreview } from './preview-match.mjs'
 import { enrichGraphFromListenBrainz, loadJsonCache } from './listenbrainz.mjs'
 import { saveGraph } from './catalog-graph.mjs'
 import { growthBatch, growthTarget } from './wave-growth.mjs'
-import { buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
+import { artistNameParts, buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile } from './onboarding.mjs'
 import { coldStartPrior, libraryProfile } from './library-seed.mjs'
 import { matchLibraryFiles } from './library-seed.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT, migrateLegacyDataDir, ensureSeedFile, insideLibrary } from './config.mjs'
@@ -470,6 +470,19 @@ async function catalogSearch(q, opts = {}) {
 }
 
 const CATALOG_FILE = path.join(DATA_DIR, 'catalog.db')
+// Комплектный каталог первого запуска лежит рядом с exe. Нужен только новому
+// профилю: без него мастер вкуса ждал бы холодный эмбеддинг несколько минут,
+// а первая волна оставалась пустой. Чужую базу никогда не перезаписываем.
+const BUNDLED_CATALOG = path.join(ROOT, 'catalog-seed.db')
+if (!testListen && !fs.existsSync(CATALOG_FILE) && fs.existsSync(BUNDLED_CATALOG)) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true })
+    fs.copyFileSync(BUNDLED_CATALOG, CATALOG_FILE)
+    console.log('[data] разложил комплектный каталог первого запуска')
+  } catch (e) {
+    console.error('[data] не удалось разложить комплектный каталог:', String((e && e.message) || e))
+  }
+}
 // Профиль новее приложения: писать в него нельзя. Пустая строка — всё в порядке.
 let schemaBlock = ''
 let schemaVersionNow = 0
@@ -1186,11 +1199,25 @@ async function handle(req, res) {
   }
   /** Сборка профиля онбординга в фоне: ответ отдаём сразу, векторы — по прогрессу. */
   function startOnboardingProfile(db, choice, requestId) {
-    const job = { requestId, running: true, done: 0, total: (choice.artists || []).length, artists: 0, evidence: 0, saved: false, error: '', ts: Date.now() }
+    const wanted = Array.isArray(choice.artists) ? choice.artists : []
+    const job = { requestId, running: true, done: 0, total: wanted.length, artists: 0, evidence: 0, saved: false, error: '', ts: Date.now() }
     globalThis.__onbJob = job
     ;(async () => {
       try {
-        const extras = await libraryArtistVectors(choice.artists, (n) => { job.done = n })
+        // Артист уже есть в комплектном/локальном каталоге — его векторы уже
+        // посчитаны. Не тратим минуты на iTunes-превью ради того же сигнала.
+        let covered = 0
+        let missing = wanted
+        try {
+          const known = new Set()
+          for (const row of (db ? listWithVectors(db) : [])) {
+            for (const part of artistNameParts(row.artist)) known.add(String(part || '').toLowerCase().trim())
+          }
+          missing = wanted.filter((name) => !known.has(String(name || '').toLowerCase().trim()))
+          covered = wanted.length - missing.length
+        } catch { /* каталог недоступен — доберём всех артистов через сеть */ }
+        job.done = covered
+        const extras = await libraryArtistVectors(missing, (n) => { job.done = covered + n })
         // Жанры: если в каталоге их нет (новый пользователь), берём векторы из сети.
         let styleExtras = null
         try {
@@ -5168,7 +5195,10 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   // Use the confirmed collection recordings, not names or popularity, as the first-wave axis.
   const personalTaste = opts.personal && !noProfile && !seedId && !opts.seedVec
   const collection = onboarding || personalTaste ? currentPlaylistTaste(db) : null
-  const useCollectionAxis = Boolean(onboarding && collection && !profile.clusters && collection.matched >= Math.max(8, 2 * profile.evidence) && collection.axis.some(x => x !== 0))
+  const collectionCovered = Boolean(collection && collection.matched >= 8 && collection.total > 0 &&
+    collection.matched >= Math.ceil(collection.total * 0.1))
+  const useCollectionAxis = Boolean(onboarding && collectionCovered && !profile.clusters &&
+    collection.matched >= Math.max(8, 2 * profile.evidence) && collection.axis.some(x => x !== 0))
   if (useCollectionAxis) profile = { ...profile, vec: collection.axis, evidence: collection.matched }
   yield
   if (!onboarding && !noProfile && !seedId && !opts.seedVec && tasteEvents !== events) {
@@ -5310,7 +5340,8 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   }
   // A confirmed collection can guide the whole wave before listening history is reliable.
   // Keep its centered vectors separate from the raw vectors of the live profile.
-  const usePersonalCollection = !onboarding && personalTaste && collection?.matched >= (profile?.vec ? 8 : 1) && !prior?.clusters &&
+  const usePersonalCollection = !onboarding && personalTaste && collectionCovered &&
+    collection.matched >= (profile?.vec ? 8 : 1) && !prior?.clusters &&
     collection.matched >= 2 * (profile?.evidence || 0) && collection.axis.some(Boolean)
   if (usePersonalCollection) {
     profile = { ...profile, vec: collection.axis, evidence: collection.matched }

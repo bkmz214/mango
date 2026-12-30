@@ -9,6 +9,16 @@ const names = s => [...new Set(clean(s).split(separator).map(clean).filter(Boole
 const key = t => JSON.stringify([names(t.artist),clean(t.title)])
 export { key as playlistTrackKey }
 
+/**
+ * Плейлист может стать осью вкуса, только если векторами покрыта заметная
+ * его часть. Иначе 3% коллекции выдают себя за весь музыкальный вкус.
+ */
+export function collectionTrusted(collection, evidence = 0) {
+  const matched = Number(collection?.matched) || 0
+  const total = Number(collection?.total) || 0
+  return matched >= 8 && total > 0 && matched >= Math.ceil(total * 0.1) && matched >= 2 * (Number(evidence) || 0)
+}
+
 const hasLocalRecording = song => song?.id && song.size !== 0 && song.artist?.trim() && song.title?.trim()
 
 export function uniqueLocalSongs(songs) {

@@ -13,6 +13,13 @@ test('GERXMVP: короткое название U не заменяет YATA д
   assert.equal(pickBest([u], 'GERXMVP', 'U')?.id, u.id);
 });
 
+test('однословное название не растягивается до другого трека с тем же артистом', () => {
+  const wrong = C('Nb_yknZaw2Y', 'Future - Trap Niggas', 184, 'Future');
+  assert.equal(pickBest([wrong], 'Future', 'Trap'), null);
+  const right = C('rightTrap', 'Future - Trap (Official Audio)', 184, 'Future');
+  assert.equal(pickBest([right], 'Future', 'Trap')?.id, right.id);
+});
+
 test('tokens: пунктуация и регистр не мешают', () => {
   assert.deepEqual(tokens('Skryptonite — Вечно Молодой (feat. X)'), ['skryptonite', 'вечно', 'молодой', 'feat', 'x']);
 });

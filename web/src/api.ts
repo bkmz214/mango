@@ -690,6 +690,8 @@ export type ListenEvent = {
   /** Технический сбой потока, а не отказ от музыки: в вес вкуса не входит. */
   technical?: boolean
   selected?: boolean
+  /** Старт личной волны: нужен для статистики доставки, а не для ручного выбора. */
+  personalWave?: boolean
 }
 
 /**
@@ -710,6 +712,7 @@ export function hubListen(e: ListenEvent): Promise<boolean> {
     station: e.station || undefined,
     technical: e.technical || undefined,
     selected: e.type === 'start' && e.selected === true || undefined,
+    personalWave: e.personalWave || undefined,
     // Превью — не прослушивание: 30 с против 4 минут. Хаб сохранит событие,
     // но вкус по нему не считается (см. eventWeight в tools/rank.mjs).
     preview: e.preview || undefined,

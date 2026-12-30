@@ -30,6 +30,8 @@ const LAYOUT = [
   ['mango-hub.exe', 'mango-hub.exe'],
   ['navidrome.exe', 'navidrome.exe'],
   ['navidrome-seed.db', 'navidrome-seed.db'],
+  ['catalog-seed.db', 'catalog-seed.db'],
+  ['seeds.txt', 'seeds.txt'],
   ['bin', 'bin'],
   ['embedder', 'embedder'],
 ]

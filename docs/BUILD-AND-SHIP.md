@@ -25,6 +25,7 @@ node tools/build-release.mjs --skip-ui  # без пересборки фронт
 | `bin/` (ffmpeg, ffprobe, python) | 263 МБ | `node tools/fetch-runtime.mjs` |
 | `navidrome.exe` | 71 МБ | `node tools/fetch-navidrome.mjs` |
 | `navidrome-seed.db` | — | в git |
+| `catalog-seed.db` | ~22 МБ | `node tools/make-catalog-seed.mjs` из `data/catalog.db` |
 | `seeds.txt`, `data/tempo.json` | — | в git |
 | `embedder/requirements-torch.txt`, `tools/yt-extract.py` | — | в git |
 

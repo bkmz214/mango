@@ -156,6 +156,16 @@ it('не записывает несыгранный трек волны в не
   expect(JSON.parse(localStorage.getItem('mango.hist') || '[]')).toHaveLength(0)
 })
 
+it('записывает трек в историю после движения позиции, даже если playing пришёл на нуле', async () => {
+  const add = vi.spyOn(api, 'hubHistoryAdd').mockResolvedValue('ok')
+  const audio = await wave()
+  fireEvent.playing(audio)
+  fireEvent.timeUpdate(audio, { target: { currentTime: 0.2 } })
+  fireEvent.timeUpdate(audio, { target: { currentTime: 2 } })
+  expect(add).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(localStorage.getItem('mango.hist') || '[]')).toHaveLength(1)
+})
+
 it('без локальных песен сбрасывает поток, повторно проверяет сеть через пять секунд', async()=>{
   vi.spyOn(HTMLMediaElement.prototype,'load').mockImplementation(()=>{})
   const audio = await wave()
@@ -627,7 +637,7 @@ it('подхватывает готовый файл через пять сек�
   })
   await act(async () => { fireEvent.error(audio) })
   expect(new URL(audio.src).pathname).toBe('/audio')
-  await act(async () => { await vi.advanceTimersByTimeAsync(5600) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(12100) })
   expect(audio.src).toBe(file)
 })
 
@@ -880,7 +890,7 @@ it('после пяти песен три быстрых перехода сох
     checked.push(title)
     if (title === 'Song8' || title === 'Song10') {
       signals.push(init.signal!)
-      await new Promise(resolve => window.setTimeout(resolve, title === 'Song10' ? 5000 : 2000))
+      await new Promise(resolve => window.setTimeout(resolve, title === 'Song10' ? 60000 : 2000))
     }
     return new Response(new Uint8Array(4096), { status: 206, headers: { 'Content-Type': 'audio/mp4' } })
   })
@@ -897,8 +907,8 @@ it('после пяти песен три быстрых перехода сох
   expect.soft(warm).not.toHaveBeenCalled()
   expect.soft(checked).toEqual(Array.from({ length: 12 }, (_, i) => 'Song' + (i + 1)))
   expect(signals[0]?.aborted).toBe(false)
-  await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
-  expect(checked.slice(7)).toEqual(['Song8', 'Song9', 'Song10', 'Song11', 'Song12', 'Song13'])
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+  expect(checked.slice(7)).toEqual(['Song8', 'Song9', 'Song10', 'Song11', 'Song12'])
   await act(async () => { fireEvent.keyDown(window, { key: ' ', code: 'Space' }) })
   expect(signals[1].aborted).toBe(true)
 })
@@ -1171,7 +1181,7 @@ it.each(['error', 'timeout'])('ошибка локального файла не
   expect(exact).toContain(local)
   await act(async () => {
     if (mode === 'error') fireEvent.error(audio)
-    else await vi.advanceTimersByTimeAsync(5600)
+    else await vi.advanceTimersByTimeAsync(12100)
   })
   expect(online).not.toHaveBeenCalled()
   expect(audio.src).toBe(exact)
@@ -1231,7 +1241,7 @@ it('зависший старт без playing переключается на �
   expect(audio.src).toContain('Song0')
   const initial = audio.src
   const trace = vi.spyOn(api, 'hubPlaybackTrace').mockResolvedValue(undefined)
-  await act(async () => { await vi.advanceTimersByTimeAsync(5600) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(12100) })
   const skips = log.mock.calls.filter(([e]) => e.type === 'skip' && (e as any).technical)
   expect(skips).toHaveLength(1)
   expect(trace).toHaveBeenCalledWith(new URL(initial).searchParams.get('trace'), 'slow-skip')
@@ -1305,11 +1315,11 @@ it.each([[3, false], [9, false], [3, true]] as const)('волна: две дол
     expect(audio.src).toContain('Song' + n)
     return
   }
-  for (const ms of [1499, 1, 8850]) {
+  for (const ms of [11999, 1, 8850]) {
     await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
     if (switched) break
   }
-  expect(switched).toBe(1500)
+  expect(switched).toBe(12000)
   expect(mark).not.toHaveBeenCalled()
   const id = new URL(initial).searchParams.get('trace')
   expect(id).toBeTruthy()
@@ -1335,13 +1345,25 @@ it.each(['early','late','playing','paused'])('готовая замена тол
     if (mode === 'late') await new Promise(resolve => window.setTimeout(resolve, 2500))
     return new Response(new Uint8Array(4096), { status: 206, headers: { 'Content-Type': 'audio/mp4' } })
   })
-  if (mode === 'playing') fireEvent.playing(audio)
+  if (mode === 'playing') {
+    fireEvent.playing(audio)
+  }
   await act(async () => { await vi.advanceTimersByTimeAsync(900) })
+  if (mode === 'playing') {
+    audio.currentTime = 5
+    fireEvent.timeUpdate(audio)
+  }
   if (mode === 'paused') fireEvent.click(screen.getByText('Выключить'))
   expect(audio.src).toBe(initial)
-  await act(async () => { await vi.advanceTimersByTimeAsync(600) })
-  if (mode === 'early') expect(audio.src).toContain('Song1')
+  await act(async () => { await vi.advanceTimersByTimeAsync(11099) })
+  expect(audio.src).toBe(initial)
+  await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+  if (mode === 'early' || mode === 'late') expect(audio.src).toContain('Song1')
   else expect(audio.src).toBe(initial)
+  if (mode === 'playing') {
+    audio.currentTime = 10
+    fireEvent.timeUpdate(audio)
+  }
   await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
   if (mode === 'early' || mode === 'late') {
     expect(audio.src).toContain('Song1')

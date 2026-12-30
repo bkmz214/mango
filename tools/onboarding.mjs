@@ -136,7 +136,7 @@ function moveTo(buckets, assign, idx) {
 
 /** Основной исполнитель: «A feat. B» -> «A». */
 /** Все участники коллаборации в нижнем регистре: «X, Y feat. Z» → [x, y, z]. */
-function artistNameParts(artist) {
+export function artistNameParts(artist) {
   return String(artist || '')
     .split(/\s*(?:,|;|\/|&|\bfeat\.?\b|\bft\.?\b|\bwith\b)\s*/i)
     .map((part) => part.toLowerCase().trim())

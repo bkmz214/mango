@@ -2231,7 +2231,7 @@ export default function App2() {
       }
       traceStage('slow-skip')
       next(false)
-    }, 5500)
+    }, 12000)
     startTimer.current = window.setTimeout(() => {
       if (pendingNextRef.current || !playbackIntent.current.playing) return
       attempt.current++
@@ -2557,7 +2557,7 @@ export default function App2() {
       }
       replaceSlow.current = check
       check()
-    }, failCountRef.current > 0 ? 2500 : 1500)
+    }, 14000)
     // Без готовой замены ждём watchAudioStart: Hub может готовить ответ до 14 с.
     return () => { clearTimeout(timer); replaceSlow.current = null }
   }, [current, idx, playing, waveQueue, quality, shuffleOn, repeat, waveSeed, reloadTick, queue])
@@ -3111,15 +3111,19 @@ export default function App2() {
     if (at >= 15) explicitPick.current = null
     const now = Date.now()
     if (!waitingForSelection()) waveDeadline.current = 0
-    if (startRef.current.key === current.key) return
-    startRef.current = { key: current.key, at: now }
+    const firstSignal = startRef.current.key !== current.key
+    if (firstSignal) {
+      startRef.current = { key: current.key, at: now }
+      // playing на нулевой позиции нужен плееру для переходов, но это ещё не
+      // прослушивание. Техническое событие не должно влиять на рекомендации.
+      listen(current, 'start', at, dur || current.duration, at <= 0)
+    }
     if (at > 0 && historyStartRef.current !== current.key) {
       historyStartRef.current = current.key
       recordHistory(current)
+      // После реального движения позиции технический старт сменяем обычным.
+      if (!firstSignal) listen(current, 'start', at, dur || current.duration, false)
     }
-    // playing на нулевой позиции нужен плееру для переходов, но это ещё не
-    // прослушивание. Техническое событие не должно влиять на рекомендации.
-    listen(current, 'start', at, dur || current.duration, at <= 0)
   }
   /** Ручное переключение до середины; без длительности — до 30 с. */
   function skipEarly(it: Item | undefined, advance = false) {

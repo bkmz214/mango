@@ -44,6 +44,8 @@ library/
 navidrome/
 # Шаблон пустой базы Navidrome — собирается tools/make-navidrome-seed.mjs
 navidrome-seed.db
+# Каталог-заготовка первого запуска — собирается tools/make-catalog-seed.mjs
+catalog-seed.db
 
 # binaries (9.6 МБ exe — храним копию вне git)
 *.exe

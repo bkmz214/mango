@@ -163,6 +163,16 @@ export function scoreCandidate(c, artist, title, rank = 0) {
   // трек просто не играл (504). Минимум два значимых слова — иначе под правило
   // попал бы ролик с названием в одно слово.
   const candWords = [...new Set(hit)].filter((w) => w.length > 2);
+  // Однословное название вроде «Trap» не доказывает, что «Trap Niggas» — тот
+  // же трек. Разрешаем только служебные пометки и имя исполнителя.
+  if (topics.size === 1) {
+    const only = [...topics][0];
+    if (only.length > 2) {
+      const noise = new Set(['official', 'audio', 'video', 'lyrics', 'lyric', 'visualizer', 'music', 'hq', 'hd', 'topic', 'explicit', 'clean', 'feat', 'ft', 'featuring']);
+      const allowed = new Set([...topics, ...tokens(artist), ...noise]);
+      if (hit.some((w) => w.length > 2 && !allowed.has(w))) return -Infinity;
+    }
+  }
   const covered = candWords.length >= 2 && candWords.every((w) => topics.has(w));
   // Иероглифический заголовок кандидата сравнивать не с чем (слова не совпадут
   // никогда) — там единственный признак остаётся канал артиста.
@@ -247,7 +257,9 @@ const TTL_MS = 30 * 24 * 3600 * 1000;
 // 8 (2026-12-26) — Extended Mix не подменяет tiktok/обычную версию, а ролик с
 // префиксом другого исполнителя («Robbie Doherty - ...») не проходит без совпадения
 // артиста. Подъём сбрасывает и yt-resolve.json, и метки скачанных .webm/.m4a.
-export const RESOLVE_VERSION = 8;
+// 9 (2026-12-30) — однословное название больше не принимает ролик с лишними
+// словами («Future — Trap» больше не превращается в «Trap Niggas»).
+export const RESOLVE_VERSION = 9;
 
 export function loadResolveCache(file) {
   try {
