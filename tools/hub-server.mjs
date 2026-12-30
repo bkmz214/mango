@@ -600,10 +600,11 @@ const server = http.createServer({ keepAliveTimeoutBuffer: 15000 }, (req, res) =
     const gain = req.url.startsWith('/yt-gain?') && /^[A-Za-z0-9_-]{11}$/.test(new URLSearchParams(req.url.slice(9)).get('ytId') || '')
     const profile = profileActions.has(req.url) && req.method === 'POST' && process.argv.includes('--test-profile')
     const wave = testListen.realWaveRoute && (req.url.startsWith('/wave?') || req.url.startsWith('/stream-url?exactRecording=1&'))
+    const playlist = testListen.realPlaylistRoute && req.url.startsWith('/wave-playlist?')
     const stations = testListen.realStationsRoute && req.url === '/stations'
     const onboarding = testListen.realOnboardingRoute && ((req.method === 'POST' && req.url === '/onboarding/choice') ||
       (req.method === 'GET' && ['/onboarding/clusters', '/onboarding/progress', '/onboarding/status'].includes(req.url)))
-    if (!profile && !onboarding && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain && !wave && !stations))) return json(res, 404, {})
+    if (!profile && !onboarding && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain && !wave && !playlist && !stations))) return json(res, 404, {})
   }
   if (restoring && !['/profile/decision', '/profile/commit', '/profile/rollback', '/health'].includes(req.url)) {
     return json(res, 409, { error: 'Идёт восстановление профиля' })
@@ -1571,6 +1572,10 @@ async function ndRestJson(base, auth, q) {
     try {
       const pl = mergeYandex(await readJsonBody(req, 8 * 1024 * 1024))
       globalThis.plCoverCache?.delete(pl.id)
+      // Новые треки без векторов: волна по плейлисту увидит их после фонового прогрева.
+      // Ставим только флаг на globalThis: тело handle ниже инициализирует
+      // локальные состояния запроса, поэтому запускать работника отсюда рано.
+      try { (globalThis.__plWarmPending ||= new Set()).add(pl.id) } catch { /* не критично */ }
       return json(res, 200, {ok:true, added:pl.added, playlist:catalogPlaylistSummary(pl)})
     } catch (e) { return json(res, 400, {error:e.message}) }
   }
@@ -4760,6 +4765,21 @@ function onlineSeedsForTaste(db, events, choice) {
   return out
 }
 
+/** Затравки онлайн-радио для «волны по треку»: артисты самого трека. */
+function onlineSeedsForSeed(artist) {
+  const out = []
+  const seen = new Set()
+  for (const part of splitArtistName(canonicalArtist(artist))) {
+    const value = String(part || '').trim()
+    const key = value.toLowerCase()
+    if (!key || key.length < 2 || seen.has(key)) continue
+    seen.add(key)
+    out.push({ kind: 'artist', value, weight: 3, source: 'seed', style: null })
+    if (out.length >= 4) break
+  }
+  return out
+}
+
 /** Похожие артисты через Deezer: поиск артиста → /related. */
 async function onlineRelatedArtists(name) {
   let hit = null
@@ -4794,7 +4814,45 @@ function startOnlineRefresh(db, sig, seeds, gen) {
           known.add(trackKey(r.artist, r.title))
         }
       } catch { /* каталог без векторов — просто не сверяем */ }
-      for (const seed of seeds) {
+      // Быстрый первый урожай: сразу радио артиста (свои + похожие), а не
+      // только свои треки. Иначе пул из 8 треков одного артиста насыщался
+      // мгновенно, selectOnline оставлял один трек (лимит на артиста), и
+      // волна по сиду вне каталога получала 5% онлайна вместо 20–30%.
+      const fastSeeds = seeds.slice(0, 8)
+      await Promise.all(fastSeeds.map(async (seed, idx) => {
+        if (idx > 0) await new Promise((r) => setTimeout(r, idx * 140))
+        if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
+        const cacheKey = String(seed.value).toLowerCase()
+        let entry = ONLINE.artistCache.get(cacheKey)
+        if (!entry || Date.now() - entry.at > ONLINE_TTL) {
+          const deps = {
+            itunesSearch: (q, lim) => within(itunesSearch(q, lim), 3500),
+            relatedArtists: (name) => within(onlineRelatedArtists(name), 2500),
+          }
+          let tracks = []
+          try { tracks = await within(fetchArtistRadio(seed.value, deps), 4500) } catch { tracks = [] }
+          entry = { at: Date.now(), tracks: tracks || [] }
+          ONLINE.artistCache.set(cacheKey, entry)
+          while (ONLINE.artistCache.size > 400) ONLINE.artistCache.delete(ONLINE.artistCache.keys().next().value)
+        }
+        if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
+        for (const e of entry.tracks || []) {
+          const key = trackKey(e.track.artist, e.track.title)
+          if (known.has(key)) continue
+          const score = scoreOnlineTrack(e, seed)
+          const prev = pool.get(key)
+          if (prev && prev.onlineScore >= score) continue
+          const seedInfo = {
+            value: seed.value,
+            weight: seed.weight,
+            style: seed.style,
+            label: seed.style ? tagLabel(seed.style) : seed.value,
+          }
+          pool.set(key, onlineWaveItem(e, seedInfo, score))
+        }
+        while (pool.size > 160) pool.delete(pool.keys().next().value)
+      }))
+      for (const seed of seeds.slice(8)) {
         if (ONLINE.gen !== gen || sig !== ONLINE.sig) break
         if (Date.now() - ONLINE.startedAt > 25000) break
         const cacheKey = String(seed.value).toLowerCase()
@@ -4843,8 +4901,8 @@ function startOnlineRefresh(db, sig, seeds, gen) {
  * Кандидаты для текущей волны: стартуем фоновое наполнение и ждём не дольше
  * waitMs, пока наберётся достаточно (или закончится прогон).
  */
-async function onlineWaveCandidates(db, { events, choice, onboarding, limit, waitMs, clean, skipKeys, share }) {
-  const seeds = onlineSeedsForTaste(db, events, choice)
+async function onlineWaveCandidates(db, { events, choice, onboarding, limit, waitMs, clean, skipKeys, share, seeds: seedOverride = null, poolTarget = null }) {
+  const seeds = Array.isArray(seedOverride) && seedOverride.length ? seedOverride : onlineSeedsForTaste(db, events, choice)
   if (!seeds.length) return []
   const sig = seeds.map((s) => s.value.toLowerCase() + '|' + (s.style || '')).join('||')
   const freshSig = sig !== ONLINE.sig
@@ -4862,13 +4920,25 @@ async function onlineWaveCandidates(db, { events, choice, onboarding, limit, wai
   // Ждём не меньше двух затравок: один артист и его соседи — это ещё не
   // разнообразие, а вот 16+ кандидатов уже дают выбор на всю волну.
   const want = Math.max(16, Math.ceil(limit * ratio) + 8)
+  const enough = Math.max(1, Math.min(want, Number(poolTarget) > 0 ? Number(poolTarget) : want))
   // На смене вкуса ждём первый урожай; на том же — только короткую догрузку,
   // дальше пул растёт фоном.
   const budget = freshSig ? waitMs : Math.min(waitMs, 150)
   const t0 = Date.now()
+  // Мало набрать размер пула: selectOnline держит не больше одного трека
+  // артиста, и пул из 10 треков одного исполнителя даёт 1 онлайн-слот.
+  // Ждём, пока появится достаточно разных артистов (или закончится прогон).
+  const needArtists = Math.min(5, Math.max(3, Math.ceil(limit * ratio)))
+  const poolReady = () => {
+    if (ONLINE.pool.size < enough) return false
+    if (needArtists <= 1) return true
+    const artists = new Set()
+    for (const item of ONLINE.pool.values()) artists.add(String(item.artist || '').toLowerCase())
+    return artists.size >= needArtists
+  }
   while (Date.now() - t0 < budget) {
     if (ONLINE.gen !== gen) break
-    if (ONLINE.pool.size >= want) break
+    if (poolReady()) break
     if (!ONLINE.running) break
     await new Promise((r) => setTimeout(r, 60))
   }
@@ -5648,12 +5718,36 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     yield
     try { trends = liveTrends(db) } catch { trends = null }
   }
-  // Язык: тот же принцип, что у трендов — мягкая добавка к оценке, а не фильтр.
-  // Считается из той же истории, что и профиль, поэтому «слушаю русское» даёт
-  // русским трекам до +0.02, а всё остальное остаётся как было.
+  // Язык: у персональной волны — мягкая добавка из истории профиля.
+  // У волны по треку/плейлисту язык задаёт затравка: иначе русский сид в
+  // англоязычном каталоге даёт англоязычную волну (замер QA: 20–33% русских).
+  // При достаточном пуле того же языка передаём его фильтром ранжировщику
+  // (см. rankOptions.langs ниже), остальные языки остаются мягким бустом.
   let langMults = null
   let langs = []
-  if (!onboarding && !noProfile && !opts.noLang) {
+  let focusLang = ''
+  const seedLangFocus = opts.seedVec && opts.seedLang ? String(opts.seedLang).toLowerCase() : ''
+  if (seedLangFocus) {
+    try {
+      const lp = new Map([[seedLangFocus, 1]])
+      const matrix = matrixFor(db)
+      const shares = statsFor(matrix).languages ??= catalogLangShares(matrix.meta)
+      langMults = langMultipliers(lp, shares)
+      langs = topLangs(lp, 3)
+      const counts = statsFor(matrix).langCounts ??= (() => {
+        const out = {}
+        for (const row of matrix.meta) {
+          const l = trackLang(row.artist, row.title)
+          if (l) out[l] = (out[l] || 0) + 1
+        }
+        return out
+      })()
+      const visible = Number(opts.visible) || limit || 20
+      // Фильтр только когда пула языка заведомо хватает на всю волну с запасом:
+      // для редкого языка (десяток треков) остаётся мягкий буст, не пустота.
+      if ((counts[seedLangFocus] || 0) >= Math.max(3 * visible, 60)) focusLang = seedLangFocus
+    } catch { langMults = null; langs = [] }
+  } else if (!onboarding && !noProfile && !opts.noLang) {
     try {
       const lp = langProfile(eventsWithDislikes(events), eventWeight)
       // Сравниваем не с равномерностью, а с каталогом: человек хочет слышать язык
@@ -5807,8 +5901,9 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     // Ядро жанров станции: поднимает Hardcore/Techno над свалкой Dance/Electronic.
     // Без него большой жанр вытесняет маленький — замер 2026-12-11.
     coreGenres: opts.coreGenres || null,
-    // Язык — фильтр только у станции, в обычной волне его нет.
-    langs: opts.langs || null,
+    // Язык — фильтр у станции и у волны по затравке (если пула хватает);
+    // в персональной волне остаётся мягкой добавкой.
+    langs: opts.langs || focusLang || null,
     // Год выпуска — фильтр только у станции эр; в волне его нет вообще,
     // иначе «90-е» незаметно выкосили бы весь каталог.
     yearFrom: opts.yearFrom || null,
@@ -6006,6 +6101,10 @@ if (url.pathname === '/perf') {
     },
     memory: { rss: humanBytes(mem.rss), heap: humanBytes(mem.heapUsed) },
     embedderPaused: Boolean(globalThis.__embedderPaused),
+    playlistWarm: (() => {
+      const w = globalThis.__plWarm
+      return w ? { running: w.running, current: w.current, done: w.done, failed: w.failed, queued: w.queue.slice() } : null
+    })(),
     uptimeSec: Math.round(process.uptime()),
   })
 }
@@ -6022,6 +6121,19 @@ if (url.pathname === '/perf') {
  * может найти совсем другую версию (или не найти ничего).
  */
 async function resolveSeedVector(artist, title, opts = {}) {
+  // Один и тот же трек могут одновременно просить волна, прогрев и соседний
+  // запрос: не эмбеддим его повторно, ждём общий промис.
+  if (!opts.background) globalThis.__seedForegroundAt = Date.now()
+  const key = normalizeKey(artist, title) + '|' + (opts.background ? 'b' : 'f')
+  const inflight = (globalThis.__seedInflight ||= new Map())
+  const existing = inflight.get(key)
+  if (existing) return existing
+  const task = resolveSeedVectorNow(artist, title, opts)
+  inflight.set(key, task)
+  try { return await task } finally { if (inflight.get(key) === task) inflight.delete(key) }
+}
+
+async function resolveSeedVectorNow(artist, title, opts = {}) {
   const scUrl = String(opts.scUrl || '').trim()
   const key = normalizeKey(artist, title);
   const db = getCatalog()
@@ -6036,7 +6148,7 @@ async function resolveSeedVector(artist, title, opts = {}) {
   // SoundCloud: звук уже есть — качаем через собственный /sc-audio и эмбеддим.
   if (scUrl) {
     try {
-      const vec = await embedFromUrl('http://127.0.0.1:' + PORT + '/sc-audio?u=' + encodeURIComponent(scUrl), 'soundcloud')
+      const vec = await embedFromUrl('http://127.0.0.1:' + PORT + '/sc-audio?u=' + encodeURIComponent(scUrl), 'soundcloud', { background: opts.background })
       rememberSeedVec(key, vec, 'sc', 'soundcloud', artist, title)
       return { vec, source: 'soundcloud', cached: false }
     } catch { /* SC не отдал — падаем на превью ниже */ }
@@ -6059,7 +6171,7 @@ async function resolveSeedVector(artist, title, opts = {}) {
 
   // Эмбеддер не ходит по TLS к CDN напрямую: превью отдаём через собственный прокси.
   const proxied = 'http://127.0.0.1:' + PORT + '/audio?u=' + encodeURIComponent(preview)
-  const vec = await embedFromUrl(proxied, src)
+  const vec = await embedFromUrl(proxied, src, { background: opts.background })
   rememberSeedVec(key, vec, 'preview', src, artist, title)
   return { vec, source: src, cached: false }
 }
@@ -6068,17 +6180,26 @@ async function resolveSeedVector(artist, title, opts = {}) {
  * Один вызов эмбеддера по локальному URL (прокси /audio или /sc-audio).
  * Вынесено из resolveSeedVector, потому что источников звука теперь два.
  */
-async function embedFromUrl(url, srcTag) {
+async function embedFromUrl(url, srcTag, opts = {}) {
+  const background = Boolean(opts.background)
   // Держим блокировку на оба запроса (resume → embed): фоновый таймер паузы
   // не вклинится между ними и не получит 503.
   return withEmbedderLock(async () => {
     globalThis.__embedInFlight = (globalThis.__embedInFlight || 0) + 1
     try {
-      // Это действие пользователя, а не фон: снимаем паузу, иначе /embed ответит 503.
-      try {
-        const rr = await fetch(EMBED_URL + '/resume', { method: 'POST', signal: AbortSignal.timeout(3000) })
-        if (rr.ok) globalThis.__embedderPaused = false
-      } catch { /* эмбеддер не поднят */ }
+      if (background) {
+        // Фон не спорит с воспроизведением: пока эмбеддер на паузе (её ставит
+        // syncEmbedderPause на пик старта трека), просто уступаем и повторим позже.
+        if (globalThis.__embedderPaused || Date.now() - (globalThis.__seedForegroundAt || 0) < 5000) {
+          throw new Error('фон уступает воспроизведению')
+        }
+      } else {
+        // Это действие пользователя, а не фон: снимаем паузу, иначе /embed ответит 503.
+        try {
+          const rr = await fetch(EMBED_URL + '/resume', { method: 'POST', signal: AbortSignal.timeout(3000) })
+          if (rr.ok) globalThis.__embedderPaused = false
+        } catch { /* эмбеддер не поднят */ }
+      }
       const er = await fetch(EMBED_URL + '/embed', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -6093,6 +6214,135 @@ async function embedFromUrl(url, srcTag) {
       globalThis.__embedInFlight = Math.max(0, (globalThis.__embedInFlight || 1) - 1)
     }
   })
+}
+
+/**
+ * Фоновый прогрев векторов треков плейлиста.
+ *
+ * Зачем: волна по плейлисту берёт средний вектор его треков, а без вектора
+ * трек не виден ранжировщику. Импорт большого плейлиста из Яндекса давал
+ * 2–3% покрытия, и волна строилась по случайным знакомым трекам. Теперь
+ * после импорта (и при старте/открытии волны по плейлисту) один фоновый
+ * работник добирает недостающие векторы, уступая место воспроизведению,
+ * засеву и росту каталога. Ничего не блокирует: сеть и эмбеддер идут
+ * последовательно, результат ложится в seed-vectors.json (rememberSeedVec).
+ */
+function playlistWarmState() {
+  return (globalThis.__plWarm ||= { queue: [], queued: new Set(), running: false, current: '', done: 0, failed: 0, skipped: new Set() })
+}
+
+function schedulePlaylistWarm(playlistId) {
+  if (!playlistId) return
+  if (testListen && !process.env.MANGO_PLAYLIST_WARM) return
+  const st = playlistWarmState()
+  if (st.current === playlistId || st.queued.has(playlistId)) return
+  st.queued.add(playlistId)
+  st.queue.push(playlistId)
+  if (!st.running) playlistWarmLoop()
+}
+
+/**
+ * Точка входа для запросов, дошедших до конца тела handle: только там уже
+ * инициализированы локальные состояния (seedVecs, GROW, TREND и т.д.), на
+ * которые опирается фоновый работник. Импорт плейлиста лишь кладёт id в
+ * __plWarmPending, а фактический запуск делает ближайший /wave, /wave-playlist
+ * или /stations. Заодно один раз в процессе ставится общий таймер прогрева
+ * всех импортированных плейлистов.
+ */
+function kickPlaylistWarm(playlistId) {
+  try {
+    const pending = globalThis.__plWarmPending
+    if (pending && pending.size) {
+      for (const id of [...pending]) schedulePlaylistWarm(id)
+      pending.clear()
+    }
+  } catch { /* не критично */ }
+  if (playlistId) schedulePlaylistWarm(playlistId)
+  if (!globalThis.__plWarmAll) {
+    globalThis.__plWarmAll = 1
+    setTimeout(function autoPlaylistWarmTick() {
+      try {
+        for (const pl of listCatalogPlaylists()) {
+          if (pl && pl.id && (pl.tracks || []).length) schedulePlaylistWarm(pl.id)
+        }
+      } catch { /* плейлистов нет — нечего греть */ }
+    }, testListen ? 300 : 25 * 1000).unref()
+  }
+}
+
+async function playlistWarmLoop() {
+  const st = playlistWarmState()
+  if (st.running) return
+  st.running = true
+  try {
+    while (st.queue.length) {
+      const plId = st.queue.shift()
+      st.queued.delete(plId)
+      st.current = plId
+      let tracks = []
+      try {
+        const pl = getCatalogPlaylist(plId)
+        tracks = (pl && Array.isArray(pl.tracks)) ? pl.tracks : []
+      } catch { tracks = [] }
+      if (!tracks.length) continue
+      // Без живого эмбеддера греть нечего; следующий триггер попробует снова.
+      let alive = false
+      try {
+        const r = await fetch(EMBED_URL + '/healthz', { signal: AbortSignal.timeout(1500) })
+        alive = r.ok
+      } catch { alive = false }
+      if (!alive) break
+      let delayed = false
+      for (const t of tracks) {
+        if (!t || !t.title) continue
+        const artist = String(t.artist || '')
+        const title = String(t.title || '')
+        const key = normalizeKey(artist, title)
+        if (st.skipped.has(key)) continue
+        const db = getCatalog()
+        const row = db ? findByKey(db, artist, title) : null
+        if (row && getVector(db, row.id)) continue
+        if (seedVecs[key] && seedVecs[key].vec) continue
+        // Уступаем воспроизведению, засеву и другим тяжёлым фоновым задачам.
+        let waits = 0
+        while (globalThis.__embedderPaused || Date.now() - (globalThis.__seedForegroundAt || 0) < 8000 ||
+               GROW.running || TREND.running || publicSeed().running) {
+          if (++waits > 90) break
+          await new Promise((r) => setTimeout(r, 2000))
+        }
+        if (globalThis.__embedderPaused || Date.now() - (globalThis.__seedForegroundAt || 0) < 8000) {
+          // Человек всё ещё слушает — оставляем плейлист в очереди до следующего раза.
+          st.queued.add(plId)
+          st.queue.push(plId)
+          delayed = true
+          setTimeout(() => { try { if (!playlistWarmState().running) playlistWarmLoop() } catch { /* не критично */ } }, testListen ? 500 : 3000).unref()
+          break
+        }
+        try {
+          const hit = await resolveSeedVector(artist, title, { background: true, duration: Number(t.duration) || 0 })
+          if (hit && hit.vec) st.done += 1
+          else { st.failed += 1; st.skipped.add(key) }
+        } catch (e) {
+          const msg = String((e && e.message) || e)
+          if (/503|пауз|уступа/.test(msg)) {
+            // Эмбеддер занят воспроизведением — вернём плейлист в очередь.
+            st.queued.add(plId)
+            st.queue.push(plId)
+            delayed = true
+            setTimeout(() => { try { if (!playlistWarmState().running) playlistWarmLoop() } catch { /* не критично */ } }, testListen ? 500 : 3000).unref()
+            break
+          }
+          // Сеть/недоступный источник: трек не помечаем безнадёжным, попробуем в другой раз.
+          st.failed += 1
+        }
+        await new Promise((r) => setTimeout(r, 180))
+      }
+      if (delayed) break
+    }
+  } finally {
+    st.running = false
+    st.current = ''
+  }
 }
 
 if (url.pathname === '/seed-vector') {
@@ -6119,18 +6369,101 @@ if (url.pathname === '/wave-playlist') {
   const excluded = excludeSetOfParams(url.searchParams)
   const want = waveWant(limit, excluded)
   markPlayback()
+  // Если у плейлиста ещё мало векторов, добираем их фоном после ответа:
+  // откладываем старт, чтобы фоновый прогрев не отбирал эмбеддер у самого
+  // запроса волны (он резолвит затравки через тот же эмбеддер).
+  setTimeout(() => { try { kickPlaylistWarm(plId) } catch { /* не критично */ } }, testListen ? 200 : 6000).unref()
   try {
     const ndBase = process.env.NAVI_BASE || 'http://127.0.0.1:4533/rest'
     const ndAuth = C.navidrome.query
-    const seeds = []
+    const ndTracks = []
     try {
       const j = await ndRestJson(ndBase, ndAuth, '/getPlaylist?id=' + encodeURIComponent(plId))
       const pl = (j['subsonic-response'] || {}).playlist || {}
-      for (const e of (pl.entry || []).slice(0, 8)) seeds.push({ artist: e.artist || '', title: e.title || '' })
+      for (const e of (pl.entry || [])) ndTracks.push({ artist: e.artist || '', title: e.title || '' })
     } catch { /* чисто каталожный плейлист — ниже добавим его треки */ }
     const cat = getCatalogPlaylist(plId)
-    for (const t of ((cat && cat.tracks) || []).slice(0, 8)) seeds.push({ artist: t.artist || '', title: t.title || '', catId: t.id })
-    // Восемь затравок: дальше средний вектор почти не меняется, а ждать дольше.
+    const catTracks = (cat && Array.isArray(cat.tracks)) ? cat.tracks : []
+    // Полный список плейлиста (без обрыва на первых 8): нужен для языка,
+    // выбора представительных затравок и артистов онлайн-добора.
+    const primary = []
+    const seenTracks = new Set()
+    for (const t of [...ndTracks, ...catTracks]) {
+      if (!t || !t.artist || !t.title) continue
+      const key = normalizeKey(t.artist, t.title)
+      if (seenTracks.has(key)) continue
+      seenTracks.add(key)
+      primary.push({ artist: t.artist, title: t.title, catId: t.id || t.catId || '' })
+    }
+    const db = getCatalog()
+    // Затравки: первые 8 как раньше + равномерная выборка уже знакомых
+    // каталогу/кэшу треков из остатка. Для большого плейлиста это даёт
+    // покрытие разных его частей без холодного резолва сотен треков.
+    const seeds = primary.slice(0, 8)
+    if (primary.length > 8) {
+      const seenSeeds = new Set(seeds.map((t) => normalizeKey(t.artist, t.title)))
+      const reachable = primary.slice(8).filter((t) => {
+        const key = normalizeKey(t.artist, t.title)
+        if (seenSeeds.has(key)) return false
+        if (seedVecs[key]) return true
+        if (!db) return false
+        try {
+          const row = findByKey(db, t.artist, t.title)
+          return Boolean(row && getVector(db, row.id))
+        } catch { return false }
+      })
+      const take = Math.min(8, reachable.length)
+      for (let i = 0; i < take; i++) {
+        const idx = take <= 1 ? 0 : Math.round(i * (reachable.length - 1) / (take - 1))
+        seeds.push(reachable[idx])
+      }
+    }
+    const { events } = readListen()
+    const cleanList = (list) => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
+    // Онлайн-добор не зависит от векторов-затравок (он идёт по артистам
+    // плейлиста), поэтому запускаем его параллельно с холодным резолвом
+    // затравок — иначе задержки складываются.
+    const onlineWanted = url.searchParams.get('online') !== '0' && primary.length > 0
+    const onlineSeeds = []
+    if (onlineWanted) {
+      const seenArtists = new Set()
+      const addArtistSeed = (name) => {
+        for (const part of splitArtistName(canonicalArtist(name || ''))) {
+          const value = String(part || '').trim()
+          const key = value.toLowerCase()
+          if (!key || key.length < 2 || seenArtists.has(key)) continue
+          seenArtists.add(key)
+          onlineSeeds.push({ kind: 'artist', value, weight: 2, source: 'playlist', style: null })
+          if (onlineSeeds.length >= 8) break
+        }
+      }
+      for (const t of seeds) addArtistSeed(t.artist)
+      if (onlineSeeds.length < 8) for (const t of primary.slice(0, 32)) addArtistSeed(t.artist)
+    }
+    const onlineShareVal = 0.3
+    let onlinePromise = null
+    if (onlineWanted && onlineSeeds.length) {
+      const catDbOnline = getCatalog()
+      if (catDbOnline) {
+        onlinePromise = onlineWaveCandidates(catDbOnline, {
+          events, choice: null, onboarding: false, limit, share: onlineShareVal,
+          waitMs: 2200, clean: cleanList, skipKeys: new Set(), seeds: onlineSeeds,
+          poolTarget: Math.max(6, Math.ceil(limit * onlineShareVal) + 2),
+        }).catch(() => [])
+      }
+    }
+    // Знакомые каталогу/кэшу затравки резолвим первыми: они мгновенны и
+    // гарантированно попадают в средний вектор даже при жёстком бюджете.
+    const seedKnown = (t) => {
+      const key = normalizeKey(t.artist, t.title)
+      if (seedVecs[key] && seedVecs[key].vec) return true
+      if (!db) return false
+      try {
+        const row = findByKey(db, t.artist, t.title)
+        return Boolean(row && getVector(db, row.id))
+      } catch { return false }
+    }
+    seeds.sort((a, b) => Number(seedKnown(b)) - Number(seedKnown(a)))
     let sum = null
     let used = 0
     const addVec = (vec) => {
@@ -6142,20 +6475,33 @@ if (url.pathname === '/wave-playlist') {
       used++
       return true
     }
-    const db = getCatalog()
-    for (const s of seeds.slice(0, 8)) {
-      if (!s.title) continue
-      try {
-        // Каталожный трек: вектор лежит в базе, сеть не нужна.
-        const numId = Number(String(s.catId || '').replace(/^cat:/, ''))
-        if (db && Number.isFinite(numId) && numId > 0) {
-          const direct = getVector(db, numId)
-          if (direct && addVec(direct)) continue
-        }
-        const hit = await resolveSeedVector(s.artist, s.title)
-        if (hit && hit.vec) addVec(hit.vec)
-      } catch { /* у трека нет вектора — пропускаем */ }
+    // Резолв затравок с ограниченной параллельностью: сеть (превью Deezer/iTunes)
+    // идёт параллельно, эмбеддер сериализует withEmbedderLock. Раньше 8 холодных
+    // сидов шли строго по очереди и волна по плейлисту собиралась до 90+ секунд.
+    const pending = seeds.filter((s) => s.title && s.artist)
+    const hits = new Array(pending.length).fill(null)
+    let cursor = 0
+    let settled = 0
+    const worker = async () => {
+      while (cursor < pending.length) {
+        const i = cursor++
+        try { hits[i] = await resolveSeedVector(pending[i].artist, pending[i].title) } catch { hits[i] = null }
+        settled++
+      }
     }
+    const allDone = Promise.all(Array.from({ length: Math.min(6, pending.length) }, worker))
+    // Холодный плейлист не должен держать пользователя минуту: ждём не больше
+    // ~2.6 с (плюс до 6 с, если совсем ни одной затравки не успело ответить).
+    // Недождавшиеся воркеры дозавершатся фоном и запишут векторы в кэш —
+    // следующий запрос волны получит их уже мгновенно.
+    await Promise.race([allDone, new Promise((r) => setTimeout(r, 2300))])
+    if (!hits.some((h) => h && h.vec)) {
+      const hard = Date.now() + 6000
+      while (Date.now() < hard && !hits.some((h) => h && h.vec) && settled < pending.length) {
+        await new Promise((r) => setTimeout(r, 50))
+      }
+    }
+    for (const hit of hits) if (hit && hit.vec) addVec(hit.vec)
     // Запасной путь: у локальных треков каталожного вектора нет, зато у их
     // артистов он есть почти всегда — усредняем векторы знакомых артистов.
     if (!sum && db) {
@@ -6174,13 +6520,29 @@ if (url.pathname === '/wave-playlist') {
     norm = Math.sqrt(norm) || 1
     const seedVec = new Float32Array(sum.length)
     for (let i = 0; i < sum.length; i++) seedVec[i] = sum[i] / norm
-    const { events } = readListen()
     const noveltyRaw = Number(url.searchParams.get('novelty'))
     const novelty = Number.isFinite(noveltyRaw) ? Math.min(1, Math.max(0, noveltyRaw)) : 0.3
-    const wave = catalogWave(events, want, null, { seedVec, novelty })
+    // Язык плейлиста задаёт язык волны, если он доминирует (≥60% треков).
+    const langTop = topLangs(langProfile(primary), 1)[0]
+    const seedLang = langTop && (langTop.share ?? 0) >= 0.6 ? langTop.lang : null
+    const wave = catalogWave(events, want, null, { seedVec, novelty, seedLang, visible: limit })
     if (!wave) return json(res, 200, { results: [], error: 'каталог без векторов' })
-    const clean = capArtists(unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(wave.results), wantsNoAi(url)), excluded)), MAX_PER_ARTIST)
-    return json(res, 200, { results: applyTrackCovers(clean.slice(0, limit)), seeds: used })
+    const clean = capArtists(cleanList(wave.results), MAX_PER_ARTIST)
+    let waveList = clean.slice(0, limit)
+    let onlineAdded = 0
+    if (onlinePromise) {
+      try {
+        const picked = await onlinePromise
+        if (picked.length) {
+          const uncovered = primary.length > used * 2
+          const merged = blendOnlineIntoWave(waveList, picked, { limit, share: onlineShareVal, from: uncovered ? 0 : 3 })
+          waveList = merged.results
+          onlineAdded = merged.added
+        }
+      } catch { /* онлайн необязателен: волна остаётся каталожной */ }
+    }
+    const finalList = capArtists(unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(waveList), wantsNoAi(url)), excluded)), MAX_PER_ARTIST)
+    return json(res, 200, { results: applyTrackCovers(finalList.slice(0, limit)), seeds: used, onlineCount: onlineAdded })
   } catch (e) {
     return json(res, 500, { error: String((e && e.message) || e).slice(0, 120) })
   }
@@ -6192,7 +6554,7 @@ if (url.pathname === '/wave/quality' && req.method === 'GET') {
 }
 
 function waveQuality(events) {
-  const stats = { starts: 0, finishes: 0, skips: 0, saves: 0 }
+  const stats = { starts: 0, finishes: 0, skips: 0, saves: 0, rapidSkips: 0 }
   let active = null
   for (const e of events) {
     const key = trackKey(e.artist, e.title)
@@ -6202,7 +6564,12 @@ function waveQuality(events) {
     } else if (active && !e.preview && active.key === key) {
       if (e.type === 'like' && !active.saved) { stats.saves++; active.saved = true }
       if (!active.ended && (e.type === 'finish' || e.type === 'skip')) {
-        if (e.type === 'skip') stats.skips++
+        if (e.type === 'skip') {
+          stats.skips++
+          // Скип раньше 15% трека — скорее листание/проверка, чем оценка вкуса.
+          const ratio = playedRatio(e)
+          if (ratio != null && ratio < 0.15) stats.rapidSkips++
+        }
         else if ((playedRatio(e) ?? 1) >= .8) stats.finishes++
         active.ended = true
       }
@@ -6297,9 +6664,10 @@ if (url.pathname === '/wave') {
   }
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
   // Догрузка волны: фронт перечисляет треки, которые уже в очереди.
-  const excluded = excludeSetOfParams(url.searchParams)
-  const want = waveWant(limit, excluded)
+  let excluded = excludeSetOfParams(url.searchParams)
+  let want = waveWant(limit, excluded)
   markPlayback() // пользователь активно листает: фон уступает дорогу
+  kickPlaylistWarm()
   const tWave = Date.now()
   try {
     const { events } = readListen()
@@ -6314,6 +6682,36 @@ if (url.pathname === '/wave') {
     const seedScUrl = (url.searchParams.get('scUrl') || '').trim()
     let seedVec = null
     const seedRequested = Boolean(!url.searchParams.get('seed') && seedArtist && seedTitle)
+    const seedLang = seedRequested ? trackLang(seedArtist, seedTitle) : null
+    if (seedRequested) {
+      // Радио по треку не должно начинать с того же трека: косинус 1.0
+      // гарантирует ему первое место, и волна выглядит как «ничего не нашлось».
+      const seedKey = waveKeyOf(seedArtist, seedTitle)
+      if (!excluded || !excluded.has(seedKey)) {
+        excluded = new Set(excluded || [])
+        excluded.add(seedKey)
+        want = waveWant(limit, excluded)
+      }
+    }
+    // Онлайн-радио по артисту сида не зависит от вектора самого трека:
+    // запускаем его параллельно с холодным резолвом вектора, чтобы задержки
+    // не складывались (сид вне каталога: резолв + онлайн-добор).
+    const seedGenreParam = (url.searchParams.get('genre') || '').trim() || null
+    let seedOnlinePromise = null
+    if (seedRequested && !seedGenreParam && url.searchParams.get('online') !== '0') {
+      try {
+        const catSeedOnline = getCatalog()
+        if (catSeedOnline) {
+          const cleanSeed = (list) => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
+          const seedShare = 0.3
+          seedOnlinePromise = onlineWaveCandidates(catSeedOnline, {
+            events, choice: null, onboarding: false, limit, share: seedShare, waitMs: 3200,
+            clean: cleanSeed, skipKeys: new Set(), seeds: onlineSeedsForSeed(seedArtist),
+            poolTarget: Math.max(6, Math.ceil(limit * seedShare) + 2),
+          }).catch(() => [])
+        }
+      } catch { seedOnlinePromise = null }
+    }
     if (seedRequested) {
       try {
         const hit = await resolveSeedVector(seedArtist, seedTitle, { scUrl: seedScUrl, duration: Number(url.searchParams.get('seedDuration')) || Number(url.searchParams.get('duration')) || 0 })
@@ -6375,7 +6773,7 @@ if (url.pathname === '/wave') {
       // Шаг каталога: свой фильтр услышанного, свой пул и свой профиль.
       catalog: (a) => catalogWave(rankingEvents, personal ? Math.max(want, limit + Math.ceil(limit / 2)) : want, url.searchParams.get('seed'), {
         backgroundRank: true, personal, closeStart, visible: limit,
-        onlyNew: a.onlyNew, seedVec, genres, novelty, salt, versionTaste,
+        onlyNew: a.onlyNew, seedVec, seedLang, genres, novelty, salt, versionTaste,
         heardDays: a.heardDays, heardEvents: events, noProfile: a.noProfile, excluded, onboardingProfile: onboarding ? onboardingProfile : null,
       }),
       // Для «Только моё» история влияет на подбор, но каталог не пополняет очередь.
@@ -6411,7 +6809,8 @@ if (url.pathname === '/wave') {
     // отдельно от каталога (свой кэш в памяти), а фоновый /grow продолжает
     // закреплять найденное векторами. Отключается параметром ?online=0.
     let onlineAdded = 0
-    if (personal && url.searchParams.get('online') !== '0') {
+    const seedOnline = seedRequested && !genres && url.searchParams.get('online') !== '0'
+    if ((personal || seedOnline) && url.searchParams.get('online') !== '0') {
       try {
         const cat = getCatalog()
         if (cat) {
@@ -6422,8 +6821,11 @@ if (url.pathname === '/wave') {
           // Слабый/холодный вкус (мало доказательств, онбординг) — онлайну
           // отдаём больше мест и ставим его с самого начала очереди, чтобы
           // первый трек не оказался случайным соседом из бедного жанра.
+          // Для волны по треку онлайн добирает музыку артиста за пределами
+          // каталога: без этого сид вне каталога получал только 5 тыс. чужих треков.
+          const seedTaste = seedOnline ? onlineSeedsForSeed(seedArtist) : null
           const weakTaste = onboarding || !(ladder.meta && ladder.meta.ready)
-          const share = weakTaste ? Math.max(0.6, onlineShare(onboarding)) : onlineShare(onboarding)
+          const share = seedOnline ? 0.3 : (weakTaste ? Math.max(0.6, onlineShare(onboarding)) : onlineShare(onboarding))
           const skipKeys = new Set(waveList.map((r) => trackKey(r.artist, r.title)))
           if (excluded) {
             for (const k of excluded) {
@@ -6431,14 +6833,18 @@ if (url.pathname === '/wave') {
               skipKeys.add(cut < 0 ? trackKey(k, '') : trackKey(k.slice(0, cut), k.slice(cut + 1)))
             }
           }
-          const picked = await onlineWaveCandidates(cat, {
-            events, choice, onboarding, limit, share,
-            waitMs: onboarding ? 7000 : 2200,
-            clean: cleanWave,
-            skipKeys,
-          })
+          const picked = seedOnline && seedOnlinePromise
+            ? await seedOnlinePromise
+            : await onlineWaveCandidates(cat, {
+              events, choice: personal ? choice : null, onboarding, limit, share,
+              waitMs: seedOnline ? 3200 : (onboarding ? 7000 : 2200),
+              clean: cleanWave,
+              skipKeys,
+              seeds: seedOnline ? seedTaste : null,
+              poolTarget: seedOnline ? Math.max(6, Math.ceil(limit * share) + 2) : null,
+            })
           if (picked.length) {
-            const merged = blendOnlineIntoWave(waveList, picked, { limit, share, from: weakTaste ? 0 : 3 })
+            const merged = blendOnlineIntoWave(waveList, picked, { limit, share, from: seedOnline || !weakTaste ? 3 : 0 })
             waveList = merged.results
             onlineAdded = merged.added
           }
@@ -6493,7 +6899,7 @@ if (url.pathname === '/wave') {
         const onlyNew = scope === 'new'
         const top = await catalogWave(rankingEvents, need + 12, null, {
           backgroundRank: true, personal, closeStart: 0, visible: limit, onlyNew,
-          seedVec, genres, novelty, salt: (Number(salt) || 0) + 7919, versionTaste,
+          seedVec, seedLang, genres, novelty, salt: (Number(salt) || 0) + 7919, versionTaste,
           heardDays: onlyNew ? null : 14, heardEvents: events, excluded,
           onboardingProfile: onboarding ? onboardingProfile : null,
         })
@@ -7848,6 +8254,7 @@ if (url.pathname === '/yt-url') {
   }
 
   if (url.pathname === '/stations') {
+    kickPlaylistWarm()
     const t0 = Date.now()
     try {
       const st = await localStations()
