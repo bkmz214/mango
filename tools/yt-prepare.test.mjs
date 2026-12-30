@@ -41,6 +41,7 @@ async function prepare({ busy = 0, cancel = false, range = 'bytes=0-4095', prefi
     key:'target', artist:'', title:'', file, quality:'high', req:{method:'GET',headers:{range}},res,
     url:new URL('http://localhost/yt-audio?prepare=1'), json:(_,code)=>{res.code=code},
     ytBusy:false, cacheFileOk:()=>false,
+    unplayableWave:{ remove(){}, add(){} },
     warmFile(){
       if(warming.size) return null
       starts++

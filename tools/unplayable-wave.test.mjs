@@ -36,3 +36,27 @@ test('TTL истекает — трек через сутки снова доп�
   clock += 60_001
   assert.equal(store.filter([{ artist: 'A', title: 'T' }]).length, 1)
 })
+
+test('подтверждённо мёртвый трек выпадает из волны надолго, успешное воспроизведение снимает бан', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mango-unplayable-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'unplayable-wave.json')
+  let clock = 1_000_000
+  const deadTtlMs = 3 * 24 * 3600 * 1000
+  const store = createUnplayableStore({ file, now: () => clock, ttlMs: 60_000, deadTtlMs })
+  const track = { artist: 'Spitnoise & Alee', title: 'Our Harmony [Extended Mix]' }
+  assert.equal(store.add(track.artist, track.title, { dead: true }), true)
+  // Через сутки обычного TTL запись жива: трек не возвращается в волну.
+  clock += 24 * 3600 * 1000
+  assert.equal(store.filter([track]).length, 0)
+  // Снимок на диске читается заново с тем же сроком.
+  assert.equal(createUnplayableStore({ file, now: () => clock, deadTtlMs }).filter([track]).length, 0)
+  // Ручное воспроизведение прошло — трек снова допустим.
+  assert.equal(store.remove(track.artist, track.title), true)
+  assert.equal(store.filter([track]).length, 1)
+  assert.equal(store.remove(track.artist, track.title), false)
+  // По истечении срока тоже возвращается.
+  store.add(track.artist, track.title, { dead: true })
+  clock += deadTtlMs + 1
+  assert.equal(store.filter([track]).length, 1)
+})

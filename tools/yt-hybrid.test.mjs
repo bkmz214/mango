@@ -30,6 +30,7 @@ function context(parallel = 1, source = 'hybrid') {
     resolveCache:{}, deadVideos:new Set(), ytSearchSrc:new Map(), rememberResolve(){},
     ytDownloading:new Map(), ytWarming:new Map(), warmLimit:2, cacheFileOk:()=>false,
     artist:'Artist', title:'Song', file, quality:'high', ytBusy:false,
+    unplayableWave:{ remove(){}, add(){} },
     req:{method:'GET', headers:{range:'bytes=0-4095'}}, url:new URL('http://localhost/yt-audio?prepare=1'),
     json:(res,code)=>{res.code=code},
   })

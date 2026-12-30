@@ -124,13 +124,21 @@ test('NESS: таймаут резерва не закрывает повтор, 
   const branch = source.slice(from, source.indexOf('\n        }', from) + 10)
   const unavailableAudio = unavailableTracks()
   const scKey = 'SHIZODANCE, DXNOHU|NESS'
+  const bans = []
   const result = scUrl => runInNewContext(`(() => { ${branch} })()`, {
     unavailableAudio, scKey, scUrl, e: new Error('miss'), NO_MATCH: 'miss', YT_SEARCH_SOURCE: 'video',
+    artist: 'artist', title: 'title',
+    isDefinitiveMiss: err => err?.message === 'miss', unplayableWave: { add: (...args) => bans.push(args) },
   })
   assert.equal(result(null).status, 503)
   assert.equal(unavailableAudio.has(scKey), false)
+  assert.equal(bans.length, 0, 'резерв не ответил — это не повод банить трек надолго')
   assert.equal(result('').status, 424)
   assert.equal(unavailableAudio.has(scKey), true)
+  assert.equal(bans.length, 1, 'подтверждённое «нет в обоих источниках» банится надолго')
+  assert.equal(bans[0][0], 'artist')
+  assert.equal(bans[0][1], 'title')
+  assert.equal(bans[0][2].dead, true)
 })
 
 test('возрастной отказ без совпадения в резерве сохраняет причину', () => {
@@ -140,6 +148,7 @@ test('возрастной отказ без совпадения в резер�
     scUrl: '', scKey: 'artist|title', unavailableAudio: unavailableTracks(),
     e: Object.assign(new Error('age restricted'), { unavailableReason: 'age' }),
     NO_MATCH: 'miss', YT_SEARCH_SOURCE: 'video',
+    isDefinitiveMiss: () => true, unplayableWave: { add() {} },
   })
   assert.equal(result.status, 403)
   assert.match(result.error, /подтверждение возраста/i)

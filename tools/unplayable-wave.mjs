@@ -5,7 +5,12 @@ import { trackKey } from './rank.mjs'
 // Треки, которые волна не смогла открыть (нет полной версии / источник не стартовал).
 // Это техническая недоступность, а не дизлайк вкуса: вне волн (поиск, библиотека) трек остаётся доступен.
 // Ключ trackKey сводит разделители артиста («Qura & pipenpodol» ≡ «Qura, pipenpodol»).
-export function createUnplayableStore({ file, ttlMs = 24 * 3600 * 1000, now = Date.now } = {}) {
+//
+// Жизнь записи разная. Обычный сбой запуска (сеть, 503) — сутки: завтра источник
+// может ответить. Подтверждённое «нет ни на YouTube, ни на SoundCloud» — долгий
+// бан (deadTtlMs): такой трек не должен снова и снова всплывать в волне и
+// запускать поиск в простое. Успешное воспроизведение снимает запись сразу.
+export function createUnplayableStore({ file, ttlMs = 24 * 3600 * 1000, deadTtlMs = 14 * 24 * 3600 * 1000, now = Date.now } = {}) {
   const until = new Map()
   try {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -29,16 +34,29 @@ export function createUnplayableStore({ file, ttlMs = 24 * 3600 * 1000, now = Da
   }
 
   return {
-    add(artist, title) {
+    add(artist, title, { dead = false } = {}) {
       const a = String(artist || '').trim()
       const t = String(title || '').trim()
       if (!a || !t) return false
       const key = trackKey(a, t)
       until.delete(key)
-      until.set(key, now() + ttlMs)
+      until.set(key, now() + (dead ? deadTtlMs : ttlMs))
       prune()
       save()
       return true
+    },
+    remove(artist, title) {
+      const a = String(artist || '').trim()
+      const t = String(title || '').trim()
+      if (!a || !t) return false
+      const key = trackKey(a, t)
+      if (!until.delete(key)) return false
+      save()
+      return true
+    },
+    has(artist, title) {
+      prune()
+      return until.has(trackKey(String(artist || ''), String(title || '')))
     },
     filter(list) {
       prune()

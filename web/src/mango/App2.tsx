@@ -540,7 +540,7 @@ import {
    deleteLocalFile, deleteCatalogPlaylist, deletePlaylist, renamePlaylist, removeCatalogFromPlaylist, removeFromPlaylist, removeSongFromPlaylist, hubHistory, hubHistoryAdd, hubSearchAdd, hubSearches, hubWaveDetail, hubWaveSeed, hubAudioUrl, hubGain, hubWarm, hubYtUrl, hubStreamUrl, hubStreamResolve, hubScStreamUrl, ping, playlistSongs, playlists, saveAudioFile, setStar, getStarred, streamUrl, ymLogin, ymStatus,
   refreshLibraryConnection,
   hubPlaybackTrace,
-  unplayableKeyOf, hubMarkWaveUnplayable,
+  unplayableKeyOf, hubMarkWaveUnplayable, hubActivity,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
   type SourceProbe, type YmState,
 } from './../api'
@@ -1569,6 +1569,27 @@ export default function App2() {
   const [inTray, setInTray] = useState(false)
   const [playRequested, setPlaying] = useState(false)
   const playing = playRequested && !inTray
+  const lastInputAt = useRef(Date.now())
+  useEffect(() => {
+    const touch = () => { lastInputAt.current = Date.now() }
+    const events = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const
+    for (const e of events) window.addEventListener(e, touch, { passive: true })
+    return () => { for (const e of events) window.removeEventListener(e, touch) }
+  }, [])
+  // Хаб по этому сигналу решает, можно ли греть следующие треки и считать
+  // каталог. Свёрнутое окно и пауза — простой: там ничего не готовим.
+  useEffect(() => {
+    const send = () => hubActivity({ hidden: document.hidden, playing, active: Date.now() - lastInputAt.current < 90_000 })
+    const onVisibility = () => send()
+    send()
+    const timer = window.setInterval(send, 20_000)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [playing])
+  useEffect(() => () => { hubActivity({ hidden: true, playing: false, active: false }) }, [])
   const [pos, setPos] = useState(0)
   const openingAudio = playing && pos <= 0
   const openingAudioLabel = 'Загружаю трек — нажмите, чтобы отменить'
@@ -1607,6 +1628,10 @@ export default function App2() {
 
   // прогреваем звук следующих треков, чтобы play не ждал yt-dlp
   useEffect(() => {
+    // Только пока музыка реально играет: на паузе и в простое ничего не готовим.
+    // В свёрнутом окне с играющей музыкой прогрев идёт — иначе следующий трек
+    // ждал бы yt-dlp.
+    if (!playing) return
     // Для волны файл уже готовит ограниченный Range ниже.
     if (offline || !queue.length || stationModeRef.current) return
     // Готовим ТРИ трека вперёд — именно ФАЙЛЫ: прогрев ссылки не помогал,
@@ -1618,15 +1643,6 @@ export default function App2() {
       const it = queue[i]
       if (it?.songId || !it?.title) continue
       if (!it.exactRecording || videoOf(it)) hubWarm(it.artist || '', it.title, videoOf(it)).catch(() => {})
-    }
-    // Первый клик раньше всегда был холодным: грелись только СЛЕДУЮЩИЕ треки,
-    // а тот, по которому человек кликнет, — нет. Замер 2026-12-12 на холодном
-    // хабе: первый клик 4.1 с (резолв 3.8 с + отдача 1.0 с), второй 2.2 с.
-    // Пока ничего не играет, полосу делить не с кем, поэтому греем и текущий:
-    // к моменту клика файл уже на диске и играет за 0.02 с.
-    if (!playing) {
-      const cur = queue[idx]
-      if (cur && !cur.songId && cur.title && (!cur.exactRecording || videoOf(cur))) hubWarm(cur.artist || '', cur.title, videoOf(cur)).catch(() => {})
     }
   }, [queue, idx, playing, offline])
 
@@ -1993,6 +2009,9 @@ export default function App2() {
     let alive = true
     let timer: ReturnType<typeof setTimeout>
     async function refreshStations() {
+      // Свёрнутое окно ничего не показывает — не дёргаем /stations (он может
+      // пересчитывать кластеры библиотеки) до возвращения пользователя.
+      if (document.hidden) { timer = setTimeout(refreshStations, 12000); return }
       const rows = await hubStations()
       if (!alive) return
       if (rows) setStations(rows)
@@ -2837,16 +2856,13 @@ export default function App2() {
       const result = hubWaveDetail(24, undefined, waveScope, novelty, undefined, salt)
       const entry = { salt, until: Date.now() + 60000, result }
       firstWave.current = owned = entry
-      void result.then(async rep => {
+      void result.then(rep => {
         if (firstWave.current !== entry || controller.signal.aborted) return
         if (!rep.results.length) { firstWave.current = null; return }
         const item = waveItems(rep.results.map(hubToItem), recentRef.current)[0]
         setWavePreview(item)
-        if (!item?.artist || !item.title || item.songId || item.scUrl || item.ymId || coolingDown(item)) return
-        const response = await fetch(hubAudioUrl(item.artist, item.title, quality, videoOf(item)) + '&prepare=1', {
-          headers: { Range: 'bytes=0-4095' }, signal: controller.signal,
-        })
-        await response.body?.cancel()
+        // Ничего не скачиваем заранее: пока музыка не играет, это простой.
+        // Файл начнёт готовиться только после нажатия Play.
       }).catch(() => { if (firstWave.current === entry) firstWave.current = null })
     }, 0)
     return () => { clearTimeout(timer); controller.abort(); if (firstWave.current === owned) firstWave.current = null }

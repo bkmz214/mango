@@ -24,6 +24,7 @@ import { alternateIds, artistCandidates, ytQueryVariants, searchCliVariants } fr
 import { RESOLVE_VERSION, isMusicCategory, loadResolveCache, parseCandidates, pickBest, saveResolveCache, tokens } from './yt-resolve.mjs'
 import { parallelFetch } from './yt-fetch.mjs'
 import { WarmBackoff } from './yt-warm-backoff.mjs'
+import { uiPresent as uiPresentReport, uiIdleForBackground as uiIdleReport } from './ui-activity.mjs'
 import { CLIENT_GONE, waitForDelivery } from './delivery-wait.mjs'
 import { createLimiter } from './yt-limiter.mjs'
 import { createExtractor } from './yt-daemon.mjs'
@@ -1698,6 +1699,21 @@ async function ndRestJson(base, auth, q) {
     if (!unplayableWave.add(body?.artist, body?.title)) return json(res, 400, { ok: false })
     return json(res, 200, { ok: true })
   }
+  // Окно само сообщает, видно ли оно и идёт ли музыка. По этому сигналу хаб
+  // решает, можно ли считать каталог/эмбеддер в фоне. Пока отчёта нет (старый
+  // клиент, тесты) — ведём себя как раньше: считаем приложение активным.
+  if (url.pathname === '/activity' && req.method === 'POST') {
+    const body = await readJsonBody(req, 512).catch(() => null)
+    if (!body || typeof body !== 'object') return json(res, 400, { ok: false })
+    globalThis.__uiActivity = {
+      reported: true,
+      hidden: body.hidden === true,
+      playing: body.playing === true,
+      active: body.active === true,
+      at: Date.now(),
+    }
+    return json(res, 200, { ok: true })
+  }
 
   if (url.pathname === '/health') {
     // Состояние трёх сервисов пишет приложение (lib.rs, service_state): без него
@@ -2222,12 +2238,21 @@ function timeIt(name, fn) {
 // карте звуку не мешают; решение и обоснование — tools/playback-pause.mjs.
 function markPlayback() { globalThis.__playbackAt = Date.now() }
 
+// Активность окна: последний /activity не старше 3 минут (см. ui-activity.mjs).
+// Пропавший отчёт считаем простоем, отсутствие отчёта вовсе — старым клиентом.
+function uiPresent() { return uiPresentReport(globalThis.__uiActivity) }
+function uiIdleForBackground() { return uiIdleReport(globalThis.__uiActivity) }
+
 // На globalThis, а не в области handle: тело handle выполняется заново на
 // каждый запрос, и локальная копия всегда false — /perf показывал «эмбеддер
 // работает», пока таймер держал его на паузе (тот же класс, что кнопка
 // «Стоп» и кэш Navidrome в чате №30).
 async function syncEmbedderPause() {
-  const shouldPause = embedderShouldPause(Date.now(), globalThis.__playbackAt)
+  // Первичный засев и начатый расчёт каталога не глушим: они не «на всякий
+  // случай», а необходимая работа, и сами уступают воспроизведению.
+  const essential = Boolean(publicSeed().running || GROW.running || TREND.running)
+  const shouldPause = embedderShouldPause(Date.now(), globalThis.__playbackAt) ||
+    (!essential && uiIdleForBackground())
   if (shouldPause === globalThis.__embedderPaused) return
   try {
     const result = await fetch(EMBED_URL + (shouldPause ? '/pause' : '/resume'), { method: 'POST', signal: AbortSignal.timeout(4000) })
@@ -2396,6 +2421,11 @@ function warmFile(key, artist, title, file, quality, videoId = null) {
   if (typeof ytWarmBackoff !== 'undefined') job.then(() => { ytWarmBackoff.recordSuccess() }, (e) => {
     const st = ytWarmBackoff.recordFailure(e)
     console.log('[warm]', JSON.stringify({ ok: false, artist, title, ...st }))
+    // Подтверждённого «нигде нет» хватит надолго: не тянем такой трек в волну
+    // снова и не запускаем поиск на каждом обновлении.
+    if (isDefinitiveMiss(e) && globalThis.__unplayableWave) {
+      globalThis.__unplayableWave.add(artist, title, { dead: true })
+    }
   })
   job.catch(() => {}).finally(() => { if (ytWarming.get(key) === job) ytWarming.delete(key) })
   return job
@@ -2512,6 +2542,15 @@ function ytmCandidates(artist, title, prio) {
   })()
 }
 const NO_MATCH = 'ни один кандидат не подошёл под трек'
+
+// Подтверждённое «трека нет» (а не таймаут/сеть). Только такие ошибки дают
+// долгий бан в волне; временный сбой лечится следующим запуском.
+function isDefinitiveMiss(e) {
+  if (!e) return false
+  if (String(e.message || '') === NO_MATCH) return YT_SEARCH_SOURCE === 'video' || Date.now() >= ytmState.downUntil
+  if (e.code === 'NOT_MUSIC' || e.code === 'NO_ORIGINAL') return true
+  return ['unavailable', 'rights', 'age'].includes(e.unavailableReason)
+}
 
 let earlySearchBusy = false
 const releaseRefs = (globalThis.__releaseRefs ||= new Map())
@@ -4438,7 +4477,7 @@ async function growFromTaste(db, { perArtist = 8 } = {}) {
   GROW.rows = 0
   GROW.capped = false
   try {
-    const busy = () => Date.now() - (globalThis.__playbackAt || 0) < 20000 || publicSeed().running
+    const busy = () => Date.now() - (globalThis.__playbackAt || 0) < 20000 || publicSeed().running || !uiPresent()
     const batch = growthBatch(db, GROW, GROW_CAP, busy,
       preview => embedTrackUrl(`http://127.0.0.1:${PORT}/audio?noMark=1&u=` + encodeURIComponent(preview), true))
     if (batch.stopped()) return GROW
@@ -4643,7 +4682,7 @@ async function refreshTrending(db, { regions = DEFAULT_REGIONS, perChart = 50, m
     const embedOne = async (id, preview) => {
       if (!preview) return false
       try {
-        if (Date.now() - (globalThis.__playbackAt || 0) < 20000) return false
+        if (!uiPresent() || Date.now() - (globalThis.__playbackAt || 0) < 20000) return false
         const got = await embedTrackUrl(`http://127.0.0.1:${PORT}/audio?noMark=1&u=` + encodeURIComponent(preview), true)
         if (!got || !got.length) return false
         setVector(db, id, got, 'OpenMuQ/MuQ-MuLan-large')
@@ -4699,6 +4738,7 @@ async function refreshTrending(db, { regions = DEFAULT_REGIONS, perChart = 50, m
     // Первый проход. Неудачи — не приговор: сеть до Deezer флапает.
     const missed = []
     for (let i = 0; i < merged.length; i += 1) {
+      if (!uiPresent()) { TREND.interrupted = true; break }
       if (!(await handleOne(merged[i], i + 1))) missed.push(i)
     }
     // Второй проход по тем, кто не ответил с первого раза. Пауза нужна, чтобы
@@ -4706,6 +4746,7 @@ async function refreshTrending(db, { regions = DEFAULT_REGIONS, perChart = 50, m
     if (missed.length) {
       await new Promise((r) => setTimeout(r, 3000))
       for (const i of missed) {
+        if (!uiPresent()) { TREND.interrupted = true; break }
         if (!(await handleOne(merged[i], i + 1))) TREND.failed += 1
       }
     }
@@ -5152,7 +5193,7 @@ function scheduleListenBrainzEnrich() {
   st.running = true
   setTimeout(async () => {
     try {
-      if (Date.now() - (globalThis.__playbackAt || 0) < 30000) return
+      if (!uiPresent() || Date.now() - (globalThis.__playbackAt || 0) < 30000) return
       const g = artistGraph()
       const baseGraph = g && g.nodes ? { ...g, nodes: { ...g.nodes } } : null
       if (!baseGraph) return
@@ -5162,7 +5203,7 @@ function scheduleListenBrainzEnrich() {
       if (!seeds.length) return
       const cacheFile = path.join(DATA_DIR, 'lb-cache.json')
       const cache = loadJsonCache(cacheFile)
-      const res = await enrichGraphFromListenBrainz(baseGraph, seeds, { cache, limit: 2, pauseMs: 1250, shouldPause: () => Date.now() - (globalThis.__playbackAt || 0) < 30000 })
+      const res = await enrichGraphFromListenBrainz(baseGraph, seeds, { cache, limit: 2, pauseMs: 1250, shouldPause: () => !uiPresent() || Date.now() - (globalThis.__playbackAt || 0) < 30000 })
       if (res.changed || Object.keys(cache).length) {
         const diskGraph = artistGraph()
         if (diskGraph) {
@@ -6061,12 +6102,9 @@ if (url.pathname === '/wave') {
       })
     }
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
-    // Ссылки на первые треки резолвим заранее: иначе каждый новый трек —
-    // 7 секунд yt-dlp, и всё это время играет превью.
-    if (YT_WARM_MAX > 0) {
-      const warmable = onboarding ? results.filter(t => t.ytId || /^yt:[A-Za-z0-9_-]{11}$/.test(t.id)) : results
-      try { warmYtFiles(warmable.slice(0, YT_WARM_MAX)) } catch { /* прогрев — не повод падать */ }
-    }
+    // Прогрев на GET /wave убран: каждый запрос волны (в том числе пока окно
+    // свёрнуто или ничего не играет) запускал до трёх загрузок yt-dlp. Теперь
+    // следующие треки греет сам клиент, только когда музыка реально играет.
     return json(res, 200, {
       results,
       // null — обычная волна; иначе { step, label } для честной пометки в UI.
@@ -6447,6 +6485,13 @@ if (url.pathname === '/yt-audio') {
   let artist = (url.searchParams.get('artist') || '').trim()
   const title = (url.searchParams.get('title') || '').trim()
   if (!title) return json(res, 400, { error: 'no title' })
+  // Трек реально отдан плееру — снимаем старый бан. Одного снятия в конце
+  // мало: прогрессивная отдача и followWarm пишут ответ сами и выходят раньше.
+  if (req.method === 'GET' && !url.searchParams.has('prepare') && !url.searchParams.has('probe')) {
+    res.once('finish', () => {
+      if (res.statusCode >= 200 && res.statusCode < 300 && !res.destroyed) unplayableWave.remove(artist, title)
+    })
+  }
   const audioDir = path.join(audioCacheDir(), 'yt')
   fs.mkdirSync(audioDir, { recursive: true })
   // Качество входит в ключ: иначе «Эконом» и «Высокое» делили один файл.
@@ -6503,6 +6548,7 @@ if (url.pathname === '/yt-audio') {
           res.setHeader('X-Mango-Complete', '1')
           res.setHeader('Access-Control-Expose-Headers', 'Content-Range, X-Mango-Complete')
         }
+        unplayableWave.remove(artist, title)
         return streamFile(res, req, local)
       }
       res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
@@ -6543,7 +6589,10 @@ if (url.pathname === '/yt-audio') {
       return res.end()
     }
     if (preparedSc) {
-      if (url.searchParams.get('prepare') !== 'complete') return streamFile(res, req, preparedSc)
+      if (url.searchParams.get('prepare') !== 'complete') {
+        unplayableWave.remove(artist, title)
+        return streamFile(res, req, preparedSc)
+      }
       res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
       return res.end()
     }
@@ -6904,7 +6953,11 @@ if (url.pathname === '/yt-audio') {
             return { error: 'YouTube требует подтверждение возраста; запасная запись не найдена', status: 403, code: 'YT_AGE_REQUIRED' }
           }
           const cleanMiss = e?.message === NO_MATCH && (YT_SEARCH_SOURCE === 'video' || Date.now() >= ytmState.downUntil)
-          if (unavailableAudio.record(scKey, cleanMiss, scUrl === null)) {
+          // Подтверждённое «нет ни на YouTube, ни на SoundCloud» (оба источника
+          // ответили) — не временный сбой: такой трек надолго убираем из волны.
+          const dead = scUrl !== null && isDefinitiveMiss(e)
+          if (unavailableAudio.record(scKey, cleanMiss, scUrl === null) || dead) {
+            if (dead) unplayableWave.add(artist, title, { dead: true })
             return { error: 'Трек временно недоступен', status: 424 }
           }
           if (scUrl === null) {
@@ -6978,8 +7031,13 @@ if (url.pathname === '/yt-audio') {
       return json(res, outcome.status || 502, { error: outcome.error, code: outcome.code })
     }
     if (typeof outcome.file === 'string' && outcome.file.endsWith('.webm')) file = outcome.file
-    else if (outcome.file !== file) return streamFile(res, req, outcome.file)
+    else if (outcome.file !== file) {
+      unplayableWave.remove(artist, title)
+      return streamFile(res, req, outcome.file)
+    }
   }
+  // Трек заиграл — снимаем старый бан, даже если он был записан по ошибке.
+  unplayableWave.remove(artist, title)
   return sendPublishedAudio(req, res, url, key, file)
 }
 
@@ -7183,9 +7241,11 @@ if (url.pathname === '/yt-url') {
   // Станции — локальные кластеры библиотеки (k=8), кэш 10 минут
   // Добор каталога по вкусу: запуск фоном, статус — отдельным запросом.
   if (req === catalogTickRequest) {
+    // Свёрнутое окно или простой без действий: никакого расчёта каталога.
+    if (!uiPresent()) return
     const idle = await runCatalogJobs(GROW, TREND, growFromTaste, refreshTrending, 60000)
     const busy = () => GROW.running || TREND.running || publicSeed().running || globalThis.__embedderPaused ||
-      libWarming.size || trackWarming.size || Date.now() - (globalThis.__playbackAt || 0) < 60000
+      libWarming.size || trackWarming.size || Date.now() - (globalThis.__playbackAt || 0) < 60000 || !uiPresent()
     if (!idle || busy()) return
     const local = url => ['127.0.0.1','localhost','[::1]'].includes(new URL(url).hostname)
     if (!local(ND) || !local(EMBED_URL)) return
