@@ -1,0 +1,139 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  buildTasteFilter, trackRegion, tasteFilterPenalty, tasteFilterBlocks,
+  learnedGenrePenalties, artistCooldowns, artistCooldownPenalties,
+  REGION_PENALTY, ARTIST_COOLDOWN_PENALTY,
+} from './taste-guards.mjs'
+import { artistGroupKey } from './artist-affinity.mjs'
+import { trackLang } from './lang.mjs'
+
+const DAY = 86400000
+const HOUR = 3600000
+const NOW = 1_800_000_000_000
+
+const catalogRows = [
+  { id: 1, artist: 'Баста', title: 'Сансара', genre: 'Хип-хоп', tag: 'hip hop' },
+  { id: 2, artist: 'Drake', title: 'God\'s Plan', genre: 'Hip-Hop/Rap', tag: 'hip hop' },
+  { id: 3, artist: 'Arijit Singh', title: 'Kesariya', genre: 'Bollywood', tag: 'bollywood' },
+  { id: 4, artist: 'Anirudh', title: 'Hridayam', genre: 'Indian Pop', tag: 'pop' },
+  { id: 5, artist: 'Мияги & Эндшпиль', title: 'Captain', genre: 'Хип-хоп', tag: 'hip hop' },
+  { id: 6, artist: 'Miyagi', title: 'Демон', genre: 'Хип-хоп', tag: 'hip hop' },
+]
+
+test('trackRegion: жанр важнее латиницы, алфавиты Индии распознаются', () => {
+  assert.equal(trackRegion({ artist: 'Arijit Singh', title: 'Kesariya', genre: 'Bollywood' }), 'south_asia')
+  assert.equal(trackRegion({ artist: 'Arijit Singh', title: 'Kesariya', tag: 'indian pop' }), 'south_asia')
+  assert.equal(trackLang('Anirudh', 'வா'), 'ta')
+  assert.equal(trackRegion({ artist: 'Anirudh', title: 'வா' }), 'south_asia')
+  assert.equal(trackRegion({ artist: 'Drake', title: 'God\'s Plan' }), 'west')
+  assert.equal(trackRegion({ artist: 'Мияги', title: 'Captain' }), 'ru')
+  assert.equal(trackRegion({ artist: '', title: '' }), '')
+})
+
+test('пустой профиль: фильтра нет, холодный старт не режется', () => {
+  const filter = buildTasteFilter({ events: [], choice: null, playlists: [], catalogRows, now: NOW })
+  assert.equal(filter.confident, false)
+  const bollywood = { artist: 'Arijit Singh', title: 'Kesariya', genre: 'Bollywood' }
+  assert.equal(tasteFilterPenalty(filter, bollywood), 0)
+  assert.equal(tasteFilterBlocks(filter, bollywood), false)
+})
+
+test('онбординг без языка/региона: жанры, артисты и треки сами задают допустимые регионы', () => {
+  const choice = { tags: ['Хип-хоп'], artists: ['Баста'], trackIds: [1, 2] }
+  const filter = buildTasteFilter({ events: [], choice, playlists: [], catalogRows, now: NOW })
+  assert.equal(filter.confident, true)
+  assert.ok(filter.allowed.has('ru'))
+  assert.ok(filter.allowed.has('west'))
+  assert.equal(filter.allowed.has('south_asia'), false)
+  assert.equal(tasteFilterPenalty(filter, { artist: 'Баста', title: 'Сансара', genre: 'Хип-хоп' }), 0)
+  assert.equal(tasteFilterPenalty(filter, { artist: 'Arijit Singh', title: 'Kesariya', genre: 'Bollywood' }), REGION_PENALTY)
+  assert.equal(tasteFilterBlocks(filter, { artist: 'Arijit Singh', title: 'Kesariya', genre: 'Bollywood' }), true)
+})
+
+test('онбординг с индийским жанром/артистом не режет этот регион', () => {
+  const choice = { tags: ['Bollywood'], artists: ['Arijit Singh'], trackIds: [3] }
+  const filter = buildTasteFilter({ events: [], choice, playlists: [], catalogRows, now: NOW })
+  assert.equal(filter.confident, true)
+  assert.ok(filter.allowed.has('south_asia'))
+  assert.equal(tasteFilterPenalty(filter, { artist: 'Arijit Singh', title: 'Kesariya', genre: 'Bollywood' }), 0)
+})
+
+test('плейлисты учитываются в профиле: 3 индийских трека открывают регион, один — нет', () => {
+  const ruPlaylists = [{ id: 'pl1', tracks: [{ artist: 'Баста', title: 'Сансара' }, { artist: 'Drake', title: 'God\'s Plan' }] }]
+  const withRu = buildTasteFilter({ events: [], playlists: ruPlaylists, catalogRows, now: NOW })
+  assert.equal(withRu.confident, true)
+  assert.equal(withRu.allowed.has('south_asia'), false)
+
+  const withIndia = [{ id: 'pl2', tracks: [
+    { artist: 'Arijit Singh', title: 'Kesariya' },
+    { artist: 'Anirudh', title: 'Hridayam' },
+    { artist: 'Arijit Singh', title: 'Tum Hi Ho' },
+  ] }]
+  const filter = buildTasteFilter({ events: [], playlists: withIndia, catalogRows, now: NOW })
+  assert.equal(filter.confident, true)
+  assert.ok(filter.allowed.has('south_asia'))
+  assert.equal(tasteFilterPenalty(filter, { artist: 'Arijit Singh', title: 'Kesariya', genre: 'Bollywood' }), 0)
+})
+
+test('история: положительные прослушивания задают регионы, превью и техсбои игнорируются', () => {
+  const events = [
+    { type: 'finish', artist: 'Баста', title: 'Сансара', ts: NOW - HOUR, pos: 200, dur: 200 },
+    { type: 'finish', artist: 'Drake', title: 'God\'s Plan', ts: NOW - 2 * HOUR, pos: 200, dur: 200 },
+    { type: 'finish', artist: 'Arijit Singh', title: 'Kesariya', ts: NOW - HOUR, preview: true, pos: 30, dur: 30 },
+    { type: 'skip', artist: 'Arijit Singh', title: 'Kesariya', ts: NOW - HOUR, technical: true },
+  ]
+  const filter = buildTasteFilter({ events, catalogRows, now: NOW })
+  assert.equal(filter.confident, true)
+  assert.equal(filter.allowed.has('south_asia'), false)
+  assert.equal(tasteFilterPenalty(filter, { artist: 'Arijit Singh', title: 'Kesariya', genre: 'Bollywood' }), REGION_PENALTY)
+
+  const indian = [{ type: 'finish', artist: 'Arijit Singh', title: 'Kesariya', ts: NOW - HOUR, pos: 200, dur: 200 },
+    { type: 'finish', artist: 'Anirudh', title: 'Hridayam', ts: NOW - HOUR, pos: 200, dur: 200 }]
+  const open = buildTasteFilter({ events: indian, catalogRows, now: NOW })
+  assert.ok(open.allowed.has('south_asia'))
+})
+
+test('жанр по частым скипам: 3 скипа Bollywood дают штраф даже без региона', () => {
+  const skips = [1, 2, 3].map((i) => ({
+    type: 'skip', artist: 'Arijit Singh', title: 'Kesariya', catalogId: 3, key: 'cat:3', ts: NOW - i * HOUR, ratio: 0.1, dur: 200,
+  }))
+  const penalties = learnedGenrePenalties(skips, catalogRows)
+  assert.ok((penalties.get('bollywood') || 0) > 0)
+  const filter = buildTasteFilter({ events: skips, catalogRows, now: NOW })
+  assert.ok(tasteFilterPenalty(filter, { artist: 'Arijit Singh', title: 'Kesariya', genre: 'Bollywood' }) > 0)
+
+  const positive = [{ type: 'finish', artist: 'Arijit Singh', title: 'Kesariya', catalogId: 3, ts: NOW - HOUR, pos: 200, dur: 200 }]
+  assert.equal((learnedGenrePenalties(skips.concat(positive), catalogRows).get('bollywood') || 0), 0)
+})
+
+test('cooldown: 2 прослушивания за сутки → 24 часа, 3 за неделю → 3 дня', () => {
+  const ev = (type, artist, title, ts, extra = {}) => ({ type, artist, title, ts, pos: 200, dur: 200, ...extra })
+  const two = [ev('finish', 'Miyagi', 'A', NOW - 2 * HOUR), ev('finish', 'Miyagi', 'B', NOW - HOUR)]
+  const short = artistCooldowns(two, { now: NOW })
+  assert.equal(short.get(artistGroupKey('Miyagi')).rule, 'short')
+  assert.equal(short.get(artistGroupKey('Miyagi')).until, NOW - HOUR + 24 * HOUR)
+  assert.equal(artistCooldowns(two, { now: NOW + 24 * HOUR }).size, 0)
+
+  const three = [ev('finish', 'Miyagi', 'A', NOW - 2 * DAY), ev('finish', 'Miyagi', 'B', NOW - DAY), ev('finish', 'Miyagi', 'C', NOW - HOUR)]
+  const long = artistCooldowns(three, { now: NOW })
+  assert.equal(long.get(artistGroupKey('Miyagi')).rule, 'long')
+  assert.equal(long.get(artistGroupKey('Miyagi')).until, NOW - HOUR + 3 * DAY)
+})
+
+test('cooldown: лайк+finish одного трека — одно прослушивание; скипы/превью не считаются; группа артиста одна', () => {
+  const events = [
+    { type: 'like', artist: 'Miyagi & Эндшпиль', title: 'Captain', ts: NOW - HOUR, pos: 200, dur: 200 },
+    { type: 'finish', artist: 'Miyagi', title: 'Captain', ts: NOW - 2 * HOUR, pos: 200, dur: 200 },
+    { type: 'like', artist: 'Miyagi', title: 'Captain', ts: NOW - 3 * HOUR },
+    { type: 'finish', artist: 'Miyagi', title: 'Демон', ts: NOW - 4 * HOUR, pos: 200, dur: 200 },
+    { type: 'skip', artist: 'Miyagi', title: 'Other', ts: NOW - HOUR, ratio: 0.1, dur: 200 },
+    { type: 'finish', artist: 'Miyagi', title: 'Preview', ts: NOW - HOUR, preview: true, pos: 30, dur: 30 },
+  ]
+  const map = artistCooldowns(events, { now: NOW })
+  // Разные названия артиста — та же группа; лайк и finish одного трека дедуплицированы.
+  assert.equal(map.get(artistGroupKey('Miyagi')).rule, 'short')
+  assert.equal(map.get(artistGroupKey('Miyagi')).plays, 2)
+  const penalties = artistCooldownPenalties(events, { now: NOW })
+  assert.equal(penalties.get(artistGroupKey('Miyagi')), ARTIST_COOLDOWN_PENALTY)
+})

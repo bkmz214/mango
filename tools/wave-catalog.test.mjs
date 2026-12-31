@@ -67,6 +67,27 @@ test('«реже/чаще артист»: мягкая добавка меняе
   } finally { db.close(); }
 });
 
+test('фильтр вкуса и cooldown артиста: чужие регионы и уставший артист опускаются, но не исчезают', () => {
+  const db = openCatalog(':memory:');
+  try {
+    const add = (artist, title, genre) => {
+      const { id } = upsertTrack(db, { artist, title, genre, preview_url: `http://e/${encodeURIComponent(title)}.mp3` });
+      setVector(db, id, [1, 0, 0, 0], 'test');
+      return id;
+    };
+    add('Баста', 'Сансара', 'Хип-хоп');
+    add('Arijit Singh', 'Kesariya', 'Bollywood');
+    const options = { limit: 2, profile: { vec: [1, 0, 0, 0], evidence: 5 }, perArtist: 1, novelty: 0 };
+    const base = rankCatalog(db, options).map((r) => r.artist);
+    assert.deepEqual(base, ['Баста', 'Arijit Singh']);
+
+    const filter = { confident: true, allowed: new Set(['ru', 'west']), penalty: 0.12, genrePenalties: new Map() };
+    const softened = rankCatalog(db, { ...options, tasteFilter: filter }).map((r) => r.artist);
+    assert.deepEqual(softened, ['Баста', 'Arijit Singh'], 'чужой регион всё равно остаётся вторым, а не запрещается');
+    assert.ok(rankCatalog(db, { ...options, tasteFilter: filter, artistCooldown: new Map([[artistGroupKey('Баста'), 0.28]]) })[0].artist === 'Arijit Singh');
+  } finally { db.close(); }
+});
+
 test('cosine is orthogonal-safe', () => {
   assert.equal(cosine([1, 0], [0, 1]), 0);
   assert.equal(cosine([1, 0], [1, 0]), 1);

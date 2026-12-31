@@ -6316,6 +6316,7 @@ export default function App2() {
                 ))}
               </div>
             </div>
+            <div className="set-note">Автоматически: после 2 прослушиваний артиста за сутки или 3 за неделю он реже появляется в волне. Чужие для твоего вкуса регионы и жанры, которые ты стабильно пропускаешь, тоже уходят вниз. Жанры и артисты из плейлистов учитываются, но сами треки плейлистов играют как раньше.</div>
             </details>
             <details className="set-fold" onToggle={(e) => { const open = e.currentTarget.open; setSkipsOpen(open); if (open) void loadSkips() }}>
               <summary>Частые скипы</summary>

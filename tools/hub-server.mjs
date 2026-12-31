@@ -104,7 +104,8 @@ import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './tren
 import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang } from './lang.mjs'
 import { eraStationList, ERA_STATION_MIN } from './release-year.mjs'
 import { yearProfile, yearMultipliers, catalogYearShares } from './year-signal.mjs'
-import { affinityMap, affinitySeeds, graphReserve } from './artist-affinity.mjs'
+import { affinityMap, affinitySeeds, graphReserve, artistGroupKey } from './artist-affinity.mjs'
+import { buildTasteFilter, artistCooldownPenalties, tasteFilterBlocks } from './taste-guards.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { mergeYandex, storePath as playlistStorePath } from './catalog-playlists.mjs'
 import { cachedPlaylistTaste, discoveryBonus, playlistTrackKey } from './playlist-taste.mjs'
@@ -3684,6 +3685,40 @@ function writeSnoozes(list) {
 function readArtistTuning() { return readJsonList(TUNING_FILE) }
 function writeArtistTuning(list) { writeJsonAtomic(TUNING_FILE, list) }
 
+/** Cooldown артистов с учётом ручного «чаще»: явное желание сильнее автоштрафа. */
+function waveArtistCooldowns(events, now = Date.now()) {
+  try {
+    const map = artistCooldownPenalties(events, { now })
+    const more = new Set()
+    for (const x of readArtistTuning()) if (x && x.action === 'more') more.add(artistGroupKey(x.artist))
+    for (const key of more) map.delete(key)
+    return map
+  } catch { return new Map() }
+}
+
+/**
+ * Автоматический фильтр по позитивному профилю: история + онбординг
+ * (жанры/артисты/треки) + плейлисты. Если человек ничего не выбрал и ещё
+ * ничего не слушал, фильтр не срабатывает (пустой профиль не режем).
+ */
+function waveTasteFilter({ db = null, events = [], extraTracks = [] } = {}) {
+  try {
+    const catalogRows = db ? matrixFor(db).meta : []
+    const rawChoice = readChoice(path.join(DATA_DIR, 'onboarding.json'))
+    const choice = rawChoice && db
+      ? { ...rawChoice, tags: resolveChoiceTags(db, rawChoice), artists: rawChoice.artists || [] }
+      : rawChoice
+    let playlists = []
+    try { playlists = listCatalogPlaylists() } catch { playlists = [] }
+    return buildTasteFilter({ events, choice, playlists, catalogRows, extraTracks })
+  } catch { return null }
+}
+
+function isCooledArtist(cooldowns, item) {
+  const key = artistGroupKey(item && item.artist)
+  return Boolean(key && cooldowns && cooldowns.has(key))
+}
+
 function readExternalSources() {
   try {
     const j = JSON.parse(fs.readFileSync(EXTERNAL_FILE, 'utf8'))
@@ -6065,6 +6100,8 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     skipPenalties: rankFeedback ? scaledPenalties(skipPenalties(events, personalNow, {}, rankFeedback)) : null,
     artistFatigue: rankFeedback ? scaledPenalties(artistFatigue(events, personalNow, rankFeedback)) : null,
     artistTuning: opts.artistTuning || artistTuningMap(readArtistTuning()),
+    tasteFilter: opts.tasteFilter || null,
+    artistCooldown: opts.artistCooldown || null,
     // heardDays: 14 по умолчанию, 7 и null — ступени ослабления фильтра услышанного.
     // days=null исключает всю историю; days=0 оставляет только дизлайки.
     excludeIds: (() => {
@@ -6668,6 +6705,11 @@ if (url.pathname === '/wave-playlist') {
     }
     const { events } = readListen()
     const cleanList = (list) => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
+    // Вкус плейлиста — тоже вкус: его жанры/артисты/треки разрешают свой регион,
+    // а уставший артист не рекомендуется, хотя сами треки плейлиста играют как раньше.
+    const waveFilter = db ? waveTasteFilter({ db, events, extraTracks: primary.slice(0, 40) }) : null
+    const cooldown = waveArtistCooldowns(events)
+    const cleanOnline = (list) => cleanList(list).filter((item) => !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
     // Онлайн-добор не зависит от векторов-затравок (он идёт по артистам
     // плейлиста), поэтому запускаем его параллельно с холодным резолвом
     // затравок — иначе задержки складываются.
@@ -6695,13 +6737,15 @@ if (url.pathname === '/wave-playlist') {
       if (catDbOnline) {
         onlinePromise = onlineWaveCandidates(catDbOnline, {
           events, choice: null, onboarding: false, limit, share: onlineShareVal,
-          waitMs: 2200, clean: cleanList, skipKeys: new Set(), seeds: onlineSeeds,
+          waitMs: 2200, clean: cleanOnline, skipKeys: new Set(), seeds: onlineSeeds,
           poolTarget: Math.max(6, Math.ceil(limit * onlineShareVal) + 2),
         }).catch(() => [])
       }
     }
     const externalPromise = onlineWanted
-      ? externalWaveItems(events, { seedArtist: seeds[0]?.artist || '', seedTitle: seeds[0]?.title || '', limit: 8 }).catch(() => [])
+      ? externalWaveItems(events, { seedArtist: seeds[0]?.artist || '', seedTitle: seeds[0]?.title || '', limit: 8 })
+        .then((items) => items.filter((item) => !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item)))
+        .catch(() => [])
       : Promise.resolve([])
     // Знакомые каталогу/кэшу затравки резолвим первыми: они мгновенны и
     // гарантированно попадают в средний вектор даже при жёстком бюджете.
@@ -6776,7 +6820,7 @@ if (url.pathname === '/wave-playlist') {
     // Язык плейлиста задаёт язык волны, если он доминирует (≥60% треков).
     const langTop = topLangs(langProfile(primary), 1)[0]
     const seedLang = langTop && (langTop.share ?? 0) >= 0.6 ? langTop.lang : null
-    const wave = catalogWave(events, want, null, { seedVec, novelty, seedLang, visible: limit })
+    const wave = catalogWave(events, want, null, { seedVec, novelty, seedLang, visible: limit, tasteFilter: waveFilter, artistCooldown: cooldown })
     if (!wave) return json(res, 200, { results: [], error: 'каталог без векторов' })
     const clean = capArtists(cleanList(wave.results), MAX_PER_ARTIST)
     let waveList = clean.slice(0, limit)
@@ -6794,7 +6838,15 @@ if (url.pathname === '/wave-playlist') {
         }
       } catch { /* онлайн необязателен: волна остаётся каталожной */ }
     }
-    const finalList = capArtists(unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(waveList), wantsNoAi(url)), excluded)), MAX_PER_ARTIST)
+    let finalList = capArtists(unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(waveList), wantsNoAi(url)), excluded)), MAX_PER_ARTIST)
+    if (waveFilter) {
+      const ok = finalList.filter((it) => !tasteFilterBlocks(waveFilter, it))
+      if (ok.length >= Math.min(limit, 6)) finalList = ok
+    }
+    if (cooldown.size) {
+      const cooled = finalList.filter((it) => !isCooledArtist(cooldown, it))
+      if (cooled.length >= Math.min(limit, 6)) finalList = cooled
+    }
     return json(res, 200, { results: applyTrackCovers(finalList.slice(0, limit)), seeds: used, onlineCount: onlineAdded })
   } catch (e) {
     return json(res, 500, { error: String((e && e.message) || e).slice(0, 120) })
@@ -7159,6 +7211,16 @@ if (url.pathname === '/wave') {
     let seedVec = null
     const seedRequested = Boolean(!url.searchParams.get('seed') && seedArtist && seedTitle)
     const seedLang = seedRequested ? trackLang(seedArtist, seedTitle) : null
+    const seedGenreParam = (url.searchParams.get('genre') || '').trim() || null
+    const guardDb = getCatalog()
+    // Радио по конкретному треку — явный выбор: его регион не режем профилем,
+    // иначе сид из чужого региона давал бы волну «в никуда». Cooldown работает.
+    const waveFilter = guardDb && !seedGenreParam && !seedRequested
+      ? waveTasteFilter({ db: guardDb, events })
+      : null
+    const cooldown = waveArtistCooldowns(events)
+    const cleanOnlineBase = (list) => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
+    const cleanOnline = (list) => cleanOnlineBase(list).filter((item) => !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
     if (seedRequested) {
       // Радио по треку не должно начинать с того же трека: косинус 1.0
       // гарантирует ему первое место, и волна выглядит как «ничего не нашлось».
@@ -7172,17 +7234,15 @@ if (url.pathname === '/wave') {
     // Онлайн-радио по артисту сида не зависит от вектора самого трека:
     // запускаем его параллельно с холодным резолвом вектора, чтобы задержки
     // не складывались (сид вне каталога: резолв + онлайн-добор).
-    const seedGenreParam = (url.searchParams.get('genre') || '').trim() || null
     let seedOnlinePromise = null
     if (seedRequested && !seedGenreParam && url.searchParams.get('online') !== '0') {
       try {
         const catSeedOnline = getCatalog()
         if (catSeedOnline) {
-          const cleanSeed = (list) => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
           const seedShare = 0.3
           seedOnlinePromise = onlineWaveCandidates(catSeedOnline, {
             events, choice: null, onboarding: false, limit, share: seedShare, waitMs: 3200,
-            clean: cleanSeed, skipKeys: new Set(), seeds: onlineSeedsForSeed(seedArtist),
+            clean: cleanOnline, skipKeys: new Set(), seeds: onlineSeedsForSeed(seedArtist),
             poolTarget: Math.max(6, Math.ceil(limit * seedShare) + 2),
           }).catch(() => [])
         }
@@ -7220,7 +7280,7 @@ if (url.pathname === '/wave') {
       versionTaste = buildVersionTaste(rankingEvents,matrix.meta)
       if (versionTaste.size) addSpeedHints(versionTaste,matrix.meta,tempoMap(),(i,j)=>cosinePair(matrix,i,j))
     }
-    const cleanWave = list => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
+    const cleanWave = cleanOnlineBase
     const onboarding = url.searchParams.get('onboarding') === '1'
     const onboardingProfile = onboarding || personal ? readProfile(path.join(DATA_DIR, 'taste-onboarding.json')) : null
     if (onboarding && (!personal || !onboardingProfile?.vec)) return json(res, 200, { results: [] })
@@ -7251,6 +7311,7 @@ if (url.pathname === '/wave') {
         backgroundRank: true, personal, closeStart, visible: limit,
         onlyNew: a.onlyNew, seedVec, seedLang, genres, novelty, salt, versionTaste,
         heardDays: a.heardDays, heardEvents: events, noProfile: a.noProfile, excluded, onboardingProfile: onboarding ? onboardingProfile : null,
+        tasteFilter: waveFilter, artistCooldown: cooldown,
       }),
       // Для «Только моё» история влияет на подбор, но каталог не пополняет очередь.
       local: () => localMix(events, want, { allowCatalog: scope !== 'own' }),
@@ -7321,12 +7382,12 @@ if (url.pathname === '/wave') {
             : await onlineWaveCandidates(cat, {
               events, choice: personal ? choice : null, onboarding, limit, share,
               waitMs: seedOnline ? 3200 : (onboarding ? 7000 : 2200),
-              clean: cleanWave,
+              clean: cleanOnline,
               skipKeys,
               seeds: seedOnline ? seedTaste : null,
               poolTarget: seedOnline ? Math.max(6, Math.ceil(limit * share) + 2) : null,
             })
-          const externalPicked = await externalPromise
+          const externalPicked = (await externalPromise).filter((item) => !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
           const allPicked = externalPicked.length ? [...externalPicked, ...picked] : picked
           if (allPicked.length) {
             const merged = blendOnlineIntoWave(waveList, allPicked, { limit, share, from: seedOnline || !weakTaste ? 3 : 0 })
@@ -7367,6 +7428,22 @@ if (url.pathname === '/wave') {
       // Последний шаг — потолок скоростных версий уже после вставок библиотеки, свежих и sequencePersonal.
       waveList = capSpeedVersions(waveList, { head: 8, maxInHead: 1, maxShare: 0.15, versionTaste, previous })
     }
+    // Автоматический фильтр вкуса и cooldown убирают чужие/уставшие треки
+    // только когда после них остаётся нормальный выбор. Если пул маленький,
+    // оставляем как есть: пустая волна хуже спорного соседа.
+    const pruneGuarded = (list) => {
+      let out = list
+      if (waveFilter) {
+        const ok = out.filter((it) => !tasteFilterBlocks(waveFilter, it))
+        if (ok.length >= Math.min(limit, 6)) out = ok
+      }
+      if (cooldown.size) {
+        const ok = out.filter((it) => !isCooledArtist(cooldown, it))
+        if (ok.length >= Math.min(limit, 6)) out = ok
+      }
+      return out
+    }
+    waveList = pruneGuarded(waveList)
     // Добор после всех фильтров: clean/cap/локальная подмешка могли урезать
     // очередь ниже limit. Просим ещё каталог с другой солью и доклеиваем
     // только то, что прошло те же фильтры и ещё не стоит в очереди.
@@ -7387,6 +7464,7 @@ if (url.pathname === '/wave') {
           seedVec, seedLang, genres, novelty, salt: (Number(salt) || 0) + 7919, versionTaste,
           heardDays: onlyNew ? null : 14, heardEvents: events, excluded,
           onboardingProfile: onboarding ? onboardingProfile : null,
+          tasteFilter: waveFilter, artistCooldown: cooldown,
         })
         if (top && Array.isArray(top.results)) {
           const extras = cleanWave(top.results).filter(r => {
@@ -7400,6 +7478,7 @@ if (url.pathname === '/wave') {
         }
       } catch { /* добор не обязателен: отдаём что есть */ }
     }
+    waveList = pruneGuarded(waveList)
     // Разрядка первичного артиста — самым последним шагом, после всех склеек и sequencePersonal.
     {
       waveList = capArtists(unplayableWave.filter(waveList), MAX_PER_ARTIST)
