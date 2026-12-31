@@ -85,10 +85,14 @@ test('Wave 2.0: /wave отдаёт waveId/arm/policy, /listen обновляет
     assert.equal(typeof wave.waveId, 'string')
     assert.ok(wave.results.length > 0, 'волна не должна быть пустой: ' + JSON.stringify(wave).slice(0, 300))
     assert.ok(wave.policy && wave.policy.v === 2, 'в ответе должен быть план Wave 2.0')
+    const shareSum = wave.policy.clusters.reduce((sum, c) => sum + c.share, 0)
+    assert.ok(Math.abs(shareSum - 1) < 1e-9, 'доли направлений в /wave нормализованы: ' + shareSum)
     for (const item of wave.results) {
       assert.equal(item.waveId, wave.waveId)
       assert.ok(Number.isInteger(item.slot))
       assert.ok(item.arm && item.arm.armKey && item.arm.bucket && item.arm.source, 'у каждого слота есть рука: ' + JSON.stringify(item.arm))
+      assert.ok(['твоё направление', 'новое направление', 'под текущий настрой'].includes(item.reason), 'причина слота видна в выдаче: ' + item.reason)
+      if (item.why) assert.equal(item.why.mode, item.arm.bucket === 'core' ? 'core' : item.arm.bucket)
     }
     assert.ok(wave.results.every((r) => r.source === 'catalog'))
     const target = wave.results[0]
@@ -96,6 +100,7 @@ test('Wave 2.0: /wave отдаёт waveId/arm/policy, /listen обновляет
     const policyFile = path.join(data, 'wave-policy.json')
     const stored = JSON.parse(fs.readFileSync(policyFile, 'utf8'))
     assert.ok(stored.pending.some((p) => p.waveId === wave.waveId && p.key && p.armKey === target.arm.armKey))
+    assert.ok(Math.abs(stored.clusters.reduce((sum, c) => sum + c.share, 0) - 1) < 1e-9, 'состояние хранит нормализованные доли')
     const post = async (body) => {
       const r = await fetch(base + '/listen', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
       assert.equal(r.status, 200)

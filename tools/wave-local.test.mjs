@@ -156,3 +156,19 @@ test('mergeLocalInto: пустые входы — пустой результа�
   assert.equal(r.added, 0);
   assert.deepEqual(r.results, []);
 });
+
+test('mergeLocalInto: protect сохраняет слоты сессии и исследования', () => {
+  const protectedIdx = new Set([2, 5, 8]);
+  const list = Array.from({ length: 12 }, (_, id) => ({
+    id: 'cat' + id, arm: { bucket: protectedIdx.has(id) ? (id === 5 ? 'session' : 'explore') : 'core' },
+  }));
+  const picks = [R('l|1', 'L'), R('l|2', 'L2'), R('l|3', 'L3')];
+  const { results, added } = mergeLocalInto(list, picks, (r) => ({ id: r.key }), 1, {
+    protect: (item) => item.arm && item.arm.bucket !== 'core',
+  });
+  assert.equal(added, 3);
+  assert.equal(results.length, 12);
+  for (const i of protectedIdx) assert.equal(results[i].id, list[i].id, `слот ${i} защищён`);
+  assert.equal(results[0].id, 'cat0');
+  assert.equal(results.filter((x) => String(x.id).startsWith('l|')).length, 3);
+});

@@ -138,7 +138,7 @@ export function rewardForEvent(ev) {
   return null
 }
 
-/** Округлые доли ядра по кластерам: минимум 1, потолок топ-кластера 55%. */
+/** Округлые доли ядра по кластерам: минимум 1, потолок топ-кластера 45% при 3+ направлениях. */
 function clusterQuotas(clusters, nCore, arms = {}, now = Date.now()) {
   const sorted = clusters.slice().sort((a, b) => (b.share || 0) - (a.share || 0))
   if (!sorted.length || nCore <= 0) return []
@@ -162,7 +162,9 @@ function clusterQuotas(clusters, nCore, arms = {}, now = Date.now()) {
       count: 1,
     }
   })
-  const maxTop = sorted.length > 1 && nCore >= 4 ? Math.max(2, Math.floor(nCore * 0.55)) : nCore
+  const maxTop = sorted.length > 1 && nCore >= 4
+    ? Math.max(2, Math.floor(nCore * (sorted.length >= 3 ? 0.45 : 0.55)))
+    : nCore
   let left = nCore - entries.length
   while (left > 0) {
     let best = null
@@ -437,10 +439,12 @@ export function policySession(rows = [], { now = Date.now(), likedKeys = null, t
     coherence = sum / accepted.length
   }
   // Отказ от направления: если быстрых скипов много относительно принятого,
-  // сдвигаем сессионный вектор, но не больше 60% его длины.
+  // сдвигаем сессионный вектор, но не больше 35% его длины. При одном лайке
+  // и пяти скипах прежние 60% могли увести сессию от единственного
+  // понравившегося трека.
   let steered = false
   if (avoidVec && rejected.length && rejectMass > evidence * 0.25) {
-    const k = Math.min(0.6, rejectMass / Math.max(1e-6, rejectMass + evidence))
+    const k = Math.min(0.35, rejectMass / Math.max(1e-6, rejectMass + evidence))
     // cosine(acc, away) положителен, если отвергнутое похоже на принятое:
     // вычитаем проекцию, а не слепо тянем в «анти-направление».
     let dot = 0
@@ -457,7 +461,11 @@ export function policySession(rows = [], { now = Date.now(), likedKeys = null, t
   }
   const vec = normalize(acc)
   const dominance = evidence / Math.max(1e-6, evidence + rejectMass)
-  const active = Boolean(vec) && (strong >= 1 || weak >= 2) && dominance >= 0.2
+  // Один сильный лайк — уже достаточный якорь для сессии, даже если человек
+  // много пролистывает: на живом профиле 1 лайк и 3–5 скипов иначе выключали
+  // сессию целиком. Для слабых принятий (без лайка/дослушивания) порог выше.
+  const dominanceFloor = strong >= 1 ? 0.08 : 0.2
+  const active = Boolean(vec) && (strong >= 1 || weak >= 2) && dominance >= dominanceFloor
   const volume = Math.min(1, (accepted.length + (strong >= 2 ? 1 : 0)) / 4)
   const weight = active
     ? round4(Math.min(0.75, (0.3 + 0.12 * accepted.length) * (0.6 + 0.4 * coherence) * Math.max(0.35, dominance)))
@@ -522,11 +530,29 @@ export function stableClusters(clusters = [], state = {}, now = Date.now()) {
         id,
         isNew,
         vec: Array.from(c.vec).map((x) => Math.round((Number(x) || 0) * 1e5) / 1e5),
-        share: round4(c.share),
+        share: Math.max(0, Number(c.share) || 0),
         evidence: round4(c.evidence),
         topArtists: Array.isArray(c.topArtists) ? c.topArtists : [],
       }
     })
+  // Доли нормализуем в одном месте: playlistDirections возвращал сумму весов
+  // (76.6 / 29.2 / …), и бандит получал приоры рук, зажатые к 0.97 у всех.
+  // Нормализация сохраняет пропорции, но делает share честной долей 0..1.
+  const totalShare = out.reduce((sum, c) => sum + Math.max(0, Number(c.share) || 0), 0)
+  if (out.length) {
+    if (totalShare > 0) {
+      for (const c of out) c.share = round4(Math.max(0, Number(c.share) || 0) / totalShare)
+      const residual = round4(1 - out.reduce((sum, c) => sum + c.share, 0))
+      if (residual) {
+        const top = out.reduce((best, c) => (c.share > best.share ? c : best), out[0])
+        top.share = round4(Math.max(0, top.share + residual))
+      }
+    } else {
+      const equal = round4(1 / out.length)
+      for (const c of out) c.share = equal
+      out[out.length - 1].share = round4(1 - equal * (out.length - 1))
+    }
+  }
   st.clusters = out.map(({ id, vec, share, evidence, topArtists, updatedAt }) => ({
     id, vec, share, evidence, topArtists, updatedAt: updatedAt || now,
   }))
@@ -650,12 +676,17 @@ export function rankPolicyWave({ db, baseOptions = {}, clusters = [], session = 
   const take = (item, spec) => {
     const key = trackKey(item.artist, item.title)
     const ag = artistGroupKey(item.artist)
+    const mode = spec.kind === 'session' ? 'session' : spec.kind === 'explore' ? 'explore' : 'core'
+    const reason = mode === 'session' ? 'под текущий настрой'
+      : mode === 'explore' ? 'новое направление' : 'твоё направление'
     usedIds.add(item.id)
     usedKeys.add(key)
     if (ag) artistCounts.set(ag, (artistCounts.get(ag) || 0) + 1)
     lastArtist = ag || ''
     picked.push({
       ...item,
+      reason,
+      why: item.why && typeof item.why === 'object' ? { ...item.why, mode } : item.why,
       arm: {
         clusterId: spec.clusterId === 'session' ? 'session' : spec.clusterId,
         bucket: spec.kind === 'cluster' ? 'core' : spec.kind,
@@ -765,7 +796,10 @@ export function rankPolicyWave({ db, baseOptions = {}, clusters = [], session = 
   }
 
   return {
-    rows: picked.slice(0, lim),
+    // Первые три слота — ядро разных направлений. Помечаем их как открытие,
+    // чтобы локальная подмешка (keep = openingSize) не считала всю политическую
+    // волну «открытием» и не отключалась целиком.
+    rows: picked.slice(0, lim).map((row, index) => (index < 3 ? { ...row, closeOpening: true } : row)),
     tasteWindows,
     summary: {
       v: POLICY_VERSION,

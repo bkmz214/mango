@@ -134,14 +134,14 @@ export function playlistTaste(playlists, m, library = {}, seeds = {}, songs = []
         if (local.has(k)) raw = local.get(k)
         if (valid(raw)) vec = centerVector(m,raw)
       }
-      if (vec) { covered.add(k); vectors.push([vec,credits,k]) }
+      if (vec) { covered.add(k); vectors.push([vec,credits,k,t]) }
       else for (const a of credits) missing.add(a)
     }
     // Sublinear influence: importing a long list is not a thousand likes.
     for (const [a,n] of counts) artists.set(a,Math.max(artists.get(a)||0,Math.min(1,Math.sqrt(n)/2)))
-    for (const [v,credits,k] of vectors) {
+    for (const [v,credits,k,t] of vectors) {
       const weight = 1 / Math.sqrt(Math.max(1,...credits.map(a=>counts.get(a))))
-      if (!anchors.has(k)) anchors.set(k,{vec:v,weight,decay:1})
+      if (!anchors.has(k)) anchors.set(k,{vec:v,weight,decay:1,artist:t.artist,title:t.title})
       const scale = 1 / Math.sqrt(vectors.length * Math.max(1,...credits.map(a=>counts.get(a))))
       for (let j=0;j<m.dim;j++) axis[j] += v[j]*scale
     }

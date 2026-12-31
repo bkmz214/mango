@@ -141,14 +141,26 @@ export function pickLocalCandidates(rows, { count = 0, perArtist = 2, taken = nu
  * @param {Array} picked    локальные кандидаты
  * @param {(row:any)=>any} toItem  превращает кандидата в элемент выдачи
  * @param {number} keep  сколько начальных позиций не заменяем
+ * @param {{protect?: Set<number>|number[]|((item:any,index:number)=>boolean)}} [options]
+ *   protect — слоты, которые локальные треки не заменяют (сессия/exploration).
  * @returns {{results: Array, added: number}}
  */
-export function mergeLocalInto(list, picked, toItem, keep = 1) {
+export function mergeLocalInto(list, picked, toItem, keep = 1, { protect = null } = {}) {
   const rows = Array.isArray(list) ? list.slice() : []
   const items = Array.isArray(picked) ? picked : []
   if (!rows.length || !items.length) return { results: rows, added: 0 }
   const start = Math.max(0, keep - 1)
-  const positions = localSlotPositions(rows.length - start, items.length).map(i => i + start)
+  const keepSet = slotProtectedSet(protect, rows)
+  let positions
+  if (!keepSet.size) {
+    positions = localSlotPositions(rows.length - start, items.length).map(i => i + start)
+  } else {
+    const allowed = []
+    // localSlotPositions никогда не трогает нулевой слот; при keep>1 —
+    // и первые keep позиций. Разрешённые слоты сохраняют эту границу.
+    for (let i = start + 1; i < rows.length; i += 1) if (!keepSet.has(i)) allowed.push(i)
+    positions = spreadSlots(allowed, items.length)
+  }
   let added = 0
   for (let i = 0; i < positions.length && i < items.length; i += 1) {
     const item = typeof toItem === 'function' ? toItem(items[i]) : items[i]
@@ -157,4 +169,35 @@ export function mergeLocalInto(list, picked, toItem, keep = 1) {
     added += 1
   }
   return { results: rows, added }
+}
+
+function slotProtectedSet(protect, list) {
+  const out = new Set()
+  if (!protect) return out
+  if (typeof protect === 'function') {
+    for (let i = 0; i < list.length; i += 1) if (protect(list[i], i)) out.add(i)
+    return out
+  }
+  for (const p of protect) {
+    const n = Number(p)
+    if (Number.isInteger(n) && n >= 0) out.add(n)
+  }
+  return out
+}
+
+function spreadSlots(allowed, count) {
+  const n = Math.min(Math.max(0, Math.floor(Number(count) || 0)), allowed.length)
+  if (!n) return []
+  const out = []
+  const seen = new Set()
+  for (let i = 0; i < n; i += 1) {
+    let idx = Math.round(((i + 1) * allowed.length) / (n + 1)) - 1
+    idx = Math.min(allowed.length - 1, Math.max(0, idx))
+    while (seen.has(idx) && idx < allowed.length - 1) idx += 1
+    while (seen.has(idx) && idx > 0) idx -= 1
+    if (seen.has(idx)) continue
+    seen.add(idx)
+    out.push(allowed[idx])
+  }
+  return out.sort((a, b) => a - b)
 }

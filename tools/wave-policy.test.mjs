@@ -171,6 +171,9 @@ test('rankPolicyWave: квоты, разные кластеры в голове,
     assert.equal(new Set(res.rows.map((r) => r.arm.clusterId)).size, 2, 'оба направления попали в выдачу')
     assert.ok(res.rows.every((r) => r.arm && r.arm.armKey && ['core', 'explore'].includes(r.arm.bucket)))
     assert.ok(res.rows.filter((r) => r.arm.bucket === 'explore').length >= 1, 'есть слоты исследования')
+    assert.ok(res.rows.every((r) => typeof r.reason === 'string' && r.reason.length), 'у слота есть понятная причина')
+    assert.equal(res.rows.find((r) => r.arm.bucket === 'explore').why?.mode, 'explore')
+    assert.equal(res.rows.find((r) => r.arm.bucket === 'core').why?.mode, 'core')
     const perArtist = new Map()
     for (const r of res.rows) perArtist.set(r.artist, (perArtist.get(r.artist) || 0) + 1)
     assert.ok([...perArtist.values()].every((n) => n <= 2), 'не больше 2 треков на артиста')
@@ -184,4 +187,48 @@ test('rankPolicyWave: квоты, разные кластеры в голове,
     })
     assert.deepEqual(again.rows.map((r) => [r.id, r.arm.armKey]), res.rows.map((r) => [r.id, r.arm.armKey]))
   } finally { db.close() }
+})
+
+test('stableClusters: сырые доли нормализуются в сумму 1, topArtists сохраняются', () => {
+  const state = { clusters: [], nextClusterId: 1 }
+  const out = stableClusters([
+    { share: 78.3, vec: [1, 0, 0, 0], evidence: 10, topArtists: ['UdieNnx'] },
+    { share: 31.1, vec: [0, 1, 0, 0], evidence: 5, topArtists: ['Astxr'] },
+    { share: 25.1, vec: [0, 0, 1, 0], evidence: 4, topArtists: ['MUPP'] },
+    { share: 23.4, vec: [0, 0, 0, 1], evidence: 3, topArtists: ['NCTS'] },
+  ], state, DAY)
+  const sum = out.reduce((s, c) => s + c.share, 0)
+  assert.ok(Math.abs(sum - 1) < 1e-9, 'сумма долей = 1, а не 158: ' + sum)
+  assert.ok(Math.abs(out[0].share - 78.3 / 157.9) < 1e-4)
+  assert.deepEqual(out.map((c) => c.topArtists[0]), ['UdieNnx', 'Astxr', 'MUPP', 'NCTS'])
+  assert.equal(state.clusters.reduce((s, c) => s + c.share, 0), 1, 'состояние хранит уже нормализованные доли')
+})
+
+test('policySession: один лайк остаётся активной сессией даже при пяти быстрых скипах', () => {
+  const now = 10 * DAY
+  const rows = [
+    { ts: now - 50000, track: 'ok|one', vec: [1, 0, 0, 0], artist: 'OK', title: 'One', type: 'like', weight: 2 },
+  ]
+  for (let i = 1; i <= 5; i += 1) {
+    rows.push({ ts: now - 40000 + i * 1000, track: `no|${i}`, vec: [1, 0.2, 0, 0], artist: 'No', title: 'Skip ' + i, type: 'skip', weight: -0.05, pos: 2, dur: 200, quickSkip: true })
+  }
+  const s = policySession(rows, { now })
+  assert.equal(s.strong, 1)
+  assert.equal(s.rejected, 5)
+  assert.ok(s.active, 'лайк не должен выключаться из-за серии скипов')
+  assert.ok(s.weight > 0 && s.vec)
+  assert.ok(s.steered, 'скипы мягко корректируют сессию')
+})
+
+test('planSlots: при 4 направлениях потолок топ-кластера — 45% ядра', () => {
+  const clusters = [
+    { id: 'c1', share: 0.48, vec: [1, 0, 0, 0] },
+    { id: 'c2', share: 0.20, vec: [0, 1, 0, 0] },
+    { id: 'c3', share: 0.17, vec: [0, 0, 1, 0] },
+    { id: 'c4', share: 0.15, vec: [0, 0, 0, 1] },
+  ]
+  const plan = planSlots({ limit: 24, clusters, novelty: 0.3, salt: 5, now: DAY })
+  const top = plan.quotas.find((q) => q.id === 'c1').count
+  assert.ok(top <= Math.floor(plan.nCore * 0.45), `топ ${top} из ${plan.nCore}`)
+  assert.equal(plan.quotas.reduce((s, q) => s + q.count, 0), plan.nCore)
 })

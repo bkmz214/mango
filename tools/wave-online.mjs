@@ -268,9 +268,13 @@ export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), h
  * Первые три места не трогаем (это точные попадания каталога/открывашки),
  * дальше равномерно по хвосту. Если каталога на волну не хватает — онлайн
  * добивает очередь до limit.
+ * `protect` — индексы или предикат (item, index) для слотов, которые онлайн
+ * не имеет права заменять. Волна 2.0 защищает так сессию и exploration:
+ * раньше онлайн-слоты с той же равномерной сеткой (3, 7, 11, …) вытесняли
+ * именно их, и на живом профиле от политики оставалось 0 таких слотов.
  * @returns {{results: object[], added: number}}
  */
-export function blendOnlineIntoWave(list, online, { limit = 20, share = 0.4, from = 3 } = {}) {
+export function blendOnlineIntoWave(list, online, { limit = 20, share = 0.4, from = 3, protect = null } = {}) {
   const head = Array.isArray(list) ? list.slice() : []
   const lim = Math.max(1, Math.floor(Number(limit) || head.length || 1))
   const start = Math.max(0, Math.min(lim, Math.floor(Number(from) || 0)))
@@ -297,7 +301,15 @@ export function blendOnlineIntoWave(list, online, { limit = 20, share = 0.4, fro
   // помещается в её конец (когда каталога не хватает до limit).
   const growth = Math.max(0, finalLen - result.length)
   const replaceCount = Math.max(0, items.length - growth)
-  const positions = onlineSlotPositions(result.length, replaceCount, start)
+  const keep = protectedIndexSet(protect, result)
+  let positions
+  if (!keep.size) {
+    positions = onlineSlotPositions(result.length, replaceCount, start)
+  } else {
+    const allowed = []
+    for (let i = start; i < result.length; i += 1) if (!keep.has(i)) allowed.push(i)
+    positions = spreadAllowedPositions(allowed, replaceCount)
+  }
   let used = 0
   for (const pos of positions) {
     if (used >= items.length) break
@@ -310,6 +322,39 @@ export function blendOnlineIntoWave(list, online, { limit = 20, share = 0.4, fro
     used += 1
   }
   return { results: result, added: used }
+}
+
+/** Индексы защищённых слотов из Set/массива или предиката (item, index). */
+export function protectedIndexSet(protect, list) {
+  const out = new Set()
+  if (!protect) return out
+  if (typeof protect === 'function') {
+    for (let i = 0; i < list.length; i += 1) if (protect(list[i], i)) out.add(i)
+    return out
+  }
+  for (const p of protect) {
+    const n = Number(p)
+    if (Number.isInteger(n) && n >= 0) out.add(n)
+  }
+  return out
+}
+
+/** Равномерно раздать count слотов по разрешённым позициям (первая — allowed[0]). */
+export function spreadAllowedPositions(allowed, count) {
+  const n = Math.min(Math.max(0, Math.floor(Number(count) || 0)), allowed.length)
+  if (!n) return []
+  const out = []
+  const seen = new Set()
+  for (let i = 0; i < n; i += 1) {
+    let idx = Math.floor((i * allowed.length) / n)
+    idx = Math.min(allowed.length - 1, Math.max(0, idx))
+    while (seen.has(idx) && idx < allowed.length - 1) idx += 1
+    while (seen.has(idx) && idx > 0) idx -= 1
+    if (seen.has(idx)) continue
+    seen.add(idx)
+    out.push(allowed[idx])
+  }
+  return out.sort((a, b) => a - b)
 }
 
 /** Позиции для онлайн-треков: с индекса from и равномерно до конца очереди. */

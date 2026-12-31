@@ -521,8 +521,20 @@ export function playlistDirections(rows = []) {
   const { centers } = clusterVectors(sample, Math.min(4, Math.floor(sample.length / 4)));
   const counts = new Uint32Array(centers.length);
   const weights = new Float64Array(centers.length);
-  assignToCenters(rows, centers).forEach((c, i) => { counts[c]++; weights[c] += rows[i].weight; });
-  const profiles = centers.map((vec, i) => ({vec, share:weights[i]})).filter((p, i) => counts[i] >= 3 && p.share > 0);
+  const artists = Array.from({ length: centers.length }, () => new Map());
+  const assign = assignToCenters(rows, centers);
+  assign.forEach((c, i) => {
+    const w = Math.abs(Number(rows[i].weight) || 0) || 1;
+    counts[c]++;
+    weights[c] += rows[i].weight;
+    if (rows[i].artist) artists[c].set(rows[i].artist, (artists[c].get(rows[i].artist) || 0) + w);
+  });
+  const total = weights.reduce((a, w) => a + Math.max(0, w), 0) || 1;
+  const profiles = centers.map((vec, i) => ({
+    vec,
+    share: Math.max(0, weights[i]) / total,
+    topArtists: [...artists[i].entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name),
+  })).filter((p, i) => counts[i] >= 3 && p.share > 0);
   return profiles.length > 1 ? profiles : null;
 }
 

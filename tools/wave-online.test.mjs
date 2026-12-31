@@ -201,3 +201,20 @@ test('onlineSlotPositions: только хвост после первых тр�
   assert.deepEqual(onlineSlotPositions(10, 0), [])
   assert.equal(onlineShare(true) > onlineShare(false), true)
 })
+
+test('blendOnlineIntoWave: protect сохраняет слоты сессии и исследования', () => {
+  const bucketAt = (i) => (i === 11 || i === 19 ? 'session' : i === 3 || i === 7 || i === 15 ? 'explore' : 'core')
+  const head = Array.from({ length: 24 }, (_, i) => ({
+    id: 'cat:' + i, artist: 'Artist' + i, title: 'T' + i, arm: { bucket: bucketAt(i), clusterId: 'c1' },
+  }))
+  const online = Array.from({ length: 5 }, (_, i) => ({ id: 'itunes:' + i, artist: 'Online' + i, title: 'O' + i }))
+  const { results, added } = blendOnlineIntoWave(head, online, {
+    limit: 24, share: 0.2, from: 3, protect: (item) => item.arm && item.arm.bucket !== 'core',
+  })
+  assert.equal(added, 5)
+  for (let i = 0; i < 24; i += 1) {
+    if (bucketAt(i) !== 'core') assert.equal(results[i].id, head[i].id, `слот ${i} (${bucketAt(i)}) защищён`)
+  }
+  assert.equal(results.filter((r) => String(r.id).startsWith('itunes:')).length, 5)
+  assert.equal(new Set(results.map((r) => r.artist + '|' + r.title)).size, 24)
+})

@@ -569,6 +569,8 @@ type Why = {
   lastPlayedDays: number | null; artistLastDays: number | null; artistDislikes: number
   // Сигналы, которые подняли трек поверх чистого косинуса: тренд, язык, граф.
   trend?: number; lang?: string; affinity?: number
+  // Wave 2.0: слот, в который трек попал (ядро направления / текущий настрой / исследование).
+  mode?: 'core' | 'session' | 'explore' | string
   text: string
 }
 import { SearchLists, thematicSongs } from './SearchLists'
@@ -6956,6 +6958,12 @@ export default function App2() {
             <b>{Math.round((whyPop.why.similarity || 0) * 100)}%</b>
           </div>
           <div className="why-bar"><i style={{ width: Math.max(2, Math.round((whyPop.why.similarity || 0) * 100)) + '%' }} /></div>
+          {whyPop.why.mode && (
+            <div className="why-row">
+              <span>Слот волны</span>
+              <b>{whyPop.why.mode === 'session' ? 'под текущий настрой' : whyPop.why.mode === 'explore' ? 'новое направление' : 'твоё направление'}</b>
+            </div>
+          )}
           {/* plays == null — истории нет (каталожный трек). Раньше попап писал
               «ни разу» и «впервые»: это было выдумкой, теперь строки просто нет. */}
           {whyPop.why.plays != null && (

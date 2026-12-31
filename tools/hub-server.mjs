@@ -1085,7 +1085,7 @@ async function handle(req, res) {
    * с «того, что у меня и так есть». Доля считается от длины выдачи, поэтому
    * догрузка на 40 треков получит вдвое больше локальных, чем волна на 20.
    */
-  async function mergeLocalIntoWave(list, { events, share, navMap, excluded = null, heardDays = RECENT_DAYS, keep = 1, taste = null }) {
+  async function mergeLocalIntoWave(list, { events, share, navMap, excluded = null, heardDays = RECENT_DAYS, keep = 1, taste = null, protect = null }) {
     const rows = Array.isArray(list) ? list : []
     if (rows.length <= keep || !(share > 0)) return { results: rows, added: 0 }
     const want = Math.round(rows.length * share)
@@ -1121,7 +1121,7 @@ async function handle(req, res) {
       // истории под рукой нет, выдумывать «ещё не играл» нельзя.
       item.why = buildWhy({ sim: c.sim, plays: null })
       return item
-    }, keep)
+    }, keep, { protect })
   }
 
   /**
@@ -6186,7 +6186,12 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     collection.matched >= 2 * behaviorEvidence && collection.axis.some(Boolean)
   if (usePersonalCollection) {
     profile = { ...profile, vec: collection.axis, evidence: collection.matched }
-    multi = playlistDirections(collection.anchors)
+    // Wave 2.0: при накопленной истории слушания направления строятся по
+    // реальным прослушиваниям, а не заменяются плейлист-кластерами. Плейлисты
+    // остаются осью профиля и бонусом открытий; при слабой истории (онбординг,
+    // новый профиль) коллекция по-прежнему ведёт волну.
+    const keepListening = Boolean(opts.personalPolicy && behaviorEvidence >= 8 && Array.isArray(multi) && multi.length > 1)
+    if (!keepListening) multi = playlistDirections(collection.anchors)
     prior = null
   }
   // Коллекция могла перезаписать профиль и направления уже после сессии —
@@ -7587,6 +7592,10 @@ if (url.pathname === '/wave') {
       return index < 0 ? list.length : index
     }
     let localAdded = 0
+    const isPolicyProtected = row => Boolean(row && row.arm &&
+      (row.arm.bucket === 'explore' || row.arm.bucket === 'session'))
+    const isNotOnlineReplaceable = row => Boolean(row && row.arm &&
+      (row.arm.bucket === 'explore' || row.arm.bucket === 'session' || row.arm.bucket === 'local'))
     if (scope === 'all' && !onboarding) {
       try {
         // Доля считается от видимой части, а не от всей порции: при догрузке
@@ -7595,7 +7604,7 @@ if (url.pathname === '/wave') {
         const head = waveList.slice(0, limit)
         const tail = waveList.slice(limit)
         const merged = await mergeLocalIntoWave(head, { events, share: waveLocalShare(url), navMap, excluded,
-          keep: Math.max(1, openingSize(head)), taste: ladder.meta.taste })
+          keep: Math.max(1, openingSize(head)), taste: ladder.meta.taste, protect: isPolicyProtected })
         waveList = merged.results.concat(tail)
         localAdded = merged.added
       } catch { /* локальный пул недоступен — волна остаётся каталоговой */ }
@@ -7654,7 +7663,8 @@ if (url.pathname === '/wave') {
           const externalPicked = (await externalPromise).filter((item) => autoLangOk(item) && !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
           const allPicked = externalPicked.length ? [...externalPicked, ...picked] : picked
           if (allPicked.length) {
-            const merged = blendOnlineIntoWave(waveList, allPicked, { limit, share, from: seedOnline || !weakTaste ? 3 : 0 })
+            const merged = blendOnlineIntoWave(waveList, allPicked, { limit, share, from: seedOnline || !weakTaste ? 3 : 0,
+              protect: isNotOnlineReplaceable })
             waveList = merged.results
             onlineAdded = merged.added
           }

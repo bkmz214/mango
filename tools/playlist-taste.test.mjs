@@ -19,6 +19,8 @@ test('first Wave keeps both playlist directions ahead of the averaged decoys', a
   const baseline = rankMatrix(matrix,options)
   assert.ok(baseline.filter(t=>t.id>40).length>10)
   const profiles = playlistDirections(taste.anchors)
+  assert.ok(Math.abs(profiles.reduce((sum, p) => sum + p.share, 0) - 1) < 1e-9, 'доли направлений — доли 0..1')
+  assert.ok(profiles.every((p) => p.topArtists && p.topArtists.length > 0), 'у направления есть артисты')
   const result = rankMatrix(matrix,{...options,profiles,minSimilarity:.8})
   assert.equal(result.length,20)
   assert.equal(new Set(result.map(t=>t.id)).size,20)
