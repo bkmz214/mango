@@ -4,6 +4,7 @@ import {
   buildTasteFilter, trackRegion, tasteFilterPenalty, tasteFilterBlocks,
   learnedGenrePenalties, artistCooldowns, artistCooldownPenalties,
   skippedArtistCooldowns, ARTIST_SKIP_COOLDOWN,
+  positiveOtherTaste,
   REGION_PENALTY, ARTIST_COOLDOWN_PENALTY,
 } from './taste-guards.mjs'
 import { artistGroupKey } from './artist-affinity.mjs'
@@ -159,4 +160,36 @@ test('cooldown артиста по скипам: 2 разных трека за 
   const later = NOW + 13 * HOUR
   assert.equal(skippedArtistCooldowns(events, { now: later }).has(artistGroupKey('Dan Korshunov')), false)
   assert.equal(ARTIST_SKIP_COOLDOWN.cooldownHours, 12)
+})
+
+test('скипы учат конкретный стиль (тег), а не широкий Electronic', () => {
+  const rows = [
+    { id: 1, artist: 'Hardstyle Demon', title: 'Loud', genre: 'Electronic', tag: 'hardstyle' },
+    { id: 2, artist: 'Phonk Kid', title: 'Drive', genre: 'Electronic', tag: 'phonk' },
+  ]
+  const skips = [1, 2].map((i) => ({ type: 'skip', artist: 'Hardstyle Demon', title: 'Loud', catalogId: 1, ts: NOW - i * HOUR, ratio: 0.05, dur: 180 }))
+  const pen = learnedGenrePenalties(skips, rows, { now: NOW })
+  assert.ok((pen.get('hardstyle') || 0) > 0, 'два скипа хардстайла штрафуют тег hardstyle')
+  assert.equal(pen.get('electronic') || 0, 0, 'любимый phonk в том же Electronic не должен страдать')
+  assert.equal(learnedGenrePenalties([{ ...skips[0], ts: NOW - 40 * DAY }], rows, { now: NOW }).size, 0, 'старые скипы не копятся вечно')
+  const filter = { genrePenalties: pen, confident: false, allowed: new Set() }
+  assert.ok(tasteFilterPenalty(filter, rows[0]) > 0, 'штраф применяется к треку с genre Electronic и tag hardstyle')
+  assert.equal(tasteFilterPenalty(filter, rows[1]), 0, 'трек того же жанра с тегом phonk не штрафуется')
+})
+
+test('positiveOtherTaste: не-доминирующий язык остаётся доступен только в реально любимых стилях', () => {
+  const rows = [
+    { id: 1, artist: 'Hardstyle Demon', title: 'Loud', genre: 'Dance', tag: 'hardstyle' },
+    { id: 2, artist: 'Random English', title: 'Pop', genre: 'Pop', tag: 'pop' },
+  ]
+  const events = [
+    { type: 'finish', artist: 'Hardstyle Demon', title: 'Loud', ts: NOW - HOUR, pos: 180, dur: 180 },
+    { type: 'skip', artist: 'Random English', title: 'Pop', ts: NOW - 2 * HOUR, ratio: 0.05, dur: 180 },
+    { type: 'finish', artist: 'Кино', title: 'Группа крови', ts: NOW - 3 * HOUR, pos: 200, dur: 200 },
+  ]
+  const allow = positiveOtherTaste(events, rows, 'ru', { now: NOW })
+  assert.ok(allow.tags.has('hardstyle'))
+  assert.ok(!allow.tags.has('pop'), 'скипнутый стиль не становится исключением')
+  assert.ok(allow.artists.has(artistGroupKey('Hardstyle Demon')))
+  assert.ok(!allow.artists.has(artistGroupKey('Кино')), 'доминирующий язык не нуждается в исключении')
 })

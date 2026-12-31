@@ -11,6 +11,7 @@ import {
   langBonus,
   topLangs,
   langLabel,
+  dominantLang,
   LANG_MAX_BOOST,
   LANG_BONUS_MAX,
   LANG_DEAD_ZONE,
@@ -230,4 +231,13 @@ test('langPenalty: штраф не больше потолка буста и н�
 
 test('langPenalty и langBonus одного масштаба: дизлайк не сильнее буста', () => {
   assert.equal(Math.abs(langPenalty(LANG_DISLIKE_MULT)), langBonus(LANG_MAX_BOOST));
+});
+
+test('dominantLang: только подавляющий язык становится авто-языком волны', () => {
+  const ru = new Map([['ru', 8], ['en', 1]]);
+  assert.equal(dominantLang(ru), 'ru', '89% русского — язык определён автоматически');
+  assert.equal(dominantLang(new Map([['ru', 6], ['en', 4]])), '', 'смесь 60/40 остаётся смешанной');
+  assert.equal(dominantLang(new Map([['ru', 2]])), '', 'двух треков недостаточно для вывода');
+  assert.equal(dominantLang(new Map([['en', 10]])), 'en', 'правило симметрично для английского');
+  assert.equal(dominantLang(new Map()), '');
 });

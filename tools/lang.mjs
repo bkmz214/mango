@@ -266,3 +266,29 @@ export function topLangs(profile, limit = 3) {
     .slice(0, Math.max(1, limit))
     .map(([lang, share]) => ({ lang, label: langLabel(lang), share: Math.round(share * 1000) / 1000 }))
 }
+
+/**
+ * Автоматически понятый язык слушателя: тот, на котором он реально слушает
+ * подавляющую часть музыки. Это не настройка, а вывод из истории.
+ *
+ * Порог 0.8: «слушаю только русское» даёт 1.0 и фиксирует язык, а «русское,
+ * бывает хардстайл и фонк» (например 70/30) остаётся смешанным — там работает
+ * обычный пропорциональный подъём. Вес меньше 4 (два-три случайных трека) не
+ * считается уверенным сигналом. Любимые не-русские стили не отрезаются: их
+ * возвращает positiveOtherTaste как исключения.
+ */
+export const AUTO_LANG_MIN_SHARE = 0.8
+export const AUTO_LANG_MIN_WEIGHT = 4
+
+export function dominantLang(profile, { minShare = AUTO_LANG_MIN_SHARE, minWeight = AUTO_LANG_MIN_WEIGHT } = {}) {
+  const entries = [...(profile instanceof Map ? profile.entries() : Object.entries(profile || {}))]
+    .filter(([, w]) => Number(w) > 0)
+  let total = 0
+  for (const [, w] of entries) total += Number(w)
+  if (total < minWeight) return ''
+  const shares = langShares(profile)
+  let best = ''
+  let share = 0
+  for (const [lang, s] of shares) if (s > share) { best = lang; share = s }
+  return best && share >= minShare ? best : ''
+}

@@ -82,6 +82,25 @@ test('buildTasteSeeds: положительная история важнее о
   assert.equal(seeds[0].source, 'history', 'история идёт первой, чтобы онлайн брал именно её')
 })
 
+test('buildTasteSeeds: свежие скачивания ведут онлайн-радио даже без прослушиваний', () => {
+  const now = 1_800_000_000_000
+  const seeds = buildTasteSeeds({
+    now,
+    choice: { artists: ['НЕ ТОТ АРТИСТ'], tags: [] },
+    events: [],
+    downloads: [
+      { artist: 'SHADXWBXRN', title: 'GUNSHOT', ts: now - 1000 },
+      { artist: 'Hardstyle Hero', title: 'Loud', ts: now - 2000 },
+      { artist: 'Old Download', title: 'Gone', ts: now - 200 * 86400000 },
+    ],
+  })
+  const values = seeds.filter((s) => s.kind === 'artist').map((s) => s.value)
+  assert.ok(values.includes('SHADXWBXRN'))
+  assert.ok(values.includes('Hardstyle Hero'))
+  assert.ok(!values.includes('Old Download'), 'скачивания старше 90 дней не считаются')
+  assert.equal(seeds[0].source, 'history', 'скачанное идёт в историю и впереди онбординга')
+})
+
 test('fetchArtistRadio: свои треки + похожие артисты, без мусора и коротких', async () => {
   const calls = []
   const deps = {

@@ -62,7 +62,7 @@ export function splitArtistName(name) {
  * Затравки вкуса: артисты онбординга и истории + выбранные стили.
  * @returns {{kind:'artist'|'style', value:string, weight:number, source:string}[]}
  */
-export function buildTasteSeeds({ choice, events = [], now = Date.now(), limit = 12 } = {}) {
+export function buildTasteSeeds({ choice, events = [], downloads = [], now = Date.now(), limit = 12 } = {}) {
   const artists = []
   const styles = []
   const history = []
@@ -93,6 +93,20 @@ export function buildTasteSeeds({ choice, events = [], now = Date.now(), limit =
     names.set(key, canonicalArtist(e.artist))
     if (w > 0) pos.set(key, (pos.get(key) || 0) + w)
     else neg.set(key, (neg.get(key) || 0) + Math.abs(w))
+  }
+  // Скачанное — явный выбор: человек сам сохранил трек, даже если ещё не
+  // дослушал его в приложении. Артисты свежих скачиваний идут в историю с
+  // весом лайка и тем же затуханием, иначе новая волна узнаёт о них только
+  // после нескольких прослушиваний.
+  for (const d of downloads || []) {
+    if (!d || !d.artist || !d.title) continue
+    const ts = Number(d.ts)
+    const age = Math.max(0, now - (Number.isFinite(ts) ? ts : now))
+    if (age > 90 * DAY) continue
+    const key = normArtist(d.artist)
+    if (!key) continue
+    names.set(key, canonicalArtist(d.artist))
+    pos.set(key, (pos.get(key) || 0) + 2 / (1 + age / (30 * DAY)))
   }
   const top = [...pos.keys()]
     .map((key) => ({ key, net: (pos.get(key) || 0) - (neg.get(key) || 0) }))

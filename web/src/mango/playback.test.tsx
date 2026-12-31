@@ -1573,7 +1573,7 @@ it('downloadIdOf выбирает правильный ID источника д�
   expect(downloadIdOf({ key: 'ym:456', ymId: '456', title: 'T', artist: 'A' })).toBe('ym:456')
   expect(downloadIdOf({ key: 's:42', songId: '42', title: 'T', artist: 'A' })).toBe('')
   expect(downloadIdOf({ key: 'yt:Ab12_Cd-345', title: 'T', artist: 'A' })).toBe('yt:Ab12_Cd-345')
-  expect(downloadIdOf({ key: 'cat:777', title: 'T', artist: 'A' })).toBe('777')
+  expect(downloadIdOf({ key: 'cat:777', title: 'T', artist: 'A' })).toBe('cat:777')
   expect(downloadIdOf({ key: 'sc:https://soundcloud.com/a/b', scUrl: 'https://soundcloud.com/a/b', title: 'T', artist: 'A' })).toContain('sc:')
 })
 

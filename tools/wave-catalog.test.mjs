@@ -542,3 +542,22 @@ test('кэш buildProfiles не путает журналы одинаковой
     assert.ok(p2.profiles[0].vec[1] > 0.9, 'профиль B не должен получить закэшированный профиль A');
   } finally { db.close(); }
 });
+
+test('языковой фильтр волны: доминирующий язык режет чужой вокал, но оставляет любимые стили-исключения', () => {
+  const db = openCatalog(':memory:');
+  try {
+    const ru = addTrack(db, 'Кино', 'Группа крови', [1, 0]);
+    const hard = addTrack(db, 'Hardstyle Demon', 'Loud', [0.95, 0.05]);
+    const pop = addTrack(db, 'Random English', 'Pop Song', [0.96, 0.04]);
+    db.prepare('UPDATE tracks SET tag = ?, genre = ? WHERE id = ?').run('hardstyle', 'Dance', hard);
+    db.prepare('UPDATE tracks SET tag = ?, genre = ? WHERE id = ?').run('pop', 'Pop', pop);
+    db.prepare('UPDATE tracks SET tag = ?, genre = ? WHERE id = ?').run('rock', 'Rock', ru);
+    const profile = { vec: [1, 0], evidence: 10 };
+    const strict = rankCatalog(db, { profile, limit: 9, langs: ['ru'] });
+    assert.deepEqual(strict.map((r) => r.id), [ru], 'без исключений только русский трек');
+    const allowed = rankCatalog(db, { profile, limit: 9, langs: ['ru'], langAllowTags: new Set(['hardstyle']) });
+    const ids = allowed.map((r) => r.id);
+    assert.ok(ids.includes(ru) && ids.includes(hard), 'русский + любимый хардстайл остаются');
+    assert.ok(!ids.includes(pop), 'чужой английский поп отрезан');
+  } finally { db.close(); }
+});

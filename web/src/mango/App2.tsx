@@ -619,7 +619,10 @@ export function downloadIdOf(item: PickItem): string {
   if (key.startsWith('sc:')) return key
   if (key.startsWith('yt:')) return key
   if (item.ytId) return 'yt:' + item.ytId
-  if (key.startsWith('cat:')) return key.slice(4)
+  // Префикс cat: обязателен: хаб по нему находит строку каталога (deezer_id
+  // или источник для поиска). Без него «cat:2132» превращался в числовой
+  // Deezer-ID 2132 и качал не тот трек / падал с «not found».
+  if (key.startsWith('cat:')) return key
   if (key.startsWith('dz:')) return key
   return item.mediaId || key
 }

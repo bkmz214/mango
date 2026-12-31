@@ -125,7 +125,43 @@ function scoreCandidate(c, wantTitle, wantArtists, wantDur) {
     const diff = Math.abs(c.duration - wantDur)
     durScore = diff <= 6 ? 1 : Math.max(0, 1 - diff / 60)
   }
-  return titleHits * 2 + artistScore * 1.5 + durScore * 1.2
+  // Канал, совпадающий с артистом, — сильный признак оригинала: у reupload'ов
+  // в названии артист тоже есть, а канал чужой. Лишние версии (slowed, reverb,
+  // sped up, remix, cover) при запросе оригинала штрафуем, иначе при пустой
+  // длительности они выигрывали по числу совпавших слов.
+  const channels = tokens(c.channel || '')
+  let channelScore = 0
+  if (wantArtists.length && channels.length) {
+    let hits = 0
+    for (const a of wantArtists) {
+      const at = tokens(a)
+      if (at.length && at.every((w) => channels.includes(w))) hits++
+    }
+    channelScore = hits / wantArtists.length
+  }
+  const extra = versionFlags(c.title).filter((f) => !versionFlags(wantTitle).includes(f))
+  const missing = versionFlags(wantTitle).filter((f) => !versionFlags(c.title).includes(f))
+  return titleHits * 2 + artistScore * 1.5 + durScore * 1.2 + channelScore * 2 - extra.length * 5 - missing.length * 5
+}
+
+/**
+ * Версия записи по названию: slowed/reverb/sped/remix/cover и т.п.
+ *
+ * Нужна, чтобы «GUNSHOT» не превращался в «Gunshot (slowed & reverb)», если у
+ * трека не указана длительность: slowed-версия ловила совпадение по словам и
+ * выигрывала у оригинала, а проверка звука потом браковала уже скачанный файл.
+ */
+export function versionFlags(text) {
+  const t = String(text || '').toLowerCase()
+  const out = []
+  if (/super[\s-]*slow|ultra[\s-]*slow|\bslow/.test(t)) out.push('slowed')
+  if (/reverb/.test(t)) out.push('reverb')
+  if (/sped[\s-]*up|speed[\s-]*up|nightcore/.test(t)) out.push('sped')
+  if (/bass[\s-]*(boost|boosted)/.test(t)) out.push('bass')
+  if (/\b(remix|rmx)\b/.test(t)) out.push('remix')
+  if (/\bcover\b/.test(t)) out.push('cover')
+  if (/\b(instrumental|karaoke|8d)\b/.test(t)) out.push('instrumental')
+  return out
 }
 
 export async function pickVideo(query, wantTitle, wantArtists, wantDur) {
@@ -162,6 +198,11 @@ export function candidateConfident(cand, wantTitle, wantArtists, wantDur) {
   const ct = tokens(cand.title)
   const tt = tokens(wantTitle)
   const titleHits = tt.length ? tt.filter((w) => ct.includes(w)).length / tt.length : 1
+  // Версия записи должна совпадать: slowed/sped/remix не подставляем под
+  // оригинал и наоборот — даже если название и длительность «в допуске».
+  const wantFlags = versionFlags(wantTitle)
+  const candFlags = versionFlags(cand.title)
+  if (candFlags.length !== wantFlags.length || candFlags.some((f) => !wantFlags.includes(f))) return false
   let artistHits = 0
   for (const a of wantArtists || []) {
     const at = tokens(a)

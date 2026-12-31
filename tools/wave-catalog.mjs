@@ -821,7 +821,7 @@ function rankWithDiscovery(m, options) {
   return capArtistRows(result, limit, perArtist)
 }
 
-function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null, artistFatigue = null, artistTuning = null, tasteFilter = null, artistCooldown = null, excluded = null, minSimilarity = null, tasteGuard = false, tasteWindows = null }) {
+function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, langAllowTags = null, langAllowArtists = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null, artistFatigue = null, artistTuning = null, tasteFilter = null, artistCooldown = null, excluded = null, minSimilarity = null, tasteGuard = false, tasteWindows = null }) {
   // Приоритетные жанры станции: квота, а не добавка к оценке.
   //
   // Почему квота. Жанры в каталоге крайне неравны: Dance — 849 треков,
@@ -848,7 +848,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       const artistCounts = new Map()
       const corePart = rankBase(m, {
         profile, profiles, prior, limit: quota + seen.size, perArtist, excludeIds, reasonWhenEmpty,
-        genres: coreList, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
+        genres: coreList, langs, langAllowTags, langAllowArtists, yearFrom, yearTo, novelty, salt, trends, trendBoost,
         langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
         affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue, artistTuning, tasteFilter, artistCooldown,
         excluded, minSimilarity, tasteGuard, tasteWindows,
@@ -865,7 +865,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       if (out.length < limit) {
         const rest = rankBase(m, {
           profile, profiles, prior, limit: limit + seen.size, perArtist, excludeIds, reasonWhenEmpty,
-          genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
+          genres, langs, langAllowTags, langAllowArtists, yearFrom, yearTo, novelty, salt, trends, trendBoost,
           langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
           affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue, artistTuning, tasteFilter, artistCooldown,
           excluded, minSimilarity, tasteGuard, tasteWindows,
@@ -921,7 +921,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       // поведения ещё мало. Вес prior задаёт blendProfiles по evidence направления:
       // накопятся события — направление само вытеснит prior (12 evidence ≈ 63%).
       const pv = prior?.vec ? blendProfiles(prior, p) : p;
-      return rankBase(m, { profile: pv, limit: size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue, artistTuning, tasteFilter, artistCooldown, excluded, minSimilarity, tasteGuard, tasteWindows });
+      return rankBase(m, { profile: pv, limit: size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, langAllowTags, langAllowArtists, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue, artistTuning, tasteFilter, artistCooldown, excluded, minSimilarity, tasteGuard, tasteWindows });
     }
     function takeFrom(part, take, bucket) {
       let added = 0;
@@ -999,10 +999,24 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
   const wantLangs = (Array.isArray(langs) ? langs : langs ? [langs] : [])
     .map((l) => String(l).trim().toLowerCase())
     .filter(Boolean)
+  // Разрешённые исключения из языкового фильтра: стили/артисты, которые
+  // человек реально дослушивает на другом языке (например, хардстайл у того,
+  // кто в основном слушает русское). Авто-язык ведёт волну, но не отрезает
+  // любимое направление только за латиницу в теге.
+  const allowTagOk = langAllowTags && langAllowTags.size
+    ? (row) => {
+        const tag = String((row && (row.tag || row.genre)) || '').trim().toLowerCase()
+        return Boolean(tag) && langAllowTags.has(tag)
+      }
+    : null
+  const allowArtistOk = langAllowArtists && langAllowArtists.size
+    ? (row) => Boolean(row && row.artist && langAllowArtists.has(artistGroupKey(row.artist)))
+    : null
   const langOk = wantLangs.length
     ? (row) => {
         const l = String(trackLang(row && row.artist, row && row.title) || '').toLowerCase()
-        return Boolean(l) && wantLangs.includes(l)
+        if (l && wantLangs.includes(l)) return true
+        return Boolean((allowTagOk && allowTagOk(row)) || (allowArtistOk && allowArtistOk(row)))
       }
     : null
   // Фильтр эр: «90-е» — это release_year в диапазоне, а не «звучит как 90-е».

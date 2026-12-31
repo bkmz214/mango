@@ -42,3 +42,15 @@ test('пустой кандидат не проходит', () => {
 test('название из одного слова совпало — пропускаем', () => {
   assert.equal(candidateConfident(C('TRUST ME', 95), 'Trust Me', [], 95), true)
 })
+
+test('оригинал не подменяется slowed/reverb версией, даже если длительность неизвестна', () => {
+  // Реальный случай GUNSHOT: у строки каталога нет duration, и slowed-версия
+  // выигрывала по словам, а проверка звука потом браковала скачанный файл.
+  assert.equal(candidateConfident(C('SHADXWBXRN - Gunshot (slowed & reverb)', 150), 'GUNSHOT', ['SHADXWBXRN'], 0), false)
+  assert.equal(candidateConfident(C('SHADXWBXRN | GUNSHOT', 138), 'GUNSHOT', ['SHADXWBXRN'], 0), true)
+})
+
+test('slowed-запрос не подменяется оригиналом', () => {
+  assert.equal(candidateConfident(C('SHADXWBXRN | GUNSHOT', 138), 'GUNSHOT (Slowed)', ['SHADXWBXRN'], 0), false)
+  assert.equal(candidateConfident(C('SHADXWBXRN - Gunshot (Slowed)', 150), 'GUNSHOT (Slowed)', ['SHADXWBXRN'], 0), true)
+})

@@ -101,11 +101,11 @@ import { embedMissing } from './catalog-embed.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
 import { countrySources, loadChart } from './chart-sources.mjs'
 import { mergeTrends, regionsLabel, DEFAULT_REGIONS, trendTitleOk } from './trending.mjs'
-import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang } from './lang.mjs'
+import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang, dominantLang } from './lang.mjs'
 import { eraStationList, ERA_STATION_MIN } from './release-year.mjs'
 import { yearProfile, yearMultipliers, catalogYearShares } from './year-signal.mjs'
 import { affinityMap, affinitySeeds, graphReserve, artistGroupKey } from './artist-affinity.mjs'
-import { buildTasteFilter, artistCooldownPenalties, tasteFilterBlocks, skippedArtistCooldowns, ARTIST_COOLDOWN_PENALTY } from './taste-guards.mjs'
+import { buildTasteFilter, artistCooldownPenalties, tasteFilterBlocks, skippedArtistCooldowns, ARTIST_COOLDOWN_PENALTY, positiveOtherTaste } from './taste-guards.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { mergeYandex, storePath as playlistStorePath } from './catalog-playlists.mjs'
 import { cachedPlaylistTaste, discoveryBonus, playlistTrackKey } from './playlist-taste.mjs'
@@ -3628,7 +3628,42 @@ const DISLIKES_FILE = path.join(path.dirname(FEATURES), 'dislikes.json')
  * покрыть тестом: вес дизлайка -2 применяют уже buildProfile/buildProfiles.
  */
 function eventsWithDislikes(events) {
-  return withManualDislikes(events || [], readDislikes())
+  return withManualDislikes([...(events || []), ...downloadEvents()], readDislikes())
+}
+
+const DOWNLOADS_FILE = path.join(DATA_DIR, 'downloads.json')
+function readDownloads() {
+  const list = readJsonList(DOWNLOADS_FILE)
+  return Array.isArray(list)
+    ? list.filter((x) => x && x.artist && x.title && Number.isFinite(Number(x.ts)))
+    : []
+}
+/**
+ * Успешное скачивание — такой же явный сигнал вкуса, как лайк: человек сам
+ * сохранил трек в библиотеку. Отдаём его в профиль синтетическим like-событием,
+ * чтобы волна учитывала скачанное сразу, а не только после прослушивания.
+ */
+function downloadEvents(now = Date.now()) {
+  const seen = new Set()
+  const out = []
+  for (const d of readDownloads()) {
+    const ts = Number(d.ts)
+    if (now - ts > 90 * 86400000) continue
+    const key = trackKey(d.artist, d.title)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ type: 'like', artist: d.artist, title: d.title, ts, download: true })
+  }
+  return out
+}
+function recordDownload(artist, title) {
+  const a = String(artist || '').replace(/\s+/g, ' ').trim()
+  const t = String(title || '').replace(/\s+/g, ' ').trim()
+  if (!a || !t) return
+  const key = trackKey(a, t)
+  const list = readDownloads().filter((x) => trackKey(x.artist, x.title) !== key)
+  list.push({ artist: a, title: t, ts: Date.now() })
+  writeJsonAtomic(DOWNLOADS_FILE, list.slice(-500))
 }
 
 function readDislikes() {
@@ -4973,7 +5008,7 @@ function topArtistsByTag(db, tag, n = 4) {
  * Возвращает артистов с весом: свои — выше, опоры стиля — чуть ниже, история — база.
  */
 function onlineSeedsForTaste(db, events, choice) {
-  const base = buildTasteSeeds({ choice, events })
+  const base = buildTasteSeeds({ choice, events, downloads: readDownloads() })
   const out = []
   const seen = new Set()
   const addArtist = (name, weight, source, style) => {
@@ -5965,6 +6000,8 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   let langMults = null
   let langs = []
   let focusLang = ''
+  let autoLangAllowTags = null
+  let autoLangAllowArtists = null
   const seedLangFocus = opts.seedVec && opts.seedLang ? String(opts.seedLang).toLowerCase() : ''
   if (seedLangFocus) {
     try {
@@ -5988,7 +6025,8 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     } catch { langMults = null; langs = [] }
   } else if (!onboarding && !noProfile && !opts.noLang) {
     try {
-      const lp = langProfile(eventsWithDislikes(events), eventWeight)
+      const tasteEvents = eventsWithDislikes(events)
+      const lp = langProfile(tasteEvents, eventWeight)
       // Сравниваем не с равномерностью, а с каталогом: человек хочет слышать язык
       // в своей доле, а каталог предлагает свою. Дефицит — и есть повод поднять.
       const matrix = matrixFor(db)
@@ -5996,6 +6034,29 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
       // Дизлайк языка опускает его ниже единицы — мягким штрафом, не фильтром.
       langMults = langMultipliers(lp, shares, { disliked: [...langDislikeSet(readDislikes())] })
       langs = topLangs(lp, 3)
+      // Автоматически понятый язык: если человек слушает подавляюще один язык
+      // (например, только русское), не пускаем в волну чужой вокал. Это не
+      // настройка, а вывод из его же прослушиваний/лайков/скачиваний.
+      // Стили, которые он реально дослушивает на другом языке (хардстайл,
+      // фонк), остаются доступны как исключения.
+      const automatic = dominantLang(lp)
+      if (automatic) {
+        const counts = statsFor(matrix).langCounts ??= (() => {
+          const out = {}
+          for (const row of matrix.meta) {
+            const l = trackLang(row.artist, row.title)
+            if (l) out[l] = (out[l] || 0) + 1
+          }
+          return out
+        })()
+        const visible = Number(opts.visible) || limit || 20
+        if ((counts[automatic] || 0) >= Math.max(3 * visible, 60)) {
+          focusLang = automatic
+          const allow = positiveOtherTaste(tasteEvents, matrix.meta, automatic)
+          autoLangAllowTags = allow.tags.size ? allow.tags : null
+          autoLangAllowArtists = allow.artists.size ? allow.artists : null
+        }
+      }
     } catch { langMults = null; langs = [] }
   }
   // Год выпуска: диапазон, в котором человек слушает, — мягкая добавка.
@@ -6146,6 +6207,8 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     // Язык — фильтр у станции и у волны по затравке (если пула хватает);
     // в персональной волне остаётся мягкой добавкой.
     langs: opts.langs || focusLang || null,
+    langAllowTags: opts.langAllowTags || autoLangAllowTags,
+    langAllowArtists: opts.langAllowArtists || autoLangAllowArtists,
     // Год выпуска — фильтр только у станции эр; в волне его нет вообще,
     // иначе «90-е» незаметно выкосили бы весь каталог.
     yearFrom: opts.yearFrom || null,
@@ -7234,8 +7297,20 @@ if (url.pathname === '/wave') {
     // внешних рекомендаций; сами плейлисты и библиотека не фильтруются.
     const skipGuard = recentlySkippedKeys(events)
     const isRecentSkip = (item) => skipGuard.has(waveKeyOf(item && item.artist, item && item.title))
+    // Автоязык для онлайн-добора: тот же вывод из поведения, что и у каталога.
+    // Заполняется ниже, когда известны personal/onboarding; до этого фильтр не активен.
+    let autoLangPolicy = null
+    const autoLangOk = (item) => {
+      if (!autoLangPolicy) return true
+      const l = trackLang(item && item.artist, item && item.title)
+      if (l && l === autoLangPolicy.lang) return true
+      if (item && item.artist && autoLangPolicy.artists.has(artistGroupKey(item.artist))) return true
+      const tags = [item && item.tag, item && item.genre, styleTagForGenre(item && item.genre)]
+        .filter(Boolean).map((x) => String(x).toLowerCase())
+      return tags.some((t) => autoLangPolicy.tags.has(t))
+    }
     const cleanOnlineBase = (list) => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
-    const cleanOnline = (list) => cleanOnlineBase(list).filter((item) => !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
+    const cleanOnline = (list) => cleanOnlineBase(list).filter((item) => autoLangOk(item) && !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
     if (seedRequested) {
       // Радио по треку не должно начинать с того же трека: косинус 1.0
       // гарантирует ему первое место, и волна выглядит как «ничего не нашлось».
@@ -7298,6 +7373,30 @@ if (url.pathname === '/wave') {
     const cleanWave = cleanOnlineBase
     const onboarding = url.searchParams.get('onboarding') === '1'
     const onboardingProfile = onboarding || personal ? readProfile(path.join(DATA_DIR, 'taste-onboarding.json')) : null
+    if (personal && !onboarding) {
+      try {
+        const cat = getCatalog()
+        if (cat) {
+          const taste = eventsWithDislikes(events)
+          const automatic = dominantLang(langProfile(taste, eventWeight))
+          if (automatic) {
+            const matrix = matrixFor(cat)
+            const counts = statsFor(matrix).langCounts ??= (() => {
+              const out = {}
+              for (const row of matrix.meta) {
+                const l = trackLang(row.artist, row.title)
+                if (l) out[l] = (out[l] || 0) + 1
+              }
+              return out
+            })()
+            if ((counts[automatic] || 0) >= Math.max(3 * limit, 60)) {
+              const allow = positiveOtherTaste(taste, matrix.meta, automatic)
+              autoLangPolicy = { lang: automatic, tags: allow.tags, artists: allow.artists }
+            }
+          }
+        }
+      } catch { autoLangPolicy = null }
+    }
     if (onboarding && (!personal || !onboardingProfile?.vec)) return json(res, 200, { results: [] })
     if (onboarding) {
       const db = getCatalog()
@@ -7402,7 +7501,7 @@ if (url.pathname === '/wave') {
               seeds: seedOnline ? seedTaste : null,
               poolTarget: seedOnline ? Math.max(6, Math.ceil(limit * share) + 2) : null,
             })
-          const externalPicked = (await externalPromise).filter((item) => !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
+          const externalPicked = (await externalPromise).filter((item) => autoLangOk(item) && !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
           const allPicked = externalPicked.length ? [...externalPicked, ...picked] : picked
           if (allPicked.length) {
             const merged = blendOnlineIntoWave(waveList, allPicked, { limit, share, from: seedOnline || !weakTaste ? 3 : 0 })
@@ -9488,6 +9587,28 @@ const audsetLyricsCache = (globalThis.__audsetLyricsCache ||= new Map())
           const cur = jobs.get(id)
           if (cur) cur.log = 'обновляю библиотеку…'
           const scanned = await scanLibrary()
+          if (scanned) {
+            // Скан обновил библиотеку, но кэш карты Navidrome живёт 10 минут.
+            // Сбрасываем его, находим скачанный трек и сразу считаем вектор:
+            // иначе скачанное не попадает в профиль вкуса и локальные слоты
+            // волны до первого прослушивания или фонового тика раз в минуту.
+            try {
+              ndCache.at = 0
+              ndCache.pending = null
+              ndCache.map = null
+              const map = await navidromeSongMap(4000)
+              let songId = navSongIdOf(meta.artist, meta.title, map)
+              if (!songId) {
+                const wantA = normStr(String(meta.artist || '').split(',')[0] || '')
+                const wantT = normStr(meta.title || '')
+                const hit = (ndCache.songs || []).find((s) => normStr(s.title) === wantT && normStr(String(s.artist || '').split(',')[0]) === wantA)
+                songId = hit ? normalizeSongId(hit.id) : ''
+              }
+              if (songId) await warmLibraryVector(songId, meta.artist, meta.title)
+            } catch (e) { console.error('download vector warm:', String((e && e.message) || e)) }
+          }
+          // Скачивание — явный выбор вкуса, даже если прослушивания ещё не было.
+          recordDownload(meta.artist, meta.title)
           const j = jobs.get(id)
           if (j) { j.status = 'done'; j.log = scanned ? 'готово' : 'готово (библиотека обновится позже)' }
         } catch (e) {

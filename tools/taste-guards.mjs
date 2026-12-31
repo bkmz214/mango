@@ -122,21 +122,28 @@ function rowFor(index, artist, title, catalogId = null) {
 const genreKey = (g) => String(g || '').trim().toLowerCase()
 
 /**
- * Жанры, которые человек стабильно пропускает. Порог намеренно высокий:
- * 3+ негативных события и перевес над позитивом, иначе случайный скип
- * превращал бы жанр в запрет.
+ * Стили/жанры, которые человек стабильно пропускает: 2+ негативных события
+ * за последние 30 дней и перевес над позитивом, иначе случайный скип
+ * превращал бы стиль в запрет; старые скипы не копятся вечно. Ключ — тег
+ * (hardstyle/phonk), а не широкий genre (Electronic).
  */
-export function learnedGenrePenalties(events = [], catalogRows = [], { minNeg = 3, minShare = 0.6, max = GENRE_PENALTY_MAX } = {}) {
+export function learnedGenrePenalties(events = [], catalogRows = [], { minNeg = 2, minShare = 0.6, max = GENRE_PENALTY_MAX, now = Date.now(), windowDays = 30 } = {}) {
   const index = catalogIndex(catalogRows)
   const stats = new Map()
+  const cutoff = windowDays > 0 ? now - windowDays * 86400000 : -Infinity
   for (const ev of Array.isArray(events) ? events : []) {
     if (!ev || ev.preview || ev.technical) continue
+    const ts = Number(ev.ts)
+    if (Number.isFinite(ts) && ts < cutoff) continue
     const w = eventWeight(ev)
     if (!w) continue
     if (w < 0 && ev.type !== 'skip' && !(ev.type === 'dislike' && ev.title)) continue
     const row = rowFor(index, ev.artist, ev.title, ev.catalogId || (String(ev.key || '').startsWith('cat:') ? String(ev.key).slice(4) : null))
     if (!row) continue
-    const key = genreKey(row.genre || row.tag)
+    // Стилевой тег важнее широкого жанра: у hardstyle/phonk/hardtekk тег
+    // «hardstyle», а genre — общий Electronic/Dance. Раньше скипы хардстайла
+    // штрафовали весь Electronic, а конкретный стиль не выучивался вовсе.
+    const key = genreKey(row.tag || row.genre)
     if (!key || key === 'unknown' || key === 'other' || key === 'music') continue
     let s = stats.get(key)
     if (!s) { s = { pos: 0, neg: 0, negCount: 0 }; stats.set(key, s) }
@@ -239,16 +246,54 @@ export function buildTasteFilter({ events = [], choice = null, playlists = [], c
     weights,
     total,
     penalty: REGION_PENALTY,
-    genrePenalties: learnedGenrePenalties(events, catalogRows),
+    genrePenalties: learnedGenrePenalties(events, catalogRows, { now }),
   }
+}
+
+/**
+ * Стили и артисты, которые человек реально дослушивает/лайкает, но на другом
+ * языке. Нужно, чтобы авто-язык не отрезал любимый хардстайл у того, кто в
+ * основном слушает русское: доминирующий язык ведёт волну, а позитивные
+ * исключения остаются доступны.
+ */
+export function positiveOtherTaste(events = [], catalogRows = [], dominant = '', { weightFn = eventWeight, now = Date.now(), windowDays = 90 } = {}) {
+  const index = catalogIndex(catalogRows)
+  const tags = new Set()
+  const artists = new Set()
+  const want = String(dominant || '').toLowerCase()
+  if (!want) return { tags, artists }
+  const cutoff = now - windowDays * 86400000
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (!ev || ev.preview || ev.technical) continue
+    const ts = Number(ev.ts)
+    if (Number.isFinite(ts) && ts < cutoff) continue
+    const w = Number(weightFn(ev)) || 0
+    if (!(w > 0)) continue
+    const lang = trackLang(ev.artist, ev.title)
+    if (!lang || lang === want) continue
+    const row = rowFor(index, ev.artist, ev.title, ev.catalogId || (String(ev.key || '').startsWith('cat:') ? String(ev.key).slice(4) : null))
+    const tag = genreKey((row && (row.tag || row.genre)) || '')
+    if (tag) tags.add(tag)
+    const ag = artistGroupKey(ev.artist)
+    if (ag) artists.add(ag)
+  }
+  return { tags, artists }
 }
 
 /** Штраф к оценке каталожного трека (0 — не трогать). */
 export function tasteFilterPenalty(filter, track = {}) {
   if (!filter) return 0
   let penalty = 0
-  const genre = genreKey(track.genre || track.tag)
-  if (genre && filter.genrePenalties?.size) penalty += filter.genrePenalties.get(genre) || 0
+  // Штрафы учатся по тегу (hardstyle, phonk), а genre у таких треков общий
+  // Electronic/Dance. Проверяем оба ключа и складываем, не превышая потолок:
+  // иначе скип хардстайла снова бил бы по всему Electronic или не бил вовсе.
+  if (filter.genrePenalties?.size) {
+    const tag = genreKey(track.tag)
+    const genre = genreKey(track.genre)
+    let learned = (tag && filter.genrePenalties.get(tag)) || 0
+    if (genre && genre !== tag) learned += filter.genrePenalties.get(genre) || 0
+    if (learned > 0) penalty += Math.min(GENRE_PENALTY_MAX, learned)
+  }
   if (filter.confident) {
     const region = trackRegion(track)
     if (region && !filter.allowed.has(region)) penalty += filter.penalty || REGION_PENALTY
