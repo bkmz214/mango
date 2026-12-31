@@ -117,7 +117,7 @@ test('first 20 use the imported taste even after a different listening history',
       throw Error('Hub did not start: ' + stderr)
     })()
     const wave = async () => {
-      const res = await fetch(`http://127.0.0.1:${port}/wave?onboarding=1&limit=20&novelty=0&salt=42`, { signal: AbortSignal.timeout(6000) })
+      const res = await fetch(`http://127.0.0.1:${port}/wave?online=0&onboarding=1&limit=20&novelty=0&salt=42`, { signal: AbortSignal.timeout(6000) })
       assert.equal(res.status, 200)
       const reply = await res.json()
       assert.equal(reply.results.length, 20, JSON.stringify(reply))
@@ -132,12 +132,12 @@ test('first 20 use the imported taste even after a different listening history',
         'use a local file only for a unique compatible recording')
     }
     for (const onboarding of [false, true]) {
-      const params = new URLSearchParams({ limit: '4', novelty: '0', salt: '42', local: '0' })
+      const params = new URLSearchParams({ limit: '4', novelty: '0', salt: '42', local: '0', online: '0' })
       if (onboarding) params.set('onboarding', '1')
       for (let group = 0; group < ids.length; group++) {
         for (let i = group === 0 ? 4 : 0; i < ids[group].length; i++) params.append('exclude', `Fixture ${group}-${i}|Song ${group}-${i}`)
       }
-      const checked = await (await fetch(`http://127.0.0.1:${port}/wave?${params}`, { signal: AbortSignal.timeout(6000) })).json()
+      const checked = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&${params}`, { signal: AbortSignal.timeout(6000) })).json()
       assert.deepEqual(checked.results.map(row => row.id).sort(), ids[0].slice(0, 4).map(id => `cat:${id}`).sort())
       checked.results.forEach(assertRecordingMatch)
     }
@@ -173,7 +173,7 @@ test('first 20 use the imported taste even after a different listening history',
       ts: Date.now() - 20 * 86400000 + i * 60000 }))
     fs.writeFileSync(path.join(data, 'listen.json'), JSON.stringify({ v: 2, events: old }))
     assert.deepEqual(await wave(), first)
-    const ordinary = await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=0&salt=42&local=0`, { signal: AbortSignal.timeout(6000) })
+    const ordinary = await fetch(`http://127.0.0.1:${port}/wave?online=0&limit=20&novelty=0&salt=42&local=0`, { signal: AbortSignal.timeout(6000) })
     assert.equal(ordinary.status, 200)
     const next = (await ordinary.json()).results
     assert.equal(next.length, 20)
@@ -184,7 +184,7 @@ test('first 20 use the imported taste even after a different listening history',
     const profileFile = path.join(data, 'taste-onboarding.json')
     const saved = JSON.parse(fs.readFileSync(profileFile, 'utf8'))
     fs.writeFileSync(profileFile, JSON.stringify({ ...saved, ts: Math.floor((Date.now() - 30 * 86400000) / 1000) }))
-    const learned = await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=0&salt=42&local=0`, { signal: AbortSignal.timeout(6000) })
+    const learned = await fetch(`http://127.0.0.1:${port}/wave?online=0&limit=20&novelty=0&salt=42&local=0`, { signal: AbortSignal.timeout(6000) })
     assert.equal(learned.status, 200)
     assert.ok((await learned.json()).results.some(track => !tasteGroups.some(group => group.has(track.id))), 'new listening must still influence the wave')
     // A weak artist-only profile points the wrong way; the imported collection
@@ -193,15 +193,15 @@ test('first 20 use the imported taste even after a different listening history',
     fs.writeFileSync(profileFile, JSON.stringify({ ...saved, evidence: 3, artists: 1, vec: [0, 0, 1, 0] }))
     fs.writeFileSync(path.join(data, 'onboarding.json'), JSON.stringify({ artists: ['Fixture 2-0'] }))
     fs.writeFileSync(playlistFile, JSON.stringify({ playlists: [{ id: 'ym:fixture', ymSource: 'ym:fixture', tracks: known.map((id, i) => ({ id: `ym:${id}`, artist: `Fixture 0-${i}`, title: `Song 0-${i}` })) }] }))
-    const exclusions = new URLSearchParams({ onboarding: '1', limit: '20', novelty: '0', salt: '42' })
+    const exclusions = new URLSearchParams({ onboarding: '1', limit: '20', novelty: '0', salt: '42', online: '0' })
     known.forEach((_, i) => exclusions.append('exclude', `Fixture 0-${i}|Song 0-${i}`))
-    const basedOnCollection = await (await fetch(`http://127.0.0.1:${port}/wave?${exclusions}`, { signal: AbortSignal.timeout(6000) })).json()
+    const basedOnCollection = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&${exclusions}`, { signal: AbortSignal.timeout(6000) })).json()
     const newFromCollection = new Set(ids[0].slice(8).map(id => `cat:${id}`))
     assert.ok(basedOnCollection.results.filter(row => newFromCollection.has(row.id)).length >= 12,
       'first wave should use saved playlist recordings to find new tracks despite a weak unrelated artist profile')
     const mixed = [0, 1].flatMap(group => ids[group].slice(0, 8).map((id,i) => ({ id:`ym:${id}`, artist:`Fixture ${group}-${i}`, title:`Song ${group}-${i}` })))
     fs.writeFileSync(playlistFile, JSON.stringify({ playlists:[{id:'ym:mixed',ymSource:'ym:mixed',tracks:mixed}] }))
-    const mixedWave = await (await fetch(`http://127.0.0.1:${port}/wave?onboarding=1&limit=20&novelty=0&salt=42`, { signal: AbortSignal.timeout(6000) })).json()
+    const mixedWave = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&onboarding=1&limit=20&novelty=0&salt=42`, { signal: AbortSignal.timeout(6000) })).json()
     const top = mixedWave.results.slice(0, 20)
     const savedNames = new Set(mixed.map(t=>t.title))
     assert.equal(top.length, 20)
@@ -217,7 +217,7 @@ test('first 20 use the imported taste even after a different listening history',
     const openings = []
     const tails = []
     for (const salt of [42,70,99]) {
-      const reply = await (await fetch(`http://127.0.0.1:${port}/wave?onboarding=1&limit=20&novelty=1&salt=${salt}`, { signal: AbortSignal.timeout(6000) })).json()
+      const reply = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&onboarding=1&limit=20&novelty=1&salt=${salt}`, { signal: AbortSignal.timeout(6000) })).json()
       assert.equal(reply.results.length,20)
       const head = reply.results.slice(0,3)
       assert.ok(head.every(t=>tasteGroups.some(group=>group.has(t.id))), 'novelty must not put averaged decoys in the opening')
@@ -228,7 +228,7 @@ test('first 20 use the imported taste even after a different listening history',
     assert.equal(new Set(openings).size, 1, 'novelty must not shuffle the close opening')
     assert.ok(new Set(tails).size > 1, 'the rest of the batch should still vary')
     fs.writeFileSync(path.join(data, 'listen.json'), JSON.stringify({ v: 2, events: [] }))
-    const fromPlaylist = await (await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=1&salt=42&local=0`, { signal: AbortSignal.timeout(6000) })).json()
+    const fromPlaylist = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&limit=20&novelty=1&salt=42&local=0`, { signal: AbortSignal.timeout(6000) })).json()
     const ordinaryHead = fromPlaylist.results.slice(0,3)
     assert.equal(ordinaryHead.length,3)
     assert.ok(ordinaryHead.every(t=>!savedNames.has(t.title) && tasteGroups.some(group=>group.has(t.id))),
@@ -237,33 +237,33 @@ test('first 20 use the imported taste even after a different listening history',
     assert.equal(fromPlaylist.results.length,20)
     assert.ok(fromPlaylist.results.every(t=>!savedNames.has(t.title) && tasteGroups.some(group=>group.has(t.id))),
       'the ordinary queue must still use the same taste after the opening')
-    const withLocal = await (await fetch(`http://127.0.0.1:${port}/wave?limit=20&novelty=1&salt=42&local=0.25`, { signal: AbortSignal.timeout(6000) })).json()
+    const withLocal = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&limit=20&novelty=1&salt=42&local=0.25`, { signal: AbortSignal.timeout(6000) })).json()
     assert.deepEqual(withLocal.results.filter(t=>t.source==='local').map(t=>t.songId),['LibraryFixture_near'],
       'allow sound-checked local discoveries but reject a local recording outside the same taste')
-    const more = new URLSearchParams({limit:'12',novelty:'1',salt:'99',local:'0',previous:JSON.stringify(['Fixture 1-8','Song 1-8'])})
+    const more = new URLSearchParams({limit:'12',novelty:'1',salt:'99',local:'0',online:'0',previous:JSON.stringify(['Fixture 1-8','Song 1-8'])})
     // Exhaust one direction entirely, but leave enough neighbours in the other.
     for (let i=0;i<28;i++) more.append('exclude',`Fixture 0-${i}|Song 0-${i}`)
     for (const t of fromPlaylist.results) more.append('exclude',`${t.artist}|${t.title}`)
-    const nextBatch = await (await fetch(`http://127.0.0.1:${port}/wave?${more}`, { signal: AbortSignal.timeout(6000) })).json()
+    const nextBatch = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&${more}`, { signal: AbortSignal.timeout(6000) })).json()
     const unavailable = new Set([...savedNames,...fromPlaylist.results.map(t=>t.title)])
     const available = ids[1].slice(8).filter((_,i)=>!unavailable.has(`Song 1-${i+8}`))
     assert.equal(nextBatch.results.length,Math.min(12,available.length))
     assert.ok(nextBatch.results.every(t=>tasteGroups[1].has(t.id) && !unavailable.has(t.title)),
       'top-up must use the remaining taste direction, not unrelated groups, saved tracks or queued tracks')
     for (let i=0;i<28;i++) more.append('exclude',`Fixture 1-${i}|Song 1-${i}`)
-    const exhausted = await (await fetch(`http://127.0.0.1:${port}/wave?${more}`, { signal: AbortSignal.timeout(6000) })).json()
+    const exhausted = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&${more}`, { signal: AbortSignal.timeout(6000) })).json()
     assert.deepEqual(exhausted.results,[], 'do not silently replace exhausted taste with arbitrary catalog tracks')
     // A cold import can have no catalog matches and only a weak artist signal.
     // After excluding already queued songs, leave the two close candidates intact.
     fs.writeFileSync(playlistFile, JSON.stringify({ playlists: [{tracks:[{id:'ym:1',artist:'Not in catalog',title:'Unseen (Slowed)'}]}] }))
-    const sparse = new URLSearchParams({ onboarding: '1', limit: '20', novelty: '0.3', salt: '42' })
+    const sparse = new URLSearchParams({ onboarding: '1', limit: '20', novelty: '0.3', salt: '42', online: '0' })
     for (let i = 2; i < ids[2].length; i++) sparse.append('exclude', `Fixture 2-${i}|Song 2-${i}`)
-    const sparseWave = await (await fetch(`http://127.0.0.1:${port}/wave?${sparse}`, { signal: AbortSignal.timeout(6000) })).json()
+    const sparseWave = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&${sparse}`, { signal: AbortSignal.timeout(6000) })).json()
     assert.deepEqual(sparseWave.results.map(row => row.id).sort(), ids[2].slice(0, 2).map(id => `cat:${id}`).sort(),
       'a weak import must not fill the first Wave with distant recordings')
     const empty = openCatalog(path.join(data, 'catalog.db'))
     try { empty.exec('DELETE FROM vectors') } finally { empty.close() }
-    const idle = await (await fetch(`http://127.0.0.1:${port}/wave?${exclusions}`, { signal: AbortSignal.timeout(6000) })).json()
+    const idle = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&${exclusions}`, { signal: AbortSignal.timeout(6000) })).json()
     assert.equal(idle.catalogPreparing, false, 'an idle Hub with no scheduled seed must not report progress')
     assert.match(idle.error, /анализ треков/, 'the first wave should explain a stopped catalog analysis')
 

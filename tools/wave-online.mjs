@@ -232,11 +232,30 @@ export function onlineWaveItem(entry, seed, score) {
   return item
 }
 
+/** Кандидат из Яндекса: полный трек по ymId, без iTunes-превью. */
+export function yandexOnlineWaveItem(track, seed, score) {
+  const id = String(track && track.id || '')
+  if (!/^ym:\d+:\d*$/.test(id) || !track.title || !track.artist) return null
+  return {
+    id,
+    title: track.title,
+    artist: track.artist,
+    album: track.album || '',
+    cover: track.cover || '',
+    duration: Number(track.duration) || 0,
+    source: 'yandex',
+    online: true,
+    via: seed.style ? 'style' : 'artist',
+    reason: seed.style ? 'стиль: ' + (seed.label || seed.value) : 'твой артист',
+    onlineScore: Math.round(score * 1000) / 1000,
+  }
+}
+
 /**
  * Отобрать онлайн-кандидатов из пула: без недавно слышанного, без повторов
  * артиста, по убыванию оценки.
  */
-export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), heardDays = 14, skipKeys = new Set() } = {}) {
+export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), heardDays = 14, skipKeys = new Set(), salt = 0 } = {}) {
   const heard = new Set()
   for (const e of events || []) {
     if (!e || !e.artist || !e.title || e.preview) continue
@@ -244,9 +263,23 @@ export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), h
     if (ts && now - ts > heardDays * DAY) continue
     heard.add(trackKey(e.artist, e.title))
   }
-  const sorted = [...pool].sort((a, b) => (b.onlineScore || 0) - (a.onlineScore || 0) || String(a.id).localeCompare(String(b.id)))
+  // Соль меняет порядок и выборку внутри пула: «Обновить» показывает другие
+  // онлайн-треки, а не тот же топ, пока пул не выдохнется.
+  const saltSeed = Number(salt) || 0
+  const noise = (id) => {
+    let h = (saltSeed ^ 0x9e3779b9) >>> 0
+    const s = String(id || '')
+    for (let i = 0; i < s.length; i += 1) h = Math.imul(h ^ s.charCodeAt(i), 0x85ebca6b) >>> 0
+    h ^= h >>> 13
+    h = Math.imul(h, 0xc2b2ae35) >>> 0
+    h ^= h >>> 16
+    return (h >>> 0) / 4294967296
+  }
+  const rank = (item) => (Number(item.onlineScore) || 0) * (saltSeed ? 0.72 + 0.56 * noise(item.id || (item.artist + '|' + item.title)) : 1)
+  const sorted = [...pool].sort((a, b) => rank(b) - rank(a) || String(a.id).localeCompare(String(b.id)))
   const out = []
   const artists = new Set()
+  const leads = new Map()
   const keys = new Set(skipKeys || [])
   for (const item of sorted) {
     if (out.length >= limit) break
@@ -255,7 +288,14 @@ export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), h
     if (heard.has(key) || keys.has(key)) continue
     const a = normArtist(item.artist)
     if (artists.has(a)) continue
+    // Финальный capArtists режет по ведущему артисту (первому в кредите).
+    // Не набираем больше двух треков одной группы: иначе они вылетят из
+    // готовой волны, и она станет короче limit.
+    const parts = splitArtistName(String(item.artist || ''))
+    const leadKey = normArtist(parts.length > 1 ? parts[1] : parts[0] || item.artist)
+    if (leadKey && (leads.get(leadKey) || 0) >= 2) continue
     artists.add(a)
+    if (leadKey) leads.set(leadKey, (leads.get(leadKey) || 0) + 1)
     keys.add(key)
     out.push(item)
   }

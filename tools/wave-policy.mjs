@@ -620,7 +620,9 @@ export function rankPolicyWave({ db, baseOptions = {}, clusters = [], session = 
     trendBoost: 0,
     affinity: null,
     novelty: 0,
-    salt: 0,
+    // Соль передаётся и в ранжирование направлений: раньше salt влиял только
+    // на план слотов, и «Обновить» показывало те же core-треки каталога.
+    salt: Number(salt) || 0,
   }
   const run = (profile, over = {}) => {
     try {

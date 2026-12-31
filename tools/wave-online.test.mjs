@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   buildTasteSeeds, onlineSignature, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem,
-  selectOnline, blendOnlineIntoWave, onlineSlotPositions, onlineShare, splitArtistName, isHolidayTitle, canonicalArtist,
+  yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineSlotPositions, onlineShare, splitArtistName, isHolidayTitle, canonicalArtist,
 } from './wave-online.mjs'
 
 const track = (id, artist, title, extra = {}) => ({
@@ -217,4 +217,61 @@ test('blendOnlineIntoWave: protect сохраняет слоты сессии и
   }
   assert.equal(results.filter((r) => String(r.id).startsWith('itunes:')).length, 5)
   assert.equal(new Set(results.map((r) => r.artist + '|' + r.title)).size, 24)
+})
+
+test('yandexOnlineWaveItem: форма элемента волны и отказ на битых данных', () => {
+  const row = {
+    id: 'ym:139023933:36566057', artist: 'Ariis, TOKYOPHILE, MC MN', title: 'Montagem Solar Atmosfera',
+    album: 'Single', cover: 'https://avatars.yandex.net/c', duration: 134, source: 'yandex',
+  }
+  const artistSeed = yandexOnlineWaveItem(row, { value: 'Ariis', weight: 3 }, 2.3456)
+  assert.equal(artistSeed.id, 'ym:139023933:36566057')
+  assert.equal(artistSeed.source, 'yandex')
+  assert.equal(artistSeed.online, true)
+  assert.equal(artistSeed.via, 'artist')
+  assert.equal(artistSeed.reason, 'твой артист')
+  assert.equal(artistSeed.cover, 'https://avatars.yandex.net/c')
+  assert.equal(artistSeed.duration, 134)
+  assert.equal(artistSeed.onlineScore, 2.346)
+  assert.equal('preview' in artistSeed, false)
+  const styleSeed = yandexOnlineWaveItem(row, { value: 'phonk', weight: 1, style: 'phonk', label: 'Фонк' }, 1)
+  assert.equal(styleSeed.via, 'style')
+  assert.equal(styleSeed.reason, 'стиль: Фонк')
+  assert.equal(yandexOnlineWaveItem({ ...row, id: 'cat:1' }, { value: 'A' }, 1), null)
+  assert.equal(yandexOnlineWaveItem({ ...row, title: '' }, { value: 'A' }, 1), null)
+  assert.equal(yandexOnlineWaveItem({ ...row, artist: '' }, { value: 'A' }, 1), null)
+  assert.equal(yandexOnlineWaveItem(null, { value: 'A' }, 1), null)
+})
+
+test('selectOnline: salt перемешивает выборку из пула, один и тот же salt воспроизводим', () => {
+  const now = 1_800_000_000_000
+  const pool = Array.from({ length: 14 }, (_, i) => {
+    const n = 14 - i
+    const artist = 'Artist' + i
+    return yandexOnlineWaveItem({ id: 'ym:' + (1000 + i) + ':' + (2000 + i), artist, title: 'Track ' + i, duration: 180 },
+      { value: artist, weight: 3 }, n / 10)
+  })
+  const plain = selectOnline(pool, { limit: 6, now })
+  assert.deepEqual(plain.map((x) => x.id), ['ym:1000:2000', 'ym:1001:2001', 'ym:1002:2002', 'ym:1003:2003', 'ym:1004:2004', 'ym:1005:2005'])
+  const zero = selectOnline(pool, { limit: 6, now, salt: 0 })
+  assert.deepEqual(zero.map((x) => x.id), plain.map((x) => x.id))
+  const a1 = selectOnline(pool, { limit: 6, now, salt: 11 })
+  const a2 = selectOnline(pool, { limit: 6, now, salt: 11 })
+  const b = selectOnline(pool, { limit: 6, now, salt: 12 })
+  assert.deepEqual(a1.map((x) => x.id), a2.map((x) => x.id))
+  assert.notDeepEqual(a1.map((x) => x.id), plain.map((x) => x.id))
+  assert.notDeepEqual(a1.map((x) => x.id), b.map((x) => x.id))
+  assert.equal(new Set(a1.map((x) => x.artist)).size, a1.length)
+})
+
+test('selectOnline: не больше двух треков на ведущего артиста (как финальный capArtists)', () => {
+  const now = 1_800_000_000_000
+  const pool = [
+    { id: 'ym:1:1', artist: 'Shipu, CLOUD ZERO, NCTS', title: 'One', source: 'yandex', online: true, onlineScore: 3 },
+    { id: 'ym:2:2', artist: 'Shipu, Aethra', title: 'Two', source: 'yandex', online: true, onlineScore: 2.9 },
+    { id: 'ym:3:3', artist: 'Shipu feat. B', title: 'Three', source: 'yandex', online: true, onlineScore: 2.8 },
+    { id: 'ym:4:4', artist: 'Other', title: 'Four', source: 'yandex', online: true, onlineScore: 2 },
+  ]
+  const picked = selectOnline(pool, { limit: 10, now })
+  assert.deepEqual(picked.map((x) => x.title), ['One', 'Two', 'Four'])
 })
