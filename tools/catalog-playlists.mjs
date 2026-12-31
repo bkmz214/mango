@@ -108,8 +108,24 @@ export function addTrack(id, track, file, name) {
     ...(track.ymId ? { ymId: String(track.ymId) } : {}),
     ...(track.source ? { source: String(track.source) } : {}),
   }
-  const idx = pl.tracks.findIndex((t) => t.id === clean.id)
-  if (idx >= 0) pl.tracks[idx] = clean
+  // Повтор ищем по id, а также по паре «исполнитель + название»: тот же трек
+  // мог прийти из другого источника (каталог / YouTube / SoundCloud) с другим id.
+  const norm = (s) => String(s || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')
+  let idx = pl.tracks.findIndex((t) => t.id === clean.id)
+  let record = clean
+  if (idx < 0) {
+    const title = norm(clean.title)
+    const artist = norm(clean.artist)
+    // По названию склеиваем только онлайн-ссылки: два разных каталожных id
+    // могут законно иметь одинаковые название и исполнителя (разные издания).
+    const providerId = (id) => /^(?:yt|sc|dz|it|itunes|online):/.test(String(id || ''))
+    if (title && artist && providerId(clean.id)) {
+      idx = pl.tracks.findIndex((t) => norm(t.title) === title && norm(t.artist) === artist)
+      // Старый id сохраняем: на него могут ссылаться order и очередь плеера.
+      if (idx >= 0) record = { ...pl.tracks[idx], ...clean, id: pl.tracks[idx].id }
+    }
+  }
+  if (idx >= 0) pl.tracks[idx] = record
   else {
     pl.tracks.push(clean)
     pl.autoCoverId = clean.id
@@ -223,7 +239,17 @@ export function syncYandexPlaylists(playlists, file) {
   for (const pl of Array.isArray(playlists) ? playlists : []) {
     const sourceId = String(pl?.sourceId || '')
     if (!sourceId.startsWith('ym:') || !Array.isArray(pl?.tracks)) continue
-    const tracks = pl.tracks.map(cleanYmPlaylistTrack).filter(Boolean)
+    // В плейлисте Яндекса один и тот же трек может лежать дважды. id трека —
+    // ключ для порядка и восстановления профиля, поэтому дубли отбрасываем,
+    // сохраняя первое вхождение и исходный порядок.
+    const seenTracks = new Set()
+    const tracks = []
+    for (const raw of pl.tracks) {
+      const track = cleanYmPlaylistTrack(raw)
+      if (!track || seenTracks.has(track.id)) continue
+      seenTracks.add(track.id)
+      tracks.push(track)
+    }
     if (!tracks.length) continue
     incoming.push({ sourceId, name: String(pl.name || pl.title || 'Яндекс').trim() || 'Яндекс', tracks })
   }

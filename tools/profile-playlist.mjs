@@ -9,9 +9,13 @@ function identifier(value) {
 
 // Imported playlists use ym:<track>; search results can append :<album> or a bare colon.
 const yandex = /^ym:\d{1,20}(?::\d{0,20})?$/
+// Онлайн-треки из поиска (SoundCloud, YouTube, Deezer, iTunes) хранятся в
+// каталожной части плейлиста как провайдерные id, а не строки локального каталога.
+const provider = /^(?:yt|sc|dz|it|itunes|online):[\w.:-]{1,120}$/
+const ownRef = (value) => yandex.test(value) || provider.test(value)
 
 function trackIdentifier(value) {
-  return typeof value === 'string' && yandex.test(value) ? value : identifier(value)
+  return typeof value === 'string' && ownRef(value) ? value : identifier(value)
 }
 
 function text(value) {
@@ -22,7 +26,7 @@ function text(value) {
 function checkOrder(order) {
   if (!Array.isArray(order) || new Set(order).size !== order.length ||
       !order.every(key => typeof key === 'string' && (/^(cat|s):[\w-]{1,128}$/.test(key) ||
-        (key.startsWith('cat:') && yandex.test(key.slice(4)))))) {
+        (key.startsWith('cat:') && ownRef(key.slice(4)))))) {
     throw new Error('Некорректный порядок треков')
   }
 }
@@ -35,9 +39,18 @@ function deezerId(value) {
 }
 
 export function snapshotPlaylist(pl, catalog) {
-  const tracks = (pl.tracks ?? []).map(row => ({
-    id: trackIdentifier(row.id), artist: row.artist == null || row.artist === '' ? '' : text(row.artist), title: text(row.title),
-  }))
+  const seen = new Set()
+  const tracks = []
+  for (const row of pl.tracks ?? []) {
+    const track = {
+      id: trackIdentifier(row.id), artist: row.artist == null || row.artist === '' ? '' : text(row.artist), title: text(row.title),
+    }
+    // Старые синхронизации Яндекса сохраняли один трек дважды. Для снимка
+    // профиля id — ключ, поэтому оставляем первое вхождение.
+    if (seen.has(track.id)) continue
+    seen.add(track.id)
+    tracks.push(track)
+  }
   const ids = new Set(tracks.map(row => `cat:${row.id}`))
   if (ids.size !== tracks.length) throw new Error('Повтор идентификатора трека')
   if (catalog) {
@@ -67,8 +80,9 @@ export function matchCatalogTracks(tracks, catalog) {
     const key = `cat:${trackIdentifier(track.id)}`
     if (seen.has(key)) throw new Error('Повтор идентификатора трека')
     seen.add(key)
-    // Yandex references are provider IDs, not row numbers in the local Deezer database.
-    if (yandex.test(track.id)) {
+    // Yandex и онлайн-ссылки — провайдерные id, а не номера строк локального каталога.
+    // Они переносятся в плейлист как есть и не ищутся в таблице tracks.
+    if (ownRef(track.id)) {
       if (track.deezerId != null) throw new Error('Противоречивые источники трека')
       matches.set(key, key)
       continue

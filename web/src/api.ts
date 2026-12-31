@@ -353,7 +353,10 @@ export async function playlistSongs(id: string): Promise<Song[]> {
 
 /** Каталожный трек в плейлист — без скачивания. */
 export async function addCatalogToPlaylist(playlistId: string, track: { id: string; artist?: string; title?: string; album?: string; cover?: string; preview?: string; duration?: number; scUrl?: string; ymId?: string; source?: string }, playlistName = '') {
-  await hubCall('/catalog-playlists/' + encodeURIComponent(playlistId) + '/tracks', JSON.stringify({ track, name: playlistName }))
+  // Tauri-мост возвращает тело ответа даже при 4xx/5xx, поэтому проверяем ok сами.
+  const raw = await hubCall('/catalog-playlists/' + encodeURIComponent(playlistId) + '/tracks', JSON.stringify({ track, name: playlistName }))
+  const res = JSON.parse(raw || '{}')
+  if (res?.ok !== true) throw new Error(res?.error || 'Не удалось добавить трек в плейлист')
 }
 
 export async function removeCatalogFromPlaylist(playlistId: string, trackId: string) {

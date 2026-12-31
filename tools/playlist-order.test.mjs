@@ -74,3 +74,11 @@ test('addTrack сохраняет ссылку SoundCloud для онлайн-т
   const plain = addTrack('nd-9', { id: '77', artist: 'A', title: 'Cat' }, file)
   assert.equal('scUrl' in plain.tracks[0], false)
 })
+
+test('addTrack не дублирует тот же трек под другим id', () => {
+  const file = tmpStore()
+  addTrack('nd-10', { id: 'sc:42', artist: 'nashi', title: 'SARRA' }, file)
+  const pl = addTrack('nd-10', { id: 'yt:oZrpyzO8zuI', artist: 'nashi', title: 'SARRA' }, file)
+  assert.equal(pl.tracks.length, 1)
+  assert.equal(pl.tracks[0].id, 'sc:42')
+})

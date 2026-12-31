@@ -19,6 +19,33 @@ test('iTunes references match only the exact prefixed catalog key', t => {
   assert.equal(matchCatalogTracks(saved.tracks, db).size, 0)
 })
 
+test('снимок плейлиста переживает дубли треков из старой синхронизации', t => {
+  const db = openCatalog(':memory:')
+  t.after(() => db.close())
+  const saved = snapshotPlaylist({ id: 'p', name: 'муз', tracks: [
+    { id: 'ym:10', artist: 'A', title: 'One' },
+    { id: 'ym:11', artist: 'B', title: 'Two' },
+    { id: 'ym:10', artist: 'A', title: 'One' },
+  ] }, db)
+  assert.deepEqual(saved.tracks.map(row => row.id), ['ym:10', 'ym:11'])
+  assert.equal(matchCatalogTracks(saved.tracks, db).size, 2)
+})
+
+test('онлайн-ссылки из поиска переживают снимок и восстановление плейлиста', t => {
+  const db = openCatalog(':memory:')
+  t.after(() => db.close())
+  const pl = { id: 'p', name: 'Онлайн', tracks: [
+    { id: 'sc:42', artist: 'nashi', title: 'SARRA', scUrl: 'https://soundcloud.com/nashi/sarra' },
+    { id: 'yt:oZrpyzO8zuI', artist: 'nashi', title: 'COSMO' },
+    { id: 'itunes:1721397704', artist: 'Maskid', title: 'Sur la vitre', source: 'itunes' },
+  ], order: ['cat:sc:42', 'cat:yt:oZrpyzO8zuI', 'cat:itunes:1721397704'] }
+  const saved = JSON.parse(JSON.stringify(snapshotPlaylist(pl, db)))
+  assert.deepEqual(saved.tracks.map(row => row.id), ['sc:42', 'yt:oZrpyzO8zuI', 'itunes:1721397704'])
+  const matches = matchCatalogTracks(saved.tracks, db)
+  assert.equal(matches.size, 3)
+  assert.deepEqual(resolveOrder(saved.order, matches), ['cat:sc:42', 'cat:yt:oZrpyzO8zuI', 'cat:itunes:1721397704'])
+})
+
 test('catalog references survive renumbering but not a different recording with the same name', t => {
   const source = openCatalog(':memory:')
   const target = openCatalog(':memory:')

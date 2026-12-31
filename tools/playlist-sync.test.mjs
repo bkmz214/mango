@@ -51,3 +51,24 @@ test('syncYandexPlaylists обновляет импортированный пл
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('syncYandexPlaylists убирает дубли треков из плейлиста Яндекса', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mango-playlist-sync-dup-'))
+  const file = path.join(dir, 'catalog-playlists.json')
+  try {
+    const lists = [{ sourceId: 'ym:u:5', name: 'муз', tracks: [
+      { id: '10', artist: 'A', title: 'One', duration: 100 },
+      { id: '11', artist: 'B', title: 'Two', duration: 90 },
+      { id: '10', artist: 'A', title: 'One', duration: 100 },
+    ] }]
+    const first = syncYandexPlaylists(lists, file)
+    assert.equal(first.added, 1)
+    const pl = readStore(file).playlists.find((p) => p.ymSource === 'ym:u:5')
+    assert.deepEqual(pl.tracks.map((t) => t.id), ['ym:10', 'ym:11'])
+    const again = syncYandexPlaylists(lists, file)
+    assert.equal(again.changed, false)
+    assert.equal(again.updated, 0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -17,6 +17,8 @@ import type { RefObject } from 'react'
 
 type AudioRef = RefObject<HTMLAudioElement | null>
 export const artistNames = (s: string) => [...new Set(s.split(/\s*[,;、]\s*|\s+(?:&|feat\.?|ft\.?|featuring|×|x)\s+/i).map(x => x.trim()).filter(Boolean))]
+/** Основной исполнитель: по нему работают запрет и настройка «реже/чаще». */
+export const primaryArtist = (s: string) => artistNames(s)[0] || String(s || '').trim()
 
 function ArtistLinks({ artist, visit }: { artist: string; visit: (name: string) => void }) {
   return artistNames(artist).map((name, i, names) => (
@@ -622,7 +624,7 @@ export function downloadIdOf(item: PickItem): string {
   if (key.startsWith('yt:')) return key
   if (item.ytId) return 'yt:' + item.ytId
   const bare = key.replace(/^cat:/, '')
-  if (bare.startsWith('sc:') || bare.startsWith('yt:') || bare.startsWith('dz:')) return bare
+  if (bare.startsWith('sc:') || bare.startsWith('yt:') || bare.startsWith('dz:') || bare.startsWith('itunes:')) return bare
   // Префикс cat: обязателен: хаб по нему находит строку каталога (deezer_id
   // или источник для поиска). Без него «cat:2132» превращался в числовой
   // Deezer-ID 2132 и качал не тот трек / падал с «not found».
@@ -936,7 +938,7 @@ export function songToItem(s: Song): Item {
     // получает исходный источник — scUrl, ytId или поиск полной версии.
     if (raw.startsWith('sc:')) return { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview, source: 'soundcloud', scUrl: s.scUrl || '' }
     if (raw.startsWith('yt:')) return { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview, source: 'youtube', ytId: raw.slice(3) }
-    if (raw.startsWith('dz:') || raw.startsWith('it:')) return { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview, source: raw.startsWith('dz:') ? 'deezer' : 'itunes' }
+    if (raw.startsWith('dz:') || raw.startsWith('it:') || raw.startsWith('itunes:')) return { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview, source: raw.startsWith('dz:') ? 'deezer' : 'itunes' }
     const ymId = s.ymId || s.id.match(/^cat:ym:(\d+)$/)?.[1]
     const common = { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview }
     if (s.scUrl) return { ...common, source: 'soundcloud', scUrl: s.scUrl }
@@ -2324,7 +2326,7 @@ export default function App2() {
       const bans: string[] = []
       const langs: string[] = []
       for (const x of list) {
-        if (x.scope === 'artist') { bans.push(String(x.artist || '').toLowerCase()); continue }
+        if (x.scope === 'artist') { bans.push(primaryArtist(String(x.artist || '')).toLowerCase()); continue }
         if (x.scope === 'lang') { langs.push(String(x.lang || '').toLowerCase()); continue }
       }
       setArtistBans(bans)
@@ -3878,7 +3880,7 @@ export default function App2() {
    * клик возвращает артиста в волну.
    */
   async function toggleArtistBan(artist: string) {
-    const name = String(artist || '').trim()
+    const name = primaryArtist(artist)
     if (!name) return
     const key = name.toLowerCase()
     const on = artistBans.includes(key)
@@ -4359,22 +4361,30 @@ export default function App2() {
     const songs = await playlistSongs(from.id).catch(() => [] as Song[])
     if (!songs.length) { setNote('Копировать нечего'); return }
     setNote('Копирую ' + songs.length + ' ' + plural(songs.length, 'трек', 'трека', 'треков') + ' в «' + to.name + '»…')
-    let ok = 0
+    const target = (await playlistSongs(to.id).catch(() => [] as Song[])).slice()
+    let ok = 0, skipped = 0, failed = 0
     for (const s of songs) {
+      // Уже лежащее в целевом плейлисте не добавляем повторно.
+      if (findExistingTrack(target, { id: s.id, artist: s.artist, title: s.title })) { skipped++; continue }
       try {
         if (String(s.id || '').startsWith('cat:')) {
           await addCatalogToPlaylist(to.id, {
             id: String(s.id).slice(4), artist: s.artist, title: s.title, album: s.album,
             cover: s.cover, preview: s.preview, duration: s.duration,
+            ...(s.scUrl ? { scUrl: s.scUrl } : {}),
+            ...(s.ymId ? { ymId: s.ymId } : {}),
+            ...(s.source ? { source: s.source } : {}),
           }, to.name)
         } else {
-          await addToPlaylist(to.id, s.id)
+          const r = await addToPlaylist(to.id, s.id)
+          if ((r as { duplicate?: boolean } | undefined)?.duplicate) { skipped++; target.push(s); continue }
         }
         ok++
-      } catch { /* один трек не влез — остальные всё равно копируем */ }
+        target.push(s)
+      } catch { failed++ /* один трек не влез — остальные всё равно копируем */ }
     }
     setPls(await playlists().catch(() => pls))
-    setNote('Скопировано ' + ok + ' из ' + songs.length + ' в «' + to.name + '»')
+    setNote('Скопировано ' + ok + ' из ' + songs.length + (skipped ? ', уже было ' + skipped : '') + (failed ? ', не удалось ' + failed : '') + ' в «' + to.name + '»')
   }
 
   /** «Моя волна по плейлисту»: хаб усредняет векторы треков. */
@@ -4457,9 +4467,16 @@ export default function App2() {
           return
         }
       }
+      // Проверяем, что трек действительно появился: при сбое хаба/поиска
+      // раньше показывался успех, хотя в плейлисте ничего не было.
+      const fresh = await playlistSongs(p.id).catch(() => [] as Song[])
+      if (!findExistingTrack(fresh, { id: song.id, artist: song.artist, title: song.title })) {
+        setNote('Не удалось добавить «' + (song.title || 'трек') + '» в «' + p.name + '»')
+        return
+      }
       setCoverVer(v => v + 1)
-      if (plOpen?.id === p.id) setPlSongs(await playlistSongs(p.id))
-      setNote(song.title + ' → ' + p.name)
+      if (plOpen?.id === p.id) setPlSongs(fresh)
+      setNote('«' + (song.title || 'трек') + '» → ' + p.name)
     } catch (e) { setNote(String(e)) } finally { plAddLocks.current.delete(lock) }
   }
 
@@ -6557,9 +6574,13 @@ export default function App2() {
                       ? likedList.map(likedItem)
                       : tab === 'library' && libItems.length
                         ? libItems
-                        : queue.some(q => q.key === it.key)
-                          ? queue
-                          : [it]
+                        : tab === 'search' && visibleSearchResults.length
+                          ? visibleSearchResults.map(searchItem)
+                          : tab === 'charts' && chartItems.length
+                            ? chartItems
+                            : queue.some(q => q.key === it.key)
+                              ? queue
+                              : [it]
                   const mapped: Item[] = base.map((x) => ({ ...x, key: x.key || 'ctx:' + (x.title || '') + '|' + (x.artist || '') })) as Item[]
                   const i = mapped.findIndex((x) => (!!it.key && x.key === it.key) || (!!it.songId && x.songId === it.songId))
                   setCtxMenu(null)
@@ -6580,13 +6601,13 @@ export default function App2() {
                 )}
                 {ctxMenu.item.artist && (
                   <>
-                    <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = String(c?.item.artist || '').trim(); setCtxMenu(null); if (artist) void tuneArtist(artist, 'less') }}><ChevronDown size={15} strokeWidth={STROKE} /><span>Реже этот артист</span></button>
-                    <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = String(c?.item.artist || '').trim(); setCtxMenu(null); if (artist) void tuneArtist(artist, 'more') }}><Flame size={15} strokeWidth={STROKE} /><span>Чаще этот артист</span></button>
-                    <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = String(c?.item.artist || '').trim(); setCtxMenu(null); if (artist) void tuneArtist(artist, 'clear') }}><RotateCcw size={15} strokeWidth={STROKE} /><span>Сбросить настройку артиста</span></button>
+                    <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = primaryArtist(String(c?.item.artist || '')); setCtxMenu(null); if (artist) void tuneArtist(artist, 'less') }}><ChevronDown size={15} strokeWidth={STROKE} /><span>Реже этот артист</span></button>
+                    <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = primaryArtist(String(c?.item.artist || '')); setCtxMenu(null); if (artist) void tuneArtist(artist, 'more') }}><Flame size={15} strokeWidth={STROKE} /><span>Чаще этот артист</span></button>
+                    <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = primaryArtist(String(c?.item.artist || '')); setCtxMenu(null); if (artist) void tuneArtist(artist, 'clear') }}><RotateCcw size={15} strokeWidth={STROKE} /><span>Сбросить настройку артиста</span></button>
                   </>
                 )}
                 {ctxMenu.item.artist && (
-                  <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = String(c?.item.artist || '').trim(); if (!artist) return; setCtxMenu(null); void toggleArtistBan(artist) }}><UserX size={15} strokeWidth={STROKE} /><span>{artistBans.includes(String(ctxMenu.item.artist).toLowerCase()) ? 'Вернуть артиста' : 'Не хочу этого артиста'}</span></button>
+                  <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = primaryArtist(String(c?.item.artist || '')); if (!artist) return; setCtxMenu(null); void toggleArtistBan(artist) }}><UserX size={15} strokeWidth={STROKE} /><span>{artistBans.includes(primaryArtist(String(ctxMenu.item.artist || '')).toLowerCase()) ? 'Вернуть артиста' : 'Не хочу этого артиста'}</span></button>
                 )}
                 {ctxMenu.item.title && (
                   <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (!c) return; const it = c.item; setCtxMenu(null); void toggleAiMark({ artist: it.artist, title: it.title }) }}><Sparkles size={15} strokeWidth={STROKE} /><span>{aiKeys.has(aiKeyOf(ctxMenu.item.artist, ctxMenu.item.title)) ? 'Это не ИИ — снять пометку' : 'Пометить как ИИ'}</span></button>

@@ -178,7 +178,7 @@ it('онлайн-трек из поиска добавляется в плейл
   vi.spyOn(api,'playlists').mockResolvedValue([{id:'p1',name:'Мой плейлист',songCount:0}])
   const add=vi.spyOn(api,'addCatalogToPlaylist').mockResolvedValue(undefined)
   const addLocal=vi.spyOn(api,'addToPlaylist')
-  const songs=vi.spyOn(api,'playlistSongs').mockResolvedValue([])
+  const songs=vi.spyOn(api,'playlistSongs').mockResolvedValueOnce([]).mockResolvedValue([{id:'cat:sc:42',artist:'nashi',title:'SARRA'} as any])
   const dl=vi.spyOn(api,'hubDownload')
   fireEvent.change(input,{target:{value:'nashi'}})
   await act(async()=>{fireEvent.keyDown(input,{key:'Enter'})})
@@ -196,6 +196,30 @@ it('онлайн-трек из поиска добавляется в плейл
     id:'sc:42', artist:'nashi', title:'SARRA', scUrl:'https://soundcloud.com/nashi/sarra',
   }), 'Мой плейлист')
   expect(songs).toHaveBeenCalledWith('p1')
+})
+
+it('повторное добавление трека в плейлист не дублирует его и сообщает, что он уже есть',async()=>{
+  const input=await start()
+  vi.mocked(api.searchSongsDeep).mockResolvedValue([])
+  vi.mocked(api.hubSearch).mockResolvedValue([{id:'ym:44',artist:'Группа',title:'So Soo Remix',source:'ym',duration:180}])
+  vi.mocked(api.hubSearchYT).mockResolvedValue([])
+  vi.spyOn(api,'createPlaylist').mockResolvedValue({playlist:{id:'p1'}})
+  vi.spyOn(api,'playlists').mockResolvedValue([{id:'p1',name:'Мой плейлист',songCount:1}])
+  const add=vi.spyOn(api,'addCatalogToPlaylist').mockResolvedValue(undefined)
+  const addLocal=vi.spyOn(api,'addToPlaylist')
+  vi.spyOn(api,'playlistSongs').mockResolvedValue([{id:'cat:ym:44',artist:'Группа',title:'So Soo Remix'} as any])
+  fireEvent.change(input,{target:{value:'So Soo'}})
+  await act(async()=>{fireEvent.keyDown(input,{key:'Enter'})})
+  const row=document.querySelector('.search-result') as HTMLElement
+  await act(async()=>{fireEvent.click(within(row).getByLabelText('Действия: So Soo Remix'))})
+  await act(async()=>{fireEvent.click(screen.getByText('В плейлист…'))})
+  await act(async()=>{fireEvent.click(screen.getByText('Новый плейлист'))})
+  const dlg=screen.getByRole('dialog',{name:'Новый плейлист'})
+  fireEvent.change(within(dlg).getByPlaceholderText('Например, «Ночная дорога»'),{target:{value:'Мой плейлист'}})
+  await act(async()=>{fireEvent.click(within(dlg).getByText('Создать'))})
+  expect(add).not.toHaveBeenCalled()
+  expect(addLocal).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('уже есть в «Мой плейлист»')
 })
 
 const leps = { id: 'dz:1', artist: 'Григорий Лепс', title: 'Рюмка водки на столе', popularity: 700000 }

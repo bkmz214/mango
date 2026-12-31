@@ -1277,10 +1277,17 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
   }
   order.sort((a, b) => base[b] - base[a])
 
+  // В личной волне не сэмплируем из глубокого хвоста: без соли softmax по
+  // всему shortlist мог вытащить трек с рангом ~700 и косинусом 0.8 при
+  // лучшем 0.98 (например, случайный uptempo hardcore в phonk-волне).
+  // Держим пул в пределах верхних кандидатов по вкусу; если их меньше limit,
+  // волна доберёт остальное из обычного хвоста ниже.
+  const ranked = tasteGuard ? order.slice(0, Math.max(limit * 10, 200)) : order
+
   // Предфильтр: MMR по всему каталогу — O(N · limit² · 512), на 50k это ~12 с (замер Фазы A).
   // Новизна расширяет пул: сэмплировать есть из чего только в широком хвосте.
   const shortlist = Math.max(limit * 25, 500) * (1 + Math.min(1, novelty))
-  let pool = order.length > shortlist ? order.slice(0, shortlist) : order
+  let pool = ranked.length > shortlist ? ranked.slice(0, shortlist) : ranked
 
   // Ползунок новизны: 0 — детерминированный топ по вкусу, 1 — сэмплинг по
   // softmax с широкой температурой. Не «чистый рандом»: вкус остаётся, но
@@ -1309,23 +1316,23 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
   // раздувает его почти до всего order, срез схлопывал span в 0 и все соли
   // отдавали один и тот же набор.
   const winSizeOf = (nv0) => Math.floor(limit * 3 * (1 + nv0 * 6));
-  const winFits = order.length > limit * 4 && winSizeOf(nv) < order.length * 0.5;
+  const winFits = ranked.length > limit * 4 && winSizeOf(nv) < ranked.length * 0.5;
   if (saltRand && winFits) {
     // «Обновить» должно менять не только хвост: держим 2–3 якоря (раньше при
     // limit=24 голова была 8 треков и почти половина первой страницы не менялась).
     const head = Math.max(2, Math.min(3, Math.floor(limit / 8)));
-    const winSize = Math.min(order.length - head, winSizeOf(nv));
+    const winSize = Math.min(ranked.length - head, winSizeOf(nv));
     // bandEnd обязан быть шире окна, иначе span = 0 и окно не сдвигается
     // вовсе: при большом winSize (новизна близко к 1) полоса упиралась в
     // потолок и все соли отдавали один и тот же срез. Двойной запас держит
     // сдвиг при любом winSize.
-    const bandEnd = Math.min(order.length, Math.max(head + winSize * 2, limit * 6, 120));
+    const bandEnd = Math.min(ranked.length, Math.max(head + winSize * 2, limit * 6, 120));
     const span = Math.max(0, bandEnd - head - winSize);
     const offset = head + (span > 0 ? Math.floor(saltRand() * (span + 1)) : 0);
-    const keep = order.slice(0, head);
+    const keep = ranked.slice(0, head);
     const seen = new Set(keep);
     const merged = keep.slice();
-    for (const idx of order.slice(offset, offset + winSize)) {
+    for (const idx of ranked.slice(offset, offset + winSize)) {
       if (seen.has(idx)) continue;
       seen.add(idx);
       merged.push(idx);
