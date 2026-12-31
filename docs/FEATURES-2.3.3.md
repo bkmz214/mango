@@ -56,8 +56,7 @@
 ## Проверка
 
 - `node --test tools/*.test.mjs` — 1667 тестов, 1652 pass, 0 fail, 15 skip.
-- `npm --prefix web test` — 63 файла, 534/534 (до последней правки теста); после
-  неё фокусно `downloaded`, `search`, `LyricReader`, `smartSearch` — 69/69.
+- `npm --prefix web test` — 63 файла, 535/535.
 - `npm --prefix web run build` — успешно.
 - Реальное скачивание `yt:XBayAWPvqPc` на временном профиле (`.tmp/e2e-*`) —
   файл 5 496 002 байт, SHA-256 `40a6d0397249eb44a20aff97749aa9dbcbbab80145de0ae5ecdd2ba04ba22535`.
