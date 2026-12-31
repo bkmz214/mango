@@ -34,6 +34,26 @@ test('startAndWaitScan: ошибка startScan не выдаётся за усп
   assert.match(r.reason, /startScan HTTP 500/)
 })
 
+test('startAndWaitScan: base с /rest из config.json не даёт /rest/rest/startScan', async () => {
+  const urls = []
+  const fetchImpl = async (url) => {
+    urls.push(String(url))
+    return {
+      ok: true, status: 200,
+      json: async () => ({ 'subsonic-response': { scanStatus: { scanning: false, count: 1 } } }),
+    }
+  }
+  for (const base of ['http://127.0.0.1:4533/rest', 'http://127.0.0.1:4533/rest/']) {
+    urls.length = 0
+    const r = await startAndWaitScan({ base, query: 'u=a&p=b', intervalMs: 1, timeoutMs: 500, fetchImpl })
+    assert.equal(r.ok, true)
+    assert.ok(urls.length >= 1)
+    assert.ok(urls.every((u) => u.startsWith('http://127.0.0.1:4533/rest/')), 'base уже с /rest — второй раз не добавляем')
+    assert.ok(urls.every((u) => !u.includes('/rest/rest/')), 'двойного /rest быть не должно')
+    assert.equal(urls[0].split('?')[0], 'http://127.0.0.1:4533/rest/startScan')
+  }
+})
+
 test('startAndWaitScan: незавершившийся скан возвращает ok:false по таймауту', async () => {
   const r = await startAndWaitScan({
     base: 'http://127.0.0.1:4534', query: 'u=a', intervalMs: 2, timeoutMs: 20,

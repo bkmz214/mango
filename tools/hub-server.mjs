@@ -74,6 +74,7 @@ import { buildWaveLadder } from './wave-ladder.mjs'
 import { savedArtwork } from './import-art.mjs'
 import { rankWaveAsync } from './wave-rank-client.mjs'
 import { ymTasteLists } from './hub.mjs'
+import { ensureNavidromeLibrary } from './navidrome-library.mjs'
 import { matchTasteTracks } from './onboarding.mjs'
 import { matrixFor, centerVector, profileCosine, cosinePair, forgetMatrix } from './vector-cache.mjs'
 import { buildVersionTaste, addSpeedHints, arrangeVersions, capSpeedVersions } from './version-taste.mjs'
@@ -9644,6 +9645,34 @@ try {
   fs.mkdirSync(cfg().paths.library, { recursive: true })
 } catch (e) {
   console.error('hub: папку с музыкой создать не удалось: ' + ((e && e.message) || e))
+}
+
+// Старая сид-база Navidrome не содержала строки library — сканер отвечал
+// «no libraries available for scanning», и библиотека оставалась пустой.
+// Восстанавливаем запись до того, как Navidrome уйдёт в первый скан; если
+// база уже успела поработать без строки, запускаем скан после починки.
+if (!testListen) {
+  try {
+    const repair = ensureNavidromeLibrary({
+      dbPath: path.join(DATA_DIR, 'navidrome.db'),
+      libraryPath: cfg().paths.library,
+    })
+    if (repair.changed) {
+      console.log('[library] запись библиотеки в базе Navidrome восстановлена — запускаю скан')
+      let tries = 0
+      const kick = () => {
+        scanLibrary().then((ok) => {
+          if (ok) { console.log('[library] скан после восстановления завершён'); return }
+          if (++tries < 5) setTimeout(kick, 2500).unref()
+        }).catch(() => { if (++tries < 5) setTimeout(kick, 2500).unref() })
+      }
+      setTimeout(kick, 1200).unref()
+    } else if (!repair.ok && repair.reason !== 'база Navidrome ещё не создана') {
+      console.error('[library] ' + repair.reason)
+    }
+  } catch (e) {
+    console.error('[library] восстановление: ' + String((e && e.message) || e))
+  }
 }
 
 // --- версия формата данных ---

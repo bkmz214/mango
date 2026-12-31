@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
-import { cfg } from './config.mjs'
+import { cfg, DATA_DIR } from './config.mjs'
+import { ensureNavidromeLibrary } from './navidrome-library.mjs'
 import { readYmToken, verifyBySound } from './track-verify.mjs'
 import { checkDownloaded } from './import-gate.mjs'
 import { scSearchDirect, getScClientId } from './sc-direct.mjs'
@@ -1164,6 +1165,18 @@ export async function libraryTitles() {
 
 export async function scanLibrary() {
   const c = cfg()
+  // База могла быть создана старым шаблоном без строки library — тогда
+  // Navidrome отвечает «no libraries available for scanning». Восстанавливаем
+  // запись перед каждым сканом: это дешёвый SELECT и INSERT только при нуле.
+  try {
+    const repair = ensureNavidromeLibrary({
+      dbPath: path.join(DATA_DIR, 'navidrome.db'),
+      libraryPath: c.paths.library,
+    })
+    if (repair.changed) console.log('[library] в базе Navidrome не было библиотеки — запись создана')
+  } catch (e) {
+    console.warn('[library] проверка записи библиотеки: ' + String((e && e.message) || e).slice(0, 120))
+  }
   // Важно: адрес берём из настроек (MANGO_NAVI_BASE), а не хардкодим 4533 —
   // иначе при своём Navidrome скан уходил чужому серверу.
   const r = await startAndWaitScan({

@@ -17,9 +17,13 @@ export async function startAndWaitScan({
   intervalMs = 400,
   fetchImpl = fetch,
 } = {}) {
-  const root = String(base || 'http://127.0.0.1:4533').replace(/\/+$/, '')
+  // В config.json адрес Navidrome хранится вместе с /rest (http://host:4533/rest).
+  // Достраивать /rest второй раз нельзя: получался /rest/rest/startScan → 404,
+  // скан не запускался вообще. Принимаем и корень, и уже готовый /rest.
+  const raw = String(base || 'http://127.0.0.1:4533').replace(/\/+$/, '')
+  const root = /\/rest$/i.test(raw) ? raw : raw + '/rest'
   try {
-    const started = await fetchImpl(root + '/rest/startScan?' + query, { signal: AbortSignal.timeout(8000) })
+    const started = await fetchImpl(root + '/startScan?' + query, { signal: AbortSignal.timeout(8000) })
     if (!started?.ok) return { ok: false, reason: 'startScan HTTP ' + (started?.status || '?') }
   } catch (e) {
     return { ok: false, reason: 'startScan: ' + String((e && e.message) || e).slice(0, 120) }
@@ -28,7 +32,7 @@ export async function startAndWaitScan({
   while (Date.now() < deadline) {
     await delay(intervalMs)
     try {
-      const r = await fetchImpl(root + '/rest/getScanStatus?' + query, { signal: AbortSignal.timeout(8000) })
+      const r = await fetchImpl(root + '/getScanStatus?' + query, { signal: AbortSignal.timeout(8000) })
       if (!r?.ok) return { ok: false, reason: 'getScanStatus HTTP ' + (r?.status || '?') }
       const j = await r.json()
       const status = j?.subsonicResponse?.scanStatus || j?.['subsonic-response']?.scanStatus || {}

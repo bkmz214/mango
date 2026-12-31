@@ -121,6 +121,25 @@ test('шаблон можно собрать из базы, в которой у
   assert.deepEqual(readSeed(out).libraries, [{ id: 1, name: 'Music Library', path: '', default_new_users: 1 }])
 })
 
+test('поставляемый navidrome-seed.db содержит библиотеку по умолчанию', (t) => {
+  // Без строки library Navidrome 0.63.x не сканирует MusicFolder: на чистой
+  // установке «Библиотека» навсегда оставалась с нулём треков.
+  const file = path.join(import.meta.dirname, '..', 'navidrome-seed.db')
+  // Шаблон собирается локально и не хранится в git — на чистом клоне его нет.
+  if (!fs.existsSync(file)) return t.skip('navidrome-seed.db не собран в этом чекауте')
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    const libraries = db.prepare('select id, name, path, default_new_users from library').all()
+    assert.equal(libraries.length, 1, 'в шаблоне должна быть ровно одна библиотека по умолчанию')
+    assert.equal(libraries[0].id, 1)
+    assert.equal(libraries[0].path, '', 'путь не должен быть привязан к чужой машине')
+    assert.equal(Number(libraries[0].default_new_users), 1)
+    assert.equal(db.prepare('select count(*) c from user').get().c, 0, 'пользователи в шаблон не попадают')
+  } finally {
+    db.close()
+  }
+})
+
 test.after(() => {
   fs.rmSync(tmp, { recursive: true, force: true })
 })
