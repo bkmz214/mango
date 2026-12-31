@@ -95,6 +95,12 @@ export function ymAudioMatch(rows, artist, title, duration) {
   const credits = s => [...new Set(creditList(s))].join(',')
   const requested = credits(artist)
   const fullTitle = norm(title)
+  // «(HARDTEKK)» в каталоге и «- HARDTEKK» в Яндексе, а также перестановка
+  // гостей в скобках — одна запись. Сравниваем без пунктуации и нейтральных
+  // пометок, но только как дополнительную ступень после строгих правил.
+  const looseKey = s => tokens(stripEditionSuffix(s))
+    .filter(w => !['feat', 'ft', 'prod', 'extended', 'mix'].includes(w))
+    .sort().join(' ')
   // Один явно указанный гость может быть ещё и последним артистом в Яндексе.
   // При той же длительности допускаем одну лишнюю букву только в этом кредите.
   const guest = knownDuration && requested.includes(',') && /\(feat\. ([^(),&;]+)\)$/.exec(fullTitle)
@@ -119,10 +125,54 @@ export function ymAudioMatch(rows, artist, title, duration) {
   if (!requested) return undefined
   const exactC = candidates.filter(row => credits(row.artist) === requested)
   if (exactC.length) return knownDuration ? uniqueYmTrack(exactC) : exactC[0]
+  if (!knownDuration) {
+    // Один и тот же дуэт Яндекса и каталога может быть записан в другом порядке.
+    const wanted = new Set(creditList(artist))
+    const sameSet = candidates.filter(row => {
+      const list = [...new Set(creditList(row.artist))]
+      return list.length === wanted.size && list.every(x => wanted.has(x))
+    })
+    if (sameSet.length) {
+      const full = sameSet.filter(row => norm(row.title) === fullTitle)
+      return full.length ? full[0] : uniqueYmTrack(sameSet)
+    }
+  }
   if (!requested.includes(',')) {
     const lead = candidates.filter(row => creditList(row.artist)[0] === requested)
-    if (lead.length) return knownDuration ? uniqueYmTrack(lead) : lead.length === 1 ? lead[0] : undefined
+    if (lead.length) {
+      if (knownDuration) return uniqueYmTrack(lead)
+      // У одной песни бывает несколько изданий с разными приглашёнными MC
+      // (и тот же первый артист). Без длительности берём первое по релевантности.
+      const fullLead = lead.filter(row => norm(row.title) === fullTitle)
+      if (fullLead.length) return fullLead[0]
+      return lead.length === 1 ? lead[0] : undefined
+    }
   }
+
+  // Второй проход: пунктуация, порядок гостей и Extended Mix. Версии
+  // (Slowed, Sped Up, Remix) остаются в looseKey и по-прежнему не подменяют оригинал.
+  const loose = looseKey(title)
+  if (loose) {
+    const looseCandidates = (rows || []).filter(row =>
+      /^ym:\d+:\d*$/.test(row.id) && row.duration > 30 && looseKey(row.title) === loose)
+    const sameCredits = looseCandidates.filter(row => credits(row.artist) === requested)
+    if (sameCredits.length) return knownDuration ? uniqueYmTrack(sameCredits) : sameCredits[0]
+    const requestedList = [...new Set(creditList(artist))]
+    const wanted = new Set(requestedList)
+    const titleWords = new Set(tokens(title))
+    const guestCredits = looseCandidates.filter(row => {
+      const list = [...new Set(creditList(row.artist))]
+      if (!requestedList.every(x => list.includes(x))) return false
+      const extra = list.filter(x => !wanted.has(x))
+      return extra.length > 0 && extra.every(x => tokens(x).length > 0 && tokens(x).every(w => titleWords.has(w)))
+    })
+    if (guestCredits.length) return knownDuration ? uniqueYmTrack(guestCredits) : guestCredits[0]
+    if (!requested.includes(',')) {
+      const lead = looseCandidates.filter(row => creditList(row.artist)[0] === requested)
+      if (lead.length) return knownDuration ? uniqueYmTrack(lead) : lead.length === 1 ? lead[0] : undefined
+    }
+  }
+
 
   // Only a word with a visible prefix and a same-length masked suffix may differ.
   // Compare the full title here: stripping edition labels can hide a different mix.

@@ -8455,6 +8455,39 @@ if (url.pathname === '/yt-audio') {
       res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' })
       return res.end()
     }
+    // Точный трек из Яндекса пробуем ДО проверки недоступности и до ожидания
+    // YouTube-загрузки. Раньше блок стоял после раннего 424 и пропускался, если трек уже стоял в загрузке:
+    // если трек уже грелся через YouTube, плеер молча ждал 14+ секунд bot-check
+    // и падал в 502, хотя тот же трек в Яндексе доступен за 0.3 с.
+    if (artist && !ytId && !url.searchParams.has('prepare') && !checkingRelease && !fs.existsSync(file) && !res.destroyed) {
+      let expired = false
+      // У старых карточек истории не всегда сохранён ymId. Не меняем явно выбранное видео.
+      const lookup = async () => {
+        const query = artist.replace(/\s*[,&]\s*/g, ' ') + ' ' + title
+        const rows = url.searchParams.get('ymMiss') === query ? [] : await ymSearch(query)
+        let match = ymAudioMatch(rows, artist, title)
+        if (!match && !expired && !res.destroyed) {
+          const lead = artist.split(/\s*[,;&]\s*/)[0]
+          const altQ = (lead + ' ' + stripEditionSuffix(title)).trim()
+          if (altQ && altQ !== url.searchParams.get('ymMiss') && altQ.toLowerCase() !== (artist + ' ' + title).trim().toLowerCase()) {
+            match = ymAudioMatch(await ymSearch(altQ), artist, title)
+          }
+        }
+        if (match && !expired && !res.destroyed) return (await ymStreamUrl(match.id)).url
+      }
+      let timer
+      // При старте из поиска или истории /wave мог ещё не прогреть Python.
+      if (!ytExtractors.has('play') && extractorScript()) extractor(YT_PRIO_PLAY).warm().catch(() => {})
+      const target = await Promise.race([lookup().catch(() => null),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), 2200) })]).finally(() => { expired = true; clearTimeout(timer) })
+      if (res.destroyed) return
+      if (target && await proxyAudio(target, true) !== false) {
+        unplayableWave.remove(artist, title)
+        deliveryEvent('ym-exact')
+        return
+      }
+    }
+
     // Готовые файлы и активные загрузки важнее временного промаха.
     if (!ytId && !fs.existsSync(file) && !ytDownloading.has(key) && !ytWarming.has(key) &&
         unavailableAudio.has(scKey, !checkingRelease && url.searchParams.get('retry') === '1')) {
@@ -8532,34 +8565,6 @@ if (url.pathname === '/yt-audio') {
   const foreground = req.method === 'GET' && !url.searchParams.has('prepare') && !url.searchParams.has('probe')
   const ytBusy = !!pendingYtFile(key, foreground)
   deliveryEvent(ytBusy ? 'pending' : fs.existsSync(file) ? 'cache-present' : 'cold')
-  // У старых карточек истории не всегда сохранён ymId. Не меняем явно выбранное видео.
-  if (!ytBusy && artist && !ytId && !url.searchParams.has('prepare') && !fs.existsSync(file)) {
-    let expired = false
-    const lookup = async () => {
-      const query = artist.replace(/\s*[,&]\s*/g, ' ') + ' ' + title
-      const rows = url.searchParams.get('ymMiss') === query ? [] : await ymSearch(query)
-      let match = ymAudioMatch(rows, artist, title)
-      if (!match && !expired && !res.destroyed) {
-        const lead = artist.split(/\s*[,;&]\s*/)[0]
-        const altQ = (lead + ' ' + stripEditionSuffix(title)).trim()
-        if (altQ && altQ !== url.searchParams.get('ymMiss') && altQ.toLowerCase() !== (artist + ' ' + title).trim().toLowerCase()) {
-          match = ymAudioMatch(await ymSearch(altQ), artist, title)
-        }
-      }
-      if (match && !expired && !res.destroyed) return (await ymStreamUrl(match.id)).url
-    }
-    let timer
-    // При старте из поиска или истории /wave мог ещё не прогреть Python.
-    // Совмещаем только запуск процесса с поиском, без второго сетевого запроса.
-    if (!ytExtractors.has('play') && extractorScript()) extractor(YT_PRIO_PLAY).warm().catch(() => {})
-    const target = await Promise.race([lookup().catch(() => null),
-      new Promise(resolve => { timer = setTimeout(() => resolve(null), 3500) })]).finally(() => { expired = true; clearTimeout(timer) })
-    if (res.destroyed) return
-    if (target && await proxyAudio(target, true) !== false) {
-      deliveryEvent('ym-exact')
-      return
-    }
-  }
   if (!ytBusy && dropBadCacheFile(file)) {
     // Пустой файл удалён — идём обычным путём, ниже сработает скачивание.
   } else if (!ytBusy && fs.existsSync(file)) {

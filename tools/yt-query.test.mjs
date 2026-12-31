@@ -215,3 +215,28 @@ test('ymAudioMatch reconciles a guest billed in the title and in provider credit
   assert.equal(match([{ ...row, artist: 'Band, Duo, Ricko Blaze' }], 208), undefined)
   assert.equal(match([{ ...row, artist: 'Band, Producer, Duo, Ricko Blaze, Extra' }], 208), undefined)
 })
+
+test('ymAudioMatch: без длительности принимает тот же дуэт в другом порядке', () => {
+  const row = { id: 'ym:105785099:22955548', artist: 'MUPP, Sadfriendd', title: '6feet!', duration: 134 }
+  assert.equal(queries.ymAudioMatch([row], 'SADFRIENDD & MUPP', '6feet!'), row)
+  assert.equal(queries.ymAudioMatch([row], 'SADFRIENDD & MUPP', '6feet!', 134), undefined)
+  assert.equal(queries.ymAudioMatch([row], 'Other & MUPP', '6feet!'), undefined)
+})
+
+test('ymAudioMatch: несколько изданий с тем же первым артистом — первое по релевантности', () => {
+  const mn = { id: 'ym:139023933:36566057', artist: 'Ariis, TOKYOPHILE, MC MN', title: 'Montagem Solar Atmosfera', duration: 134 }
+  const pogba = { id: 'ym:138785576:36467198', artist: 'Ariis, TOKYOPHILE, MC POGBA', title: 'Montagem Solar Atmosfera', duration: 134 }
+  assert.equal(queries.ymAudioMatch([mn, pogba], 'ARIIS', 'Montagem Solar Atmosfera'), mn)
+  assert.equal(queries.ymAudioMatch([{ ...mn, artist: 'Other, Ariis' }], 'ARIIS', 'Montagem Solar Atmosfera'), undefined)
+})
+
+test('ymAudioMatch: пунктуация, разделители и гость в названии', () => {
+  const sm = { id: 'ym:152438878:42548890', artist: 'HussinBeats, prodArvee', title: 'S&M - HARDTEKK', duration: 144 }
+  assert.equal(queries.ymAudioMatch([sm], 'HUSSINBEATS & prodArvee', 'S&M (HARDTEKK)'), sm)
+  const afro = { id: 'ym:63544345:10642831', artist: 'Afrojack, Fedde Le Grand, MC Ambush', title: '1234 (Extended Mix; feat. MC Ambush)', duration: 212 }
+  assert.equal(queries.ymAudioMatch([afro], 'AFROJACK & Fedde Le Grand', '1234 (feat. MC Ambush) [Extended Mix]'), afro)
+  const slowed = { ...sm, id: 'ym:152438881:42548890', title: 'S&M - HARDTEKK SLOWED', duration: 160 }
+  assert.equal(queries.ymAudioMatch([slowed], 'HUSSINBEATS & prodArvee', 'S&M (HARDTEKK)'), undefined)
+  const hardstyle = { id: 'ym:154264654:43315909', artist: 'GoldZoro', title: 'Say My Name (Hardstyle)', duration: 122 }
+  assert.equal(queries.ymAudioMatch([hardstyle], 'GoldZoro', 'Say My Name'), undefined)
+})

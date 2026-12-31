@@ -65,3 +65,12 @@ test('alternative queries for collaborations and editions are retained', async (
   assert.deepEqual((await attempt({ title: 'Song (Extended Mix)', respond: empty })).calls,
     ['Fixture Song (Extended Mix)', 'Fixture Song'])
 })
+
+test('Yandex exact fallback runs before the early 424 and is not gated by ytBusy', () => {
+  const start = hub.indexOf('// Точный трек из Яндекса пробуем ДО проверки недоступности')
+  const early424 = hub.indexOf("return json(res, 424, { error: 'Трек временно недоступен' })", start)
+  assert.ok(start > 0 && early424 > start)
+  const block = hub.slice(start, early424)
+  assert.ok(block.includes('const target = await Promise.race'))
+  assert.ok(!block.includes('!ytBusy'))
+})
