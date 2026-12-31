@@ -310,7 +310,21 @@ export function eventWeight(ev) {
  */
 export function feedbackEvents(events, now = Date.now(), session = false) {
   // Pair before removing cancelled skips: a later like must not revive a start.
-  const paired = cancelSkips(annotateSkips(events, now))
+  let paired = cancelSkips(annotateSkips(events, now))
+  // Лайк, за которым сразу пришёл skip того же трека, — это не «не понравился»:
+  // на живом журнале так закрывались 10 из 10 лайков (7 чистых за 0.6–14 с).
+  // Скип после лайка не должен ни штрафовать трек, ни отменять лайк.
+  const likedAt = new Map()
+  for (const e of paired) {
+    if (!e || e.type !== 'like' || e.preview || e.technical) continue
+    const k = trackKey(e.artist, e.title)
+    const ts = Number(e.ts) || 0
+    if (!likedAt.has(k) || ts < likedAt.get(k)) likedAt.set(k, ts)
+  }
+  if (likedAt.size) {
+    paired = paired.filter((e) => !(e && e.type === 'skip' && !e.preview && !e.technical &&
+      likedAt.has(trackKey(e.artist, e.title)) && likedAt.get(trackKey(e.artist, e.title)) <= (Number(e.ts) || 0)))
+  }
   if (session) return paired
   const valid = paired.filter(e => e && !e.preview && !e.technical && !(e.type === 'skip' && e.quickSkip))
   const rows = annotateSkips(valid, now)

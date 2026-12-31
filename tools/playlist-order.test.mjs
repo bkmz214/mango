@@ -82,3 +82,21 @@ test('addTrack не дублирует тот же трек под другим 
   assert.equal(pl.tracks.length, 1)
   assert.equal(pl.tracks[0].id, 'sc:42')
 })
+
+test('addTrack: новый трек встаёт в начало, в том числе при ручном порядке', () => {
+  const file = tmpStore()
+  addTrack('nd-11', { id: '77', artist: 'A', title: 'Cat' }, file)
+  addTrack('nd-11', { id: '78', artist: 'B', title: 'Dog' }, file)
+  let pl = getPlaylist('nd-11', file)
+  assert.deepEqual(pl.tracks.map((t) => t.id), ['78', '77'])
+  setOrder('nd-11', ['cat:77', 'cat:78'], file)
+  addTrack('nd-11', { id: '79', artist: 'C', title: 'Fox' }, file)
+  pl = getPlaylist('nd-11', file)
+  assert.deepEqual(pl.tracks.map((t) => t.id), ['79', '78', '77'])
+  assert.deepEqual(pl.order, ['cat:79', 'cat:77', 'cat:78'])
+  // Повторное добавление уже лежащего трека обновляет запись, но не двигает её.
+  addTrack('nd-11', { id: '77', artist: 'A', title: 'Cat (edit)' }, file)
+  pl = getPlaylist('nd-11', file)
+  assert.deepEqual(pl.tracks.map((t) => t.id), ['79', '78', '77'])
+  assert.deepEqual(pl.order, ['cat:79', 'cat:77', 'cat:78'])
+})

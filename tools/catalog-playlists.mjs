@@ -127,7 +127,13 @@ export function addTrack(id, track, file, name) {
   }
   if (idx >= 0) pl.tracks[idx] = record
   else {
-    pl.tracks.push(clean)
+    // Новый трек — в начало плейлиста, чтобы его было видно сразу после
+    // добавления, а не в конце списка на 1300+ позиции.
+    pl.tracks.unshift(clean)
+    if (Array.isArray(pl.order)) {
+      const key = 'cat:' + clean.id
+      pl.order = [key, ...pl.order.filter((k) => k !== key)]
+    }
     pl.autoCoverId = clean.id
   }
   pl.updatedAt = Date.now()

@@ -56,9 +56,11 @@ import { isAiTagged } from '../web/src/ai-tags.ts'
 const fillStation = stationFill(itunesSearch)
 import { freshWave } from './wave-fresh.mjs'
 const blendNewReleases = freshWave(itunesSearch)
-import { buildProfile, buildProfiles, playlistDirections, rankCatalog, profileFromSeed, blendProfiles, cosine, READY_EVIDENCE, sessionRows, TEMPO_FILTER_BPM } from './wave-catalog.mjs'
+import { buildProfile, buildProfiles, playlistDirections, rankCatalog, profileFromSeed, blendProfiles, cosine, READY_EVIDENCE, sessionRows, policySessionRows, TEMPO_FILTER_BPM } from './wave-catalog.mjs'
 import { sessionEvents, sessionState, blendSession } from './session-context.mjs'
 import { createListenStore, buildListenEvent } from './listen-store.mjs'
+import { policySession, rankPolicyWave, POLICY_VERSION } from './wave-policy.mjs'
+import { createWaveStore } from './wave-impressions.mjs'
 import { onboardingWeightedEvents } from './onboarding-weight.mjs'
 import { createDebouncedSave } from './debounced-save.mjs'
 import { readTempoCache } from './tempo-scan.mjs'
@@ -609,7 +611,7 @@ const server = http.createServer({ keepAliveTimeoutBuffer: 15000 }, (req, res) =
     const playlist = testListen.realPlaylistRoute && req.url.startsWith('/wave-playlist?')
     const stations = testListen.realStationsRoute && req.url === '/stations'
     const clip = testListen.realAudioRoute && req.url.startsWith('/sc-clip?')
-    const labGet = testListen.realWaveRoute && req.method === 'GET' && ['/shelves', '/external-sources', '/snoozes', '/wave/tune', '/wave/skip-report', '/wave/alchemy', '/wave/path'].some((p) => req.url === p || req.url.startsWith(p + '?'))
+    const labGet = testListen.realWaveRoute && req.method === 'GET' && ['/shelves', '/external-sources', '/snoozes', '/wave/tune', '/wave/skip-report', '/wave/alchemy', '/wave/path', '/wave/quality'].some((p) => req.url === p || req.url.startsWith(p + '?'))
     const labWrite = testListen.realWaveRoute && (req.method === 'POST' || req.method === 'DELETE') && ['/snoozes', '/wave/tune', '/external-sources', '/listen'].some((p) => req.url === p)
     const onboarding = testListen.realOnboardingRoute && ((req.method === 'POST' && ['/onboarding/choice', '/onboarding/collections'].includes(req.url)) ||
       (req.method === 'GET' && ['/onboarding/clusters', '/onboarding/progress', '/onboarding/status'].includes(req.url)))
@@ -4152,6 +4154,7 @@ function stationIdOf(v) {
   return /^[a-z]{3,12}:.+$/i.test(s) ? s : ''
 }
 const listenStore = createListenStore(LISTEN_FILE)
+const waveStore = createWaveStore(path.join(path.dirname(FEATURES), 'wave-policy.json'))
 
 /**
  * Темп треков каталога из кэша `data/tempo.json`.
@@ -4222,6 +4225,7 @@ if (url.pathname === '/listen' && req.method === 'POST') {
       state.events.push(ev)
       const n = writeListen(state)
       if (n == null) return json(res, 500, { error: 'не удалось записать историю прослушиваний' })
+      try { waveStore.attributeEvent(ev) } catch (e) { console.error('wave-policy:', String((e && e.message) || e)) }
       scrobbleListenBrainz(ev)
       // Локальный трек без вектора — досчитываем в фоне, ответ не ждём.
       if (b.songId) warmLibraryVector(b.songId, b.artist, b.title).catch(() => {})
@@ -5733,6 +5737,8 @@ function catalogItem(row) {
   if (row.why) item.why = row.why
   if (row.closeOpening) item.closeOpening = true
   if (Number(row.duration) > 0) item.duration = Number(row.duration)
+  // Wave 2.0: к какому направлению/корзине относился показ — для /wave/quality.
+  if (row.arm && typeof row.arm === 'object') item.arm = row.arm
   return item
 }
 
@@ -6017,7 +6023,12 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   if (!onboarding && !noProfile && !seedId && !opts.seedVec) {
     yield
     try {
-      const built = buildProfiles(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+      const built = buildProfiles(db, eventsWithDislikes(tasteEvents), {
+        libVectors: loadLibVectors(), seedVectors: seedVecs,
+        // Wave 2.0: до 5 направлений, склейка ближе 0.84 (раньше 0.97 —
+        // один жанр мог раздвоиться на две квоты), минимум 6% массы.
+        ...(opts.personalPolicy ? { maxProfiles: 5, minShare: 0.06, mergeCos: 0.9 } : {}),
+      })
       if (built && built.profiles && built.profiles.length > 1) multi = built.profiles
     } catch { /* не смогли — работаем одним профилем */ }
   }
@@ -6154,7 +6165,7 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
           // примешиваем к каждому направлению отдельно. share и topArtists при
           // этом сохраняем: по share считаются квоты выдачи, и потерять его
           // значило бы раздать всем направлениям поровну.
-          if (multi && multi.length) {
+          if (multi && multi.length && !opts.personalPolicy) {
             multi = multi.map((p) => {
               const blendedOne = blendSession(p, session)
               return blendedOne && blendedOne.vec ? { ...p, vec: blendedOne.vec } : p
@@ -6177,6 +6188,37 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     profile = { ...profile, vec: collection.axis, evidence: collection.matched }
     multi = playlistDirections(collection.anchors)
     prior = null
+  }
+  // Коллекция могла перезаписать профиль и направления уже после сессии —
+  // возвращаем «сейчас» поверх выбранной оси, иначе вечерний контекст терялся.
+  if (usePersonalCollection && session && session.vec && session.weight > 0) {
+    profile = blendSession(profile, session)
+    if (!opts.personalPolicy && multi && multi.length) {
+      multi = multi.map((p) => {
+        const blendedOne = blendSession(p, session)
+        return blendedOne && blendedOne.vec ? { ...p, vec: blendedOne.vec } : p
+      })
+    }
+  }
+  // Wave 2.0: сессия по фактическому прослушиванию (частичное принятие,
+  // быстрые скипы отдельно) — не путать со старым sessionState выше.
+  let policySes = null
+  if (opts.personalPolicy && !onboarding && !noProfile && !seedId && !opts.seedVec && !opts.noSession) {
+    yield
+    try {
+      const pNow = Date.now()
+      const pEvents = sessionEvents(events, pNow)
+      if (pEvents.length) {
+        const pRows = policySessionRows(db, pEvents, { libVectors: loadLibVectors(), seedVectors: seedVecs, now: pNow })
+        const likedKeys = new Set(events
+          .filter((e) => e && e.type === 'like' && !e.preview && !e.technical)
+          .map((e) => trackKey(e.artist, e.title)))
+        policySes = policySession(pRows, { now: pNow, likedKeys })
+      }
+    } catch (e) {
+      console.error('policy-session:', String((e && e.message) || e))
+      policySes = null
+    }
   }
   const tasteGuarded = Boolean(personalTaste && profile?.vec?.length === matrixFor(db).dim &&
     profile.vec.every(Number.isFinite) && profile.vec.some(Boolean))
@@ -6262,13 +6304,49 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     // конца. Это «не сейчас», а не «навсегда»: в долгосрочный вкус бан не идёт.
     banArtists: session && session.bannedArtists && session.bannedArtists.size ? session.bannedArtists : null,
   }
+  // Wave 2.0: явные квоты кластеров/сессии/исследования + Thompson на
+  // кластеры. Работает только для готовой персональной волны; станции, сид,
+  // онбординг и «без профиля» идут прежним путём.
+  if (opts.personalPolicy && !onboarding && !noProfile && !seedId && !opts.seedVec &&
+      profile?.vec && multi && multi.length > 1) {
+    let avoidVec = policySes && policySes.avoidVec ? policySes.avoidVec : null
+    if (!avoidVec) {
+      try {
+        const liked = new Set(events
+          .filter((e) => e && e.type === 'like' && !e.preview && !e.technical)
+          .map((e) => trackKey(e.artist, e.title)))
+        const skips = events.filter((e) => {
+          if (!e || e.type !== 'skip' || e.preview || e.technical) return false
+          if (personalNow - (Number(e.ts) || personalNow) > 21 * 86400000) return false
+          const k = trackKey(e.artist, e.title)
+          if (liked.has(k)) return false
+          const ratio = playedRatio(e)
+          return ratio != null && ratio < 0.2
+        })
+        if (skips.length >= 2) {
+          const p = buildProfile(db, skips.map((e) => ({ ...e, type: 'like' })), {
+            libVectors: loadLibVectors(), seedVectors: seedVecs, now: personalNow,
+          })
+          if (p && p.vec) avoidVec = p.vec
+        }
+      } catch { avoidVec = null }
+    }
+    const policyLimit = Math.min(50, Math.max(1, Number(opts.visible) || Number(limit) || 24))
+    const ranked = rankPolicyWave({
+      db, baseOptions: rankOptions, clusters: multi, session: policySes, avoidVec,
+      state: waveStore.state, salt: Number(opts.salt) || 0,
+      novelty: rankOptions.novelty, limit: policyLimit, now: personalNow,
+    })
+    return finishWave(ranked.rows, ranked.tasteWindows || [], ranked.summary)
+  }
   if (opts.backgroundRank) return rankWaveAsync(matrixFor(db), rankOptions).then(({ rows, tasteWindows }) => finishWave(rows, tasteWindows))
   return finishWave(rankCatalog(db, rankOptions))
 
-  function finishWave(rows, windows = []) {
+  function finishWave(rows, windows = [], policy = null) {
     const result = waveResult(rows, profile, seedId, langs, session)
-    if (!tasteGuarded) return result
-    return { ...(result || { results: [], source: 'catalog' }), tasteGuarded, taste: { windows, saved: collection?.recordings } }
+    const extra = policy ? { policy } : {}
+    if (!tasteGuarded) return result ? { ...result, ...extra } : (policy ? { results: [], source: 'catalog', ...extra } : result)
+    return { ...(result || { results: [], source: 'catalog' }), ...extra, tasteGuarded, taste: { windows, saved: collection?.recordings } }
   }
 }
 
@@ -7213,7 +7291,9 @@ if (url.pathname === '/wave/skip-report') {
 
 // Оцениваем только явно помеченные старты персональной волны.
 if (url.pathname === '/wave/quality' && req.method === 'GET') {
-  return json(res, 200, waveQuality(readListen().events))
+  let policy = null
+  try { policy = waveStore.quality() } catch (e) { console.error('wave-policy:', String((e && e.message) || e)) }
+  return json(res, 200, { ...waveQuality(readListen().events), byArm: (policy && policy.byArm) || {}, policy })
 }
 
 function waveQuality(events) {
@@ -7487,6 +7567,7 @@ if (url.pathname === '/wave') {
         onlyNew: a.onlyNew, seedVec, seedLang, genres, novelty, salt, versionTaste,
         heardDays: a.heardDays, heardEvents: events, noProfile: a.noProfile, excluded, onboardingProfile: onboarding ? onboardingProfile : null,
         tasteFilter: waveFilter, artistCooldown: cooldown,
+        personalPolicy: personal && !onboarding,
       }),
       // Для «Только моё» история влияет на подбор, но каталог не пополняет очередь.
       local: () => localMix(events, want, { allowCatalog: scope !== 'own' }),
@@ -7497,6 +7578,10 @@ if (url.pathname === '/wave') {
     // Подмешиваем библиотеку только в общий поток: own уже локальный,
     // а для new локальный добор обошёл бы фильтр всей истории.
     let waveList = deferSkipped(ladder.results, events, Date.now(), personal && !onboarding)
+    const policyArmByKey = new Map()
+    for (const r of ladder.results || []) {
+      if (r && r.arm) policyArmByKey.set(trackKey(r.artist, r.title), r.arm)
+    }
     const openingSize = list => {
       const index = list.findIndex(row => !row.closeOpening)
       return index < 0 ? list.length : index
@@ -7537,7 +7622,11 @@ if (url.pathname === '/wave') {
           // каталога: без этого сид вне каталога получал только 5 тыс. чужих треков.
           const seedTaste = seedOnline ? onlineSeedsForSeed(seedArtist) : null
           const weakTaste = onboarding || !(ladder.meta && ladder.meta.ready)
-          const share = seedOnline ? 0.3 : (weakTaste ? Math.max(0.6, onlineShare(onboarding)) : onlineShare(onboarding))
+          // Wave 2.0: у готовой персональной волны онлайн-добор — небольшой
+          // источник открытий (не более ~1/5 слотов), а не 40% без векторов.
+          const share = seedOnline ? 0.3
+            : (weakTaste ? Math.max(0.6, onlineShare(onboarding))
+              : (personal && !onboarding ? Math.min(onlineShare(onboarding), 0.2) : onlineShare(onboarding)))
           const skipKeys = new Set(waveList.map((r) => trackKey(r.artist, r.title)))
           if (excluded) {
             for (const k of excluded) {
@@ -7644,6 +7733,7 @@ if (url.pathname === '/wave') {
           heardDays: onlyNew ? null : 14, heardEvents: events, excluded,
           onboardingProfile: onboarding ? onboardingProfile : null,
           tasteFilter: waveFilter, artistCooldown: cooldown,
+          personalPolicy: personal && !onboarding,
         })
         if (top && Array.isArray(top.results)) {
           const extras = cleanWave(top.results).filter(r => {
@@ -7682,6 +7772,19 @@ if (url.pathname === '/wave') {
         return { ...it, songId, ...(cover ? { cover } : {}) }
       })
     }
+    // Wave 2.0: id запроса и рука каждого слота — для журнала показов и
+    // атрибуции /listen (лайк/дослушивание/скип обновляют бандита).
+    const waveId = crypto.randomUUID()
+    results = results.map((it, slot) => {
+      const key = trackKey(it.artist, it.title)
+      const arm = it.arm || policyArmByKey.get(key) || (it.songId
+        ? { clusterId: 'local', bucket: 'local', source: 'local', explore: true, armKey: 'local:local:local' }
+        : (it.source && it.source !== 'catalog'
+          ? { clusterId: 'online', bucket: 'online', source: String(it.source), explore: true, armKey: 'online:online:' + String(it.source) }
+          : { clusterId: 'other', bucket: 'fallback', source: 'catalog', explore: true, armKey: 'catalog:fallback:other' }))
+      return { ...it, waveId, slot, arm }
+    })
+    try { waveStore.recordWave({ waveId, results, now: Date.now() }) } catch (e) { console.error('wave-policy:', String((e && e.message) || e)) }
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
     // Ссылки на первые треки резолвим заранее: иначе каждый новый трек —
     // 7 секунд yt-dlp, и всё это время играет превью.
@@ -7691,6 +7794,9 @@ if (url.pathname === '/wave') {
     }
     return json(res, 200, {
       results,
+      waveId,
+      // Wave 2.0: состав плана (кластеры/сессия/исследование) для отладки и QA.
+      policy: (ladder.meta && ladder.meta.policy) || null,
       // null — обычная волна; иначе { step, label } для честной пометки в UI.
       degraded: ladder.degraded,
       // На догрузке пустой пул позволяет клиенту вернуться только к своей очереди.

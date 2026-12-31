@@ -4453,6 +4453,10 @@ export default function App2() {
         setNote('«' + (song.title || 'Трек') + '» уже есть в «' + p.name + '»')
         return
       }
+      // Чисто каталожный плейлист сам кладёт новый трек в начало (хаб).
+      // В плейлистах Navidrome порядок задаём оверлеем — иначе новый трек
+      // окажется после всех остальных.
+      const useOrderOverlay = p.source !== 'catalog'
       if (String(song.id || '').startsWith('cat:')) {
         // Каталожный трек: сохраняем ссылку, ничего не качаем.
         await addCatalogToPlaylist(p.id, {
@@ -4499,12 +4503,25 @@ export default function App2() {
       // Проверяем, что трек действительно появился: при сбое хаба/поиска
       // раньше показывался успех, хотя в плейлисте ничего не было.
       const fresh = await playlistSongs(p.id).catch(() => [] as Song[])
-      if (!findExistingTrack(fresh, { id: song.id, artist: song.artist, title: song.title })) {
+      const added = findExistingTrack(fresh, { id: song.id, artist: song.artist, title: song.title })
+      if (!added) {
         setNote('Не удалось добавить «' + (song.title || 'трек') + '» в «' + p.name + '»')
         return
       }
+      // Локальный плейлист Navidrome сам дописывает трек в конец — задаём
+      // порядок оверлеем: добавленный первым, остальные как были.
+      let shown = fresh
+      if (useOrderOverlay) {
+        const orderKey = (s: Song) => {
+          const id = String(s.id)
+          return id.startsWith('cat:') ? id : 's:' + id
+        }
+        const rest = fresh.filter((s) => s !== added)
+        await setPlaylistOrder(p.id, [orderKey(added), ...rest.map(orderKey)], p.name).catch(() => {})
+        shown = [added, ...rest]
+      }
       setCoverVer(v => v + 1)
-      if (plOpen?.id === p.id) setPlSongs(fresh)
+      if (plOpen?.id === p.id) setPlSongs(shown)
       setNote('«' + (song.title || 'трек') + '» → ' + p.name)
     } catch (e) { setNote(String(e)) } finally { plAddLocks.current.delete(lock) }
   }

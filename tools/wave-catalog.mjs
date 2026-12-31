@@ -224,7 +224,7 @@ function seedVectorIndex(source) {
   return value;
 }
 
-function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVectors = null, seedVectors = null, session = false } = {}) {
+function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVectors = null, seedVectors = null, session = false, allEvents = false } = {}) {
   let byKey;
   const vectors = new Map();
   function vector(id) {
@@ -246,10 +246,14 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
   const artists = new Map();
   // Скип, за которым было дослушивание, в профиль не идёт: человек трек принял.
   for (const ev of feedbackEvents(events, now, session)) {
+    // Для сессионной политики нужны и нулевые по весу события (резолвнутый
+    // старт, быстрый скип): без них не отличить «послушал 20 секунд» от
+    // «пролистал за секунду». В профиль такие строки не попадают.
+    if (allEvents && (ev.preview || ev.technical)) continue
     // weightScale (постепенный возврат старой истории) уже учтён в eventWeight,
     // поэтому штрафы скипов и усталость артиста видят ту же шкалу.
     const weight = eventWeight(ev);
-    if (!weight) continue;
+    if (!weight && !allEvents) continue;
     const ageDays = Math.max(0, (now - (ev.ts || now)) / DAY);
     const decay = Math.exp(-ageDays / decayDays);
     // Ручной дизлайк артиста (scope:'artist') приходит с пустым title.
@@ -264,6 +268,7 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
           vec, weight: share, decay, artist: ev.artist,
           track: 'artist:' + artistGroupKey(ev.artist),
           ts: Number(ev.ts) || now, type: String(ev.type || ''), quickSkip: Boolean(ev.quickSkip),
+          pos: Number(ev.pos) || 0, dur: Number(ev.dur) || 0, ratio: ev.ratio,
         });
       }
       continue;
@@ -287,6 +292,10 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
       ts: Number(ev.ts) || now,
       type: String(ev.type || ''),
       quickSkip: Boolean(ev.quickSkip),
+      pos: Number(ev.pos) || 0,
+      dur: Number(ev.dur) || 0,
+      ratio: ev.ratio,
+      selected: Boolean(ev.selected),
     });
   }
   return { rows, artists };
@@ -302,6 +311,11 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
  */
 export function sessionRows(db, events, opts = {}) {
   return collectEvents(db, events, { ...opts, session: true }).rows;
+}
+
+/** Строки сессии вместе с нулевыми по весу стартами/скипами — для Wave 2.0. */
+export function policySessionRows(db, events, opts = {}) {
+  return collectEvents(db, events, { ...opts, session: true, allEvents: true }).rows;
 }
 
 export const ARTIST_MASS_CAP = 0.12
@@ -547,7 +561,7 @@ function memoSet(store, db, key, value, cap = 8) {
   while (map.size > cap) map.delete(map.keys().next().value);
 }
 
-function buildProfilesImpl(db, events, { maxProfiles = 8, minShare = 0.05, recentWindow = 30, ...opts } = {}) {
+function buildProfilesImpl(db, events, { maxProfiles = 8, minShare = 0.05, recentWindow = 30, mergeCos = 0.97, ...opts } = {}) {
   // k-means пересчитывается на каждый запрос волны: на 81 событии это 47 мс, а на пределе
   // истории (5000 событий) выросло бы до секунд. Кэш по отпечатку журнала событий, TTL 60 с.
   const list = events || [];
@@ -564,7 +578,7 @@ function buildProfilesImpl(db, events, { maxProfiles = 8, minShare = 0.05, recen
   try {
     dbStamp = `${db.prepare('PRAGMA data_version').get().data_version}:${db.prepare('SELECT total_changes() AS n').get().n}`;
   } catch { /* тестовый/нестандартный db — без версии */ }
-  const memoKey = `${eventListSignature(list)}:${maxProfiles}:${minShare}:${opts.decayDays || 21}:${seedCount}:${seedId}:${libCount}:${libId}:${dbStamp}`;
+  const memoKey = `${eventListSignature(list)}:${maxProfiles}:${minShare}:${mergeCos}:${opts.decayDays || 21}:${seedCount}:${seedId}:${libCount}:${libId}:${dbStamp}`;
   const memoHit = memoGet(profilesMemo, db, memoKey);
   if (memoHit) return memoHit;
 
@@ -655,7 +669,7 @@ function buildProfilesImpl(db, events, { maxProfiles = 8, minShare = 0.05, recen
   // Склеиваем направления, которые смотрят почти в одну сторону.
   const merged = [];
   for (const p of profiles.sort((a, b) => b.share - a.share)) {
-    const twin = merged.find((m) => cosine(m.vec, p.vec) > 0.97);
+    const twin = merged.find((m) => cosine(m.vec, p.vec) > mergeCos);
     if (twin) {
       twin.share = round2(twin.share + p.share);
       twin.evidence = round2(twin.evidence + p.evidence);

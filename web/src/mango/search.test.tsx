@@ -284,6 +284,33 @@ it('в меню «В плейлист» уже добавленный трек �
   expect(document.body.textContent).toContain('убран из «муз»')
 })
 
+it('локальный трек в обычном плейлисте Navidrome встаёт первым через оверлей порядка', async () => {
+  const input = await start(withCatalogPlaylists([{ id: 'nd-1', name: 'Дорога', songCount: 1 }]))
+  vi.mocked(api.searchSongsDeep).mockResolvedValue([{ id: 'IW8ryIZZyXtjnIMJy2KkJK', title: 'STRUCT', artist: 'UdieNnx' } as any])
+  vi.mocked(api.hubSearch).mockResolvedValue([])
+  vi.mocked(api.hubSearchYT).mockResolvedValue([])
+  let stored: any[] = [{ id: 'old1', artist: 'Старый', title: 'Трек' }]
+  vi.spyOn(api, 'playlistSongs').mockImplementation(async () => stored.map((s) => ({ ...s } as any)))
+  vi.spyOn(api, 'addToPlaylist').mockImplementation(async (_pl, songId) => {
+    stored.push({ id: songId, artist: 'UdieNnx', title: 'STRUCT' })
+    return { status: 'ok' }
+  })
+  const order = vi.spyOn(api, 'setPlaylistOrder').mockResolvedValue(undefined)
+  fireEvent.change(input, { target: { value: 'STRUCT' } })
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+  await waitFor(() => expect(api.playlists).toHaveBeenCalled())
+  const row = Array.from(document.querySelectorAll('.search-result')).find((el) => el.textContent?.includes('STRUCT')) as HTMLElement
+  await act(async () => { fireEvent.click(within(row).getByLabelText('Действия: STRUCT')) })
+  await act(async () => { fireEvent.click(screen.getByText('В плейлист…')) })
+  const menu = screen.getByRole('menu', { name: 'В плейлист' })
+  await act(async () => { fireEvent.click(within(menu).getByText('Дорога')) })
+  await waitFor(() => expect(order).toHaveBeenCalledWith(
+    'nd-1',
+    ['s:IW8ryIZZyXtjnIMJy2KkJK', 's:old1'],
+    'Дорога',
+  ))
+})
+
 const leps = { id: 'dz:1', artist: 'Григорий Лепс', title: 'Рюмка водки на столе', popularity: 700000 }
 const other = { ...leps, id: 'dz:2', artist: 'Другой', popularity: 3000 }
 async function lookup(q: string, rows: api.HubMedia[]) {
