@@ -61,6 +61,27 @@ test('buildTasteSeeds: артисты и стили онбординга + ис�
   assert.notEqual(onlineSignature(seeds), onlineSignature([{ kind: 'artist', value: 'Other', weight: 1 }]))
 })
 
+test('buildTasteSeeds: положительная история важнее онбординга, заезженный выбранный артист выпадает', () => {
+  const now = 1_800_000_000_000
+  const H = 3600000
+  const seeds = buildTasteSeeds({
+    now,
+    choice: { artists: ['ICEGERGERT, A-THIS 52', 'MoonDeity', 'Hardx, NX!ZE'], tags: [] },
+    events: [
+      { type: 'skip', artist: 'ICEGERGERT', title: 'A', ts: now - H, pos: 1, dur: 100 },
+      { type: 'skip', artist: 'ICEGERGERT', title: 'B', ts: now - 2 * H, pos: 1, dur: 100 },
+      { type: 'like', artist: 'MoonDeity', title: 'GO!', ts: now - 3 * H },
+      { type: 'finish', artist: 'Cypariss, Scythermane & Lurk', title: 'DEAD TO ME', ts: now - 4 * H, pos: 100, dur: 120 },
+    ],
+  })
+  const values = seeds.filter((s) => s.kind === 'artist').map((s) => s.value)
+  assert.ok(!values.some((v) => /ICEGERGERT/i.test(v)), 'выбранный, но стабильно скипнутый артист не ведёт онлайн')
+  assert.ok(values.includes('MoonDeity'))
+  assert.ok(values.includes('Cypariss'), 'составной артист из лайкнутой истории делится на участников')
+  assert.ok(values.includes('NX!ZE'), 'составной артист онбординга по-прежнему ищется по частям')
+  assert.equal(seeds[0].source, 'history', 'история идёт первой, чтобы онлайн брал именно её')
+})
+
 test('fetchArtistRadio: свои треки + похожие артисты, без мусора и коротких', async () => {
   const calls = []
   const deps = {

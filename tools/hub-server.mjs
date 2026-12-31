@@ -105,7 +105,7 @@ import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang } 
 import { eraStationList, ERA_STATION_MIN } from './release-year.mjs'
 import { yearProfile, yearMultipliers, catalogYearShares } from './year-signal.mjs'
 import { affinityMap, affinitySeeds, graphReserve, artistGroupKey } from './artist-affinity.mjs'
-import { buildTasteFilter, artistCooldownPenalties, tasteFilterBlocks } from './taste-guards.mjs'
+import { buildTasteFilter, artistCooldownPenalties, tasteFilterBlocks, skippedArtistCooldowns, ARTIST_COOLDOWN_PENALTY } from './taste-guards.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { mergeYandex, storePath as playlistStorePath } from './catalog-playlists.mjs'
 import { cachedPlaylistTaste, discoveryBonus, playlistTrackKey } from './playlist-taste.mjs'
@@ -3689,6 +3689,11 @@ function writeArtistTuning(list) { writeJsonAtomic(TUNING_FILE, list) }
 function waveArtistCooldowns(events, now = Date.now()) {
   try {
     const map = artistCooldownPenalties(events, { now })
+    // Скипы (включая быстрые) тоже утомляют артиста: 2 разных трека за 6 ч —
+    // пауза 12 ч. Ручное «чаще» ниже снимает и этот штраф.
+    for (const key of skippedArtistCooldowns(events, { now }).keys()) {
+      if (!map.has(key)) map.set(key, ARTIST_COOLDOWN_PENALTY)
+    }
     const more = new Set()
     for (const x of readArtistTuning()) if (x && x.action === 'more') more.add(artistGroupKey(x.artist))
     for (const key of more) map.delete(key)

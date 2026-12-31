@@ -73,36 +73,66 @@ export function buildTasteSeeds({ choice, events = [], now = Date.now(), limit =
     seen.add(k)
     list.push(seed)
   }
+  // Поведение важнее стартового выбора: что человек реально дослушивает и
+  // лайкает, то и должно вести онлайн-радио. Скипы (включая быстрые) здесь
+  // считаются мягким минусом: выбранный в онбординге артист, которого
+  // стабильно пролистывают и ни разу не дослушали, больше не затравка.
+  const pos = new Map()
+  const neg = new Map()
+  const names = new Map()
+  for (const e of events || []) {
+    if (!e || !e.artist || e.preview || e.technical) continue
+    const age = Math.max(0, now - (Number(e.ts) || now))
+    if (age > 90 * DAY) continue
+    const type = String(e.type || '')
+    if (type !== 'finish' && type !== 'like' && type !== 'skip' && type !== 'dislike') continue
+    const key = normArtist(e.artist)
+    if (!key) continue
+    const w = eventWeight(e) / (1 + age / (30 * DAY))
+    if (!w) continue
+    names.set(key, canonicalArtist(e.artist))
+    if (w > 0) pos.set(key, (pos.get(key) || 0) + w)
+    else neg.set(key, (neg.get(key) || 0) + Math.abs(w))
+  }
+  const top = [...pos.keys()]
+    .map((key) => ({ key, net: (pos.get(key) || 0) - (neg.get(key) || 0) }))
+    .filter((x) => x.net > 0)
+    .sort((a, b) => b.net - a.net)
+    .slice(0, 12)
+  for (const { key } of top) {
+    // Составной кредит вроде «Cypariss, Scythermane & Lurk» iTunes целиком не
+    // находит — ведём в онлайн основного (первого) артиста.
+    const full = names.get(key) || key
+    const parts = splitArtistName(full)
+    add(history, { kind: 'artist', value: parts.length > 1 ? parts[1] : parts[0], weight: 3, source: 'history' })
+  }
+  const scoreOf = (raw) => {
+    let p = 0
+    let n = 0
+    for (const part of splitArtistName(canonicalArtist(raw))) {
+      const key = normArtist(part)
+      p += pos.get(key) || 0
+      n += neg.get(key) || 0
+    }
+    return { p, n }
+  }
   for (const raw of (choice && choice.artists) || []) {
     const full = canonicalArtist(raw)
     if (!full) continue
+    const { p, n } = scoreOf(full)
+    if (p <= 0 && n > 0) continue
     // «ICEGERGERT, A-THIS 52» iTunes не найдёт целиком — ищем каждого по отдельности.
-    for (const part of splitArtistName(full)) add(artists, { kind: 'artist', value: part, weight: 3, source: 'onboarding' })
+    const parts = splitArtistName(full)
+    for (const part of parts.length > 1 ? parts.slice(1) : parts) add(artists, { kind: 'artist', value: part, weight: 3, source: 'onboarding' })
   }
   for (const raw of (choice && choice.tags) || []) {
     const tag = String(raw || '').trim().toLowerCase()
     if (!tag || /^\d+$/.test(tag)) continue
     add(styles, { kind: 'style', value: tag, weight: 2, source: 'onboarding' })
   }
-  // История: последние 90 дней, свежее весит больше. Скипы уменьшают вес.
-  const scores = new Map()
-  const names = new Map()
-  for (const e of events || []) {
-    if (!e || !e.artist || e.preview || e.technical) continue
-    const age = Math.max(0, now - (Number(e.ts) || now))
-    if (age > 90 * DAY) continue
-    if (e.type === 'start') continue
-    const w = eventWeight(e) / (1 + age / (30 * DAY))
-    const key = normArtist(e.artist)
-    if (!key || seen.has('artist:' + key)) continue
-    scores.set(key, (scores.get(key) || 0) + w)
-    names.set(key, canonicalArtist(e.artist))
-  }
-  const top = [...scores.entries()].filter(([, w]) => w > 0).sort((a, b) => b[1] - a[1]).slice(0, 4)
-  for (const [key] of top) add(history, { kind: 'artist', value: names.get(key), weight: 2, source: 'history' })
   // Стили не вытесняются длинным списком артистов: человек может выбрать и
   // десять исполнителей, и пару жанров — в онлайне должны быть оба сигнала.
-  const out = [...artists.slice(0, 6), ...styles.slice(0, 5), ...history.slice(0, 3)]
+  const out = [...history.slice(0, 12), ...artists.slice(0, 8), ...styles.slice(0, 5), ...history.slice(12)]
   return out.slice(0, Math.max(1, limit))
 }
 

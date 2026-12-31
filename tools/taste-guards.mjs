@@ -39,6 +39,14 @@ export const ARTIST_COOLDOWN = {
   longWindowDays: 7,
   longCooldownDays: 3,
 }
+// Скипы тоже утомляют артиста: 2 разных скипнутых трека за 6 часов — пауза 12 часов.
+// Срабатывает и на быстрые скипы (<5 с): они не учат глобальный вектор вкуса,
+// но не дают одному и тому же артисту идти волной.
+export const ARTIST_SKIP_COOLDOWN = {
+  minSkips: 2,
+  windowHours: 6,
+  cooldownHours: 12,
+}
 
 // Язык -> регион. Это не про национальность человека, а про музыкальный
 // рынок/язык: волна не должна уводить в чужой регион, которого нет в профиле.
@@ -315,5 +323,44 @@ export function artistCooldownPenalties(events = [], opts = {}) {
   const { penalty = ARTIST_COOLDOWN_PENALTY, ...rest } = opts
   const out = new Map()
   for (const key of artistCooldowns(events, rest).keys()) out.set(key, penalty)
+  return out
+}
+
+/**
+ * Cooldown артиста по скипам: если за окно набралось `minSkips` разных
+ * скипнутых треков, артист не рекомендуется `cooldownHours` часов от
+ * последнего скипа. Один и тот же трек, скипнутый дважды, считается один раз.
+ */
+export function skippedArtistCooldowns(events = [], {
+  now = Date.now(),
+  minSkips = ARTIST_SKIP_COOLDOWN.minSkips,
+  windowHours = ARTIST_SKIP_COOLDOWN.windowHours,
+  cooldownHours = ARTIST_SKIP_COOLDOWN.cooldownHours,
+} = {}) {
+  const winMs = Math.max(1, Number(windowHours) || 0) * HOUR
+  const byArtist = new Map()
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (!ev || ev.preview || ev.technical) continue
+    if (String(ev.type || '') !== 'skip') continue
+    const artist = String(ev.artist || '').trim()
+    const titleKey = normStr(ev.title || '')
+    if (!artist || !titleKey) continue
+    const ts = Number(ev.ts) || 0
+    if (!(ts > 0) || ts > now) continue
+    const key = artistGroupKey(artist)
+    if (!key) continue
+    let byTrack = byArtist.get(key)
+    if (!byTrack) { byTrack = new Map(); byArtist.set(key, byTrack) }
+    const prev = byTrack.get(titleKey)
+    if (prev == null || ts > prev) byTrack.set(titleKey, ts)
+  }
+  const out = new Map()
+  for (const [key, byTrack] of byArtist) {
+    const recent = [...byTrack.values()].filter((ts) => ts >= now - winMs).sort((a, b) => a - b)
+    if (recent.length < Math.max(1, Number(minSkips) || 0)) continue
+    const last = recent[recent.length - 1]
+    const until = last + Math.max(1, Number(cooldownHours) || 0) * HOUR
+    if (until > now) out.set(key, { until, skips: recent.length, rule: 'skips' })
+  }
   return out
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   buildTasteFilter, trackRegion, tasteFilterPenalty, tasteFilterBlocks,
   learnedGenrePenalties, artistCooldowns, artistCooldownPenalties,
+  skippedArtistCooldowns, ARTIST_SKIP_COOLDOWN,
   REGION_PENALTY, ARTIST_COOLDOWN_PENALTY,
 } from './taste-guards.mjs'
 import { artistGroupKey } from './artist-affinity.mjs'
@@ -136,4 +137,26 @@ test('cooldown: лайк+finish одного трека — одно просл�
   assert.equal(map.get(artistGroupKey('Miyagi')).plays, 2)
   const penalties = artistCooldownPenalties(events, { now: NOW })
   assert.equal(penalties.get(artistGroupKey('Miyagi')), ARTIST_COOLDOWN_PENALTY)
+})
+
+test('cooldown артиста по скипам: 2 разных трека за 6 часов — пауза 12 часов, включая быстрые скипы', () => {
+  const ev = (type, artist, title, hoursAgo, extra = {}) => ({ type, artist, title, ts: NOW - hoursAgo * HOUR, ...extra })
+  const events = [
+    ev('skip', 'Astxr', 'One', 5, { pos: 1, dur: 120 }),
+    ev('skip', 'Astxr', 'Two', 4, { pos: 2, dur: 120 }),
+    ev('skip', 'Astxr', 'Two', 1, { pos: 1, dur: 120 }),
+    ev('skip', 'Astxr', 'Three', 20),
+    ev('skip', 'Dan Korshunov', 'X', 4),
+    ev('skip', 'Dan Korshunov', 'Y', 3),
+    ev('skip', 'Dan Korshunov', 'Z', 2),
+    ev('skip', 'Old', 'A', 10),
+    ev('skip', 'Old', 'B', 9),
+  ]
+  const map = skippedArtistCooldowns(events, { now: NOW })
+  assert.ok(map.has(artistGroupKey('Astxr')))
+  assert.equal(map.get(artistGroupKey('Astxr')).skips, 2, 'два разных трека в окне; третий скип того же названия не удваивает')
+  assert.equal(map.has(artistGroupKey('Old')), false, 'скипы старше окна 6 часов не считаются')
+  const later = NOW + 13 * HOUR
+  assert.equal(skippedArtistCooldowns(events, { now: later }).has(artistGroupKey('Dan Korshunov')), false)
+  assert.equal(ARTIST_SKIP_COOLDOWN.cooldownHours, 12)
 })
