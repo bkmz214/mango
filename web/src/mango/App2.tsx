@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { VolumeX, WifiOff } from 'lucide-react'
+import './extras.css'
+import { smartShuffleQueue } from './smartShuffle'
 import { TasteSummary } from './TasteSummary'
 import { DiscordSettings, useDiscord } from './Discord'
 import { parseTheme, parseNovelty, type Theme } from './profileSettings'
@@ -530,7 +532,7 @@ import {
   Film, Flame, Flower2, FolderInput, FolderOpen, Globe, Guitar, Heart, Image as ImageIcon, Leaf, Library,
   ListMusic, ListPlus, Maximize2, Mic2, Moon, Music, PartyPopper, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1,
   Search, Settings, Shuffle, SkipBack, SkipForward, Snowflake, Sparkles, Sunrise, Trash2, Volume2,
-  Waves, X, Zap, GripVertical, MoreHorizontal, Pin, RefreshCw, UserX,
+  Waves, X, Zap, GripVertical, MoreHorizontal, Pin, RefreshCw, RotateCcw, UserX,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Album, ChartCountry, ChartResult, HubMedia, Playlist, Song } from './../api'
@@ -542,6 +544,8 @@ import {
   hubPlaybackTrace,
   unplayableKeyOf, hubMarkWaveUnplayable,
   hubChartCountries, hubCharts, hubSources, setPlaylistOrder, hubWavePlaylist,
+  hubShelves, hubSnooze, hubSetArtistTuning, hubSkipReport, hubExternalSources, hubSaveExternalSources,
+  type SkipReportRow, type ExternalSourcesState,
   type SourceProbe, type YmState,
 } from './../api'
 import Onboarding, { type OnboardingChoice } from './Onboarding'
@@ -566,6 +570,9 @@ import { SearchLists, thematicSongs } from './SearchLists'
 type Item = {
   key: string; title: string; artist: string; cover?: string; coverLarge?: string; duration?: number; ytId?: string
   ymId?: string; songId?: string; preview?: string; source?: string; reason?: string
+  album?: string
+  // Совет умного перемешивания: рекомендация вклинилась в перемешанный плейлист.
+  smartShuffle?: boolean
   exactRecording?: boolean
   // Ссылка трека SoundCloud: хаб достанет по ней прямой поток (/sc-stream).
   scUrl?: string
@@ -595,7 +602,7 @@ export function insertNext(queue: Item[], idx: number, items: Item[]) {
 type Dl = { id: string; title: string; artist: string; pct: number; status: string }
 type MixTrack = { id?: string; duration?: number; artist: string; title: string; songId?: string; cover?: string; score: number; reason: string; why?: Why }
 type MixState = { ready: boolean; evidence: number; results: MixTrack[] }
-type PickItem = { key?: string; title: string; artist: string; duration?: number; songId?: string; mediaId?: string; ymId?: string; ytId?: string; url?: string; cover?: string; preview?: string; scUrl?: string; source?: string }
+type PickItem = { key?: string; title: string; artist: string; album?: string; duration?: number; songId?: string; mediaId?: string; ymId?: string; ytId?: string; url?: string; cover?: string; preview?: string; scUrl?: string; source?: string }
 function videoOf(item: PickItem) {
   return !item.songId && item.key?.startsWith('yt:') ? item.key.slice(3) : undefined
 }
@@ -763,6 +770,8 @@ function sourceOf(it: Item): { id: string; label: string } {
   if (s.includes('youtube') || s === 'yt' || key.startsWith('yt:')) return { id: 'youtube', label: 'youtube' }
   if (s.includes('deezer') || s === 'dz' || key.startsWith('dz:')) return { id: 'deezer', label: 'deezer' }
   if (s.includes('itunes') || s.includes('apple') || key.startsWith('it:')) return { id: 'itunes', label: 'itunes' }
+  if (s === 'listenbrainz' || key.startsWith('listenbrainz:')) return { id: 'listenbrainz', label: 'listenbrainz' }
+  if (s === 'lastfm' || key.startsWith('lastfm:')) return { id: 'lastfm', label: 'last.fm' }
   if (s.includes('soundcloud')) return { id: 'other', label: 'soundcloud' }
   return { id: 'other', label: '' }
 }
@@ -885,7 +894,7 @@ function hubToItem(h: MediaWithArt): Item {
   // SoundCloud-результат узнаём по id sc:… и храним его url: без него трек
   // из поиска нельзя ни играть, ни скачать.
   const scUrl = String(h.id || '').startsWith('sc:') ? String(h.url || '') : undefined
-  return { key: String(h.id || h.songId || aiKeyOf(h.artist || '', h.title || '')), title: h.title || '', artist: h.artist || '', cover: artUrl(h.cover), coverLarge: artUrl(h.coverLarge), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl, trend: h.trend, year: h.year, why: h.why, ai: isAiTagged({ genres: (h as any).genres ?? (h as any).genre, comment: (h as any).comment, moods: (h as any).moods }) || undefined }
+  return { key: String(h.id || h.songId || aiKeyOf(h.artist || '', h.title || '')), title: h.title || '', artist: h.artist || '', album: h.album, cover: artUrl(h.cover), coverLarge: artUrl(h.coverLarge), duration: h.duration, ymId, songId: h.songId, preview: h.preview, source: h.source, reason: h.reason, scUrl, trend: h.trend, year: h.year, why: h.why, ai: isAiTagged({ genres: (h as any).genres ?? (h as any).genre, comment: (h as any).comment, moods: (h as any).moods }) || undefined }
 }
 
 function searchKey(artist: string, title: string) {
@@ -912,10 +921,10 @@ function songToItem(s: Song): Item {
   // Каталожный трек: нет songId, зато есть прямой cover/preview.
   if (String(s.id || '').startsWith('cat:')) {
     const ymId = s.id.match(/^cat:ym:(\d+)$/)?.[1]
-    return { key: String(s.id), title: s.title || '', artist: s.artist || '', cover: s.cover || '', duration: s.duration, preview: s.preview, source: 'catalog', ymId }
+    return { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview, source: 'catalog', ymId }
   }
   const ytId = ytIdFromPath(s.path)
-  return { key: 's:' + s.id, title: s.title || '', artist: s.artist || '', cover: s.coverArt ? coverUrl(s.coverArt) : '', duration: s.duration, songId: s.id, ai: isAiTagged(s), ...(ytId ? { ytId } : {}) }
+  return { key: 's:' + s.id, title: s.title || '', artist: s.artist || '', album: s.album, cover: s.coverArt ? coverUrl(s.coverArt) : '', duration: s.duration, songId: s.id, ai: isAiTagged(s), ...(ytId ? { ytId } : {}) }
 }
 
 /**
@@ -1609,6 +1618,19 @@ export default function App2() {
   const [taste, setTaste] = useState<Awaited<ReturnType<typeof hubTaste>>>(null)
   const [likedOpen, setLikedOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // 2.3.0: полки волны, частые скипы, внешние источники рекомендаций.
+  const [shelves, setShelves] = useState<{ releaseRadar: HubMedia[]; forgotten: (HubMedia & { daysAgo?: number })[] } | null>(null)
+  const shelvesAsked = useRef(false)
+  const [skips, setSkips] = useState<SkipReportRow[] | null>(null)
+  const [skipsBusy, setSkipsBusy] = useState(false)
+  const [skipsOpen, setSkipsOpen] = useState(false)
+  const [extOpen, setExtOpen] = useState(false)
+  const [extState, setExtState] = useState<ExternalSourcesState | null>(null)
+  const [extUser, setExtUser] = useState('')
+  const [extLbToken, setExtLbToken] = useState('')
+  const [extLastfm, setExtLastfm] = useState('')
+  const [extBusy, setExtBusy] = useState(false)
+  const [smartBusy, setSmartBusy] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   // Своё подтверждение вместо window.confirm: системный диалог выбивается из темы
   // и блокирует поток, пока его не закроют.
@@ -1656,6 +1678,7 @@ export default function App2() {
   const ctxMenuRef = useRef<HTMLDivElement>(null)
   const pickRef = useRef<HTMLDivElement>(null)
   const setRef = useRef<HTMLDivElement>(null)
+  const prevTrackRef = useRef<{ key: string; album?: string; artist?: string } | null>(null)
   useDismiss(!!ctxMenu, () => setCtxMenu(null), ctxMenuRef, true, ctxMenu?.trigger)
   useDismiss(!!plPick, () => setPlPick(null), pickRef, true)
   useDismiss(settingsOpen, () => setSettingsOpen(false), setRef, true)
@@ -1741,7 +1764,7 @@ export default function App2() {
     for (let i = idx + 1; i < Math.min(idx + 4, queue.length); i++) {
       const it = queue[i]
       if (it?.songId || !it?.title) continue
-      hubWarm(it.artist || '', it.title, videoOf(it)).catch(() => {})
+      hubWarm(it.artist || '', it.title, videoOf(it), quality).catch(() => {})
     }
     // Первый клик раньше всегда был холодным: грелись только СЛЕДУЮЩИЕ треки,
     // а тот, по которому человек кликнет, — нет. Замер 2026-12-12 на холодном
@@ -1750,9 +1773,9 @@ export default function App2() {
     // к моменту клика файл уже на диске и играет за 0.02 с.
     if (!playing) {
       const cur = queue[idx]
-      if (cur && !cur.songId && cur.title) hubWarm(cur.artist || '', cur.title, videoOf(cur)).catch(() => {})
+      if (cur && !cur.songId && cur.title) hubWarm(cur.artist || '', cur.title, videoOf(cur), quality).catch(() => {})
     }
-  }, [queue, idx, playing, offline])
+  }, [queue, idx, playing, offline, quality])
 
   // прогреваем обложки следующих треков, чтобы в плеере не было пустых квадратов
   useEffect(() => {
@@ -2568,6 +2591,15 @@ export default function App2() {
           return
         }
         if (cancel || !url || !audio.current) return
+        // Плавное начало не нужно внутри одного альбома: треки задуманы
+        // звучать слитно, и подъём громкости на каждом рвёт замысел. Сравниваем
+        // альбом и артиста предыдущего запуска, а не только соседство в очереди.
+        const prevTrack = prevTrackRef.current
+        const normAlbum = (s?: string) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ')
+        const sameAlbum = Boolean(prevTrack && prevTrack.key !== current.key && prevTrack.album && current.album
+          && normAlbum(prevTrack.album) === normAlbum(current.album)
+          && normAlbum(prevTrack.artist) === normAlbum(current.artist))
+        prevTrackRef.current = { key: current.key, album: current.album, artist: current.artist }
         srcKeyRef.current = current.key
         // внешние потоки идём через хаб: без CORS Web Audio (эквалайзер) глушит звук
         const hubOrigin = 'http://127.0.0.1:4540'
@@ -2583,7 +2615,7 @@ export default function App2() {
           ensureGraph()
           ctxRef.current?.resume()
           const a = audio.current
-          if (crossfade > 0) {
+          if (crossfade > 0 && !sameAlbum) {
             a.volume = 0
             const t0 = performance.now()
             const ramp = () => {
@@ -2647,6 +2679,15 @@ export default function App2() {
   // waveSeed из состояния в ней устаревает. Тот же приём, что у recentRef.
   const waveSeedRef = useRef<{ kind: string; stationId?: string } | null>(null)
   waveSeedRef.current = waveSeed
+  // Полки «Новинки твоих артистов» и «Забытое» подгружаем один раз при первом
+  // открытии волны: хаб сам кэширует ответ на 6 часов, а волна не должна ждать.
+  useEffect(() => {
+    if (tab !== 'wave' || offline || hubOk !== true || shelvesAsked.current) return
+    shelvesAsked.current = true
+    void hubShelves(8).then((r) => {
+      setShelves({ releaseRadar: r.releaseRadar ?? [], forgotten: r.forgotten ?? [] })
+    }).catch(() => setShelves({ releaseRadar: [], forgotten: [] }))
+  }, [tab, offline, hubOk])
   // Волна — это очередь, которую можно продолжать. Флаг нужен, чтобы догрузка
   // не подмешивала /wave в плейлист или в результаты поиска.
   const [queueSource, setQueueSource] = useState<{label:string; history?:boolean} | null>(null)
@@ -2966,7 +3007,7 @@ export default function App2() {
     let owned: typeof firstWave.current = null
     const timer = window.setTimeout(() => {
       const salt = newSalt()
-      const result = hubWaveDetail(24, undefined, waveScope, novelty, undefined, salt)
+      const result = hubWaveDetail(24, undefined, waveScope, novelty, undefined, salt, undefined, false, quality)
       const entry = { salt, until: Date.now() + 60000, result }
       firstWave.current = owned = entry
       void result.then(async rep => {
@@ -3009,7 +3050,7 @@ export default function App2() {
     try {
       const fromStartup = await initial?.result.catch(() => null)
       if (request !== stationRequest.current) return
-      const rep = fromStartup?.results.length ? fromStartup : await hubWaveDetail(24, seed, scopeArg || waveScope, novelty, undefined, waveSaltRef.current)
+      const rep = fromStartup?.results.length ? fromStartup : await hubWaveDetail(24, seed, scopeArg || waveScope, novelty, undefined, waveSaltRef.current, undefined, false, quality)
       if (request !== stationRequest.current) return
       // Шаг деградации показываем только когда он был: обычная волна молчит.
       setWaveDegraded(rep.degraded)
@@ -3134,7 +3175,7 @@ export default function App2() {
       else {
         const last = before[refreshTail ? refreshTail.index : before.length - 1]
         const previous = last ? JSON.stringify([last.artist || '', last.title || '']) : undefined
-        const rep = await hubWaveDetail(24, undefined, waveScope, novelty, exclude, refreshTail ? newSalt() : waveSaltRef.current, previous, onboarding)
+        const rep = await hubWaveDetail(24, undefined, waveScope, novelty, exclude, refreshTail ? newSalt() : waveSaltRef.current, previous, onboarding, quality)
         r = rep.results
         fail = rep.error || ''
       }
@@ -3830,6 +3871,91 @@ export default function App2() {
     }
   }
 
+  /** «Не сейчас»: скрыть трек (или всего артиста) из волны на 30 дней. */
+  async function snoozeItem(item: PickItem, artistScope = false) {
+    const artist = String(item.artist || '').trim()
+    const title = String(item.title || '').trim()
+    if (!artist || (!artistScope && !title)) return
+    const ok = await hubSnooze(artistScope ? { artist, artistScope: true } : { artist, title })
+    if (!ok) { setNote('Не удалось скрыть — хаб не отвечает'); return }
+    const sameArtist = artistScope && current && artistNames(current.artist || '').some((n) => n.toLowerCase() === artist.toLowerCase())
+    if ((!artistScope && current && aiKeyOf(current.artist, current.title) === aiKeyOf(artist, title)) || sameArtist) next()
+    setNote(artistScope ? artist + ' скрыт из волны на 30 дней' : '«' + title + '» не появится в волне 30 дней')
+  }
+
+  /** «Реже / чаще этот артист»: мягкая настройка волны, обратимая в один клик. */
+  async function tuneArtist(artist: string, action: 'less' | 'more' | 'clear') {
+    const name = String(artist || '').trim()
+    if (!name) return
+    const ok = await hubSetArtistTuning(name, action)
+    if (!ok) { setNote('Не удалось сохранить настройку — хаб не отвечает'); return }
+    setNote(action === 'less' ? name + ' будет реже в волне' : action === 'more' ? name + ' будет чаще в волне' : 'Настройка для ' + name + ' сброшена')
+  }
+
+  async function loadSkips() {
+    if (skipsBusy) return
+    setSkipsBusy(true)
+    try { setSkips(await hubSkipReport(12, 2)) } finally { setSkipsBusy(false) }
+  }
+
+  async function skipAction(row: SkipReportRow, action: 'snooze' | 'snooze-artist' | 'less' | 'dislike') {
+    try {
+      if (action === 'snooze' || action === 'snooze-artist') {
+        const artistScope = action === 'snooze-artist'
+        const ok = await hubSnooze(artistScope ? { artist: row.artist, artistScope: true } : { artist: row.artist, title: row.title })
+        if (!ok) { setNote('Не удалось сохранить — хаб не отвечает'); return }
+        if (current && (artistScope
+          ? artistNames(current.artist || '').some((n) => n.toLowerCase() === row.artist.toLowerCase())
+          : aiKeyOf(current.artist, current.title) === aiKeyOf(row.artist, row.title))) next()
+        setNote(artistScope ? row.artist + ' скрыт из волны на 30 дней' : '«' + row.title + '» не появится в волне 30 дней')
+      } else if (action === 'less') {
+        const ok = await hubSetArtistTuning(row.artist, 'less')
+        if (!ok) { setNote('Не удалось сохранить — хаб не отвечает'); return }
+        setNote(row.artist + ' будет реже в волне')
+      } else {
+        await hubDislike({ artist: row.artist, title: row.title })
+        if (current && aiKeyOf(current.artist, current.title) === aiKeyOf(row.artist, row.title)) next()
+        setNote('«' + row.title + '» больше не будем предлагать')
+      }
+      setSkips((prev) => prev ? prev.filter((x) => x.key !== row.key) : prev)
+    } catch (e) { setNote(String((e as any)?.message || e)) }
+  }
+
+  async function loadExternal() {
+    const s = await hubExternalSources()
+    setExtState(s)
+    setExtUser(s.listenbrainzUser || '')
+    setExtLbToken('')
+    setExtLastfm('')
+  }
+
+  async function saveExternal() {
+    if (extBusy) return
+    setExtBusy(true)
+    try {
+      const patch: { listenbrainzUser?: string; listenbrainzToken?: string; lastfmApiKey?: string } = { listenbrainzUser: extUser.trim() }
+      if (extLbToken.trim()) patch.listenbrainzToken = extLbToken.trim()
+      if (extLastfm.trim()) patch.lastfmApiKey = extLastfm.trim()
+      const s = await hubSaveExternalSources(patch)
+      setExtState(s)
+      setExtLbToken('')
+      setExtLastfm('')
+      setNote('Источники рекомендаций сохранены')
+    } catch (e) { setNote('Не удалось сохранить: ' + String((e as any)?.message || e)) } finally { setExtBusy(false) }
+  }
+
+  async function clearExternalKeys() {
+    if (extBusy) return
+    setExtBusy(true)
+    try {
+      const s = await hubSaveExternalSources({ listenbrainzToken: '', lastfmApiKey: '' })
+      setExtState(s)
+      setExtLbToken('')
+      setExtLastfm('')
+      setNote('Ключи внешних источников удалены')
+    } catch (e) { setNote(String((e as any)?.message || e)) } finally { setExtBusy(false) }
+  }
+
 
   // --- search ---
   async function runSearch(value = searchValue) {
@@ -4085,6 +4211,25 @@ export default function App2() {
       if (!items.length) { setNote('В плейлисте пока нет треков'); return }
       playItem(items, 0, {label:"Плейлист · " + p.name})
     } catch (e) { if (request === stationRequest.current) setNote(String(e)) }
+  }
+
+  /**
+   * Умное перемешивание открытого плейлиста: свои треки тасуются, а между
+   * ними встают рекомендации по звучанию плейлиста (хаб — /wave-playlist).
+   */
+  async function smartShufflePlaylist() {
+    if (!plOpen || smartBusy) return
+    if (!plItems.length) { setNote('В плейлисте пока нет треков'); return }
+    setSmartBusy(true)
+    try {
+      const recs = await hubWavePlaylist(plOpen.id, 24)
+      const recItems = recs.map((h) => hubToItem(h))
+      const { queue: mixed, added } = smartShuffleQueue(plItems, recItems, { every: 2, maxRecs: 12 })
+      playItem(mixed, 0, { label: 'Плейлист · ' + plOpen.name + (added ? ' · умное перемешивание' : '') })
+      setNote(added
+        ? 'Умное перемешивание: ' + added + ' ' + plural(added, 'совет', 'совета', 'советов') + ' между твоими треками'
+        : 'Похожих треков не нашлось — просто перемешал плейлист')
+    } catch (e) { setNote(String((e as any)?.message || e)) } finally { setSmartBusy(false) }
   }
 
   async function playAlbum(id: string, shuffle = false, albumName?:string) {
@@ -4839,6 +4984,8 @@ export default function App2() {
 
   const waveHome = tab === 'wave' && !songOpen && !offline
   const featured = current || (!waveSeed && !offline ? wavePreview : null)
+  const shelfRadar = (shelves?.releaseRadar ?? []).map(hubToItem)
+  const shelfForgotten = (shelves?.forgotten ?? []).map(hubToItem)
   const tone = waveTones[Math.max(0, idx) % waveTones.length]
   const SourceIcon = queueSource || waveSeed?.kind === 'playlist' ? ListMusic : waveSeed?.kind === 'station' ? Radio : waveSeed ? Music : Waves
   const sourceTitle = queueSource ? `${queueSource.label} · ${idx + 1} из ${queue.length}`
@@ -5226,6 +5373,54 @@ export default function App2() {
                 </Rail>
               )}
 
+              {shelfRadar.length > 0 && (
+                <Rail title="Новинки твоих артистов" count={shelfRadar.length} open={!closed.releaseRadar} onToggle={() => toggleRail('releaseRadar')} compact>
+                  {shelfRadar.map((it, i) => (
+                    <div key={it.key} className="card-wrap">
+                      <button
+                        className="card"
+                        aria-label={it.title + (it.artist ? ' — ' + it.artist : '')}
+                        data-tip={it.reason || 'свежий релиз твоего артиста'}
+                        onClick={() => playItem(shelfRadar, i, { label: 'Новинки твоих артистов' })}
+                        onContextMenu={(e) => openCtx(e, it)}
+                      >
+                        <div className="card-art mix-art" style={monoGrad(it.title)}>
+                          <Cover src={it.cover} fallback={<span className="mix-mono">{monoOf(it.title)}</span>} />
+                          <SourceBadge card item={it} downloaded={!!downloadedForItem(lib, it)} />
+                          <span className="card-play" aria-hidden="true" />
+                        </div>
+                        <div className="card-title">{it.title}</div>
+                        <div className="card-sub">{shortArtists(it.artist)}{it.year ? ' · ' + it.year : ''}</div>
+                      </button>
+                    </div>
+                  ))}
+                </Rail>
+              )}
+
+              {shelfForgotten.length > 0 && (
+                <Rail title="Забытое" count={shelfForgotten.length} open={!closed.forgotten} onToggle={() => toggleRail('forgotten')} compact>
+                  {shelfForgotten.map((it, i) => (
+                    <div key={it.key} className="card-wrap">
+                      <button
+                        className="card"
+                        aria-label={it.title + (it.artist ? ' — ' + it.artist : '')}
+                        data-tip={it.reason || 'давно не слушал'}
+                        onClick={() => playItem(shelfForgotten, i, { label: 'Забытое' })}
+                        onContextMenu={(e) => openCtx(e, it)}
+                      >
+                        <div className="card-art mix-art" style={monoGrad(it.title)}>
+                          <Cover src={it.cover} fallback={<span className="mix-mono">{monoOf(it.title)}</span>} />
+                          <SourceBadge card item={it} downloaded={!!downloadedForItem(lib, it)} />
+                          <span className="card-play" aria-hidden="true" />
+                        </div>
+                        <div className="card-title">{it.title}</div>
+                        <div className="card-sub">{shortArtists(it.artist)}{it.reason ? ' · ' + it.reason : ''}</div>
+                      </button>
+                    </div>
+                  ))}
+                </Rail>
+              )}
+
 
               {hubOk === false && !stations.length && (
                 <div className="offline-note" role="status">Подключаемся к серверу Mango. Станции появятся автоматически.</div>
@@ -5268,6 +5463,7 @@ export default function App2() {
                   <div className="track-main">
                     <div className="track-title">{it.title}</div>
                     <div className="track-sub">
+                      {it.smartShuffle && <span className="trend-tag" data-tip="Добавлено умным перемешиванием как совет по звучанию">совет</span>}
                       {it.trend ? <span className="trend-tag" data-tip="Трек сейчас в топе чартов — волна подхватила его, потому что он подходит по вкусу">в топе</span> : null}
                       {it.artist}{it.year ? ' · ' + it.year : ''}{it.reason ? ' · ' + it.reason : ''}
                     </div>
@@ -5533,6 +5729,7 @@ export default function App2() {
                       </div>
                       <div className="pl-hero-actions">
                         <button className="btn btn-primary" disabled={!plItems.length} onClick={() => plItems.length && playItem(plItems, 0)}><Play size={15} strokeWidth={STROKE} /><span>Слушать</span></button>
+                        <button className="btn" disabled={!plItems.length || smartBusy} data-tip="Перемешать плейлист и вставить похожие треки между своими" onClick={() => void smartShufflePlaylist()}><Sparkles size={15} strokeWidth={STROKE} /><span>{smartBusy ? 'Смешиваю…' : 'Умное перемешивание'}</span></button>
                         <button className="ghost-btn pl-dots" aria-label="Действия с плейлистом" data-tip="Ещё" onClick={(e) => openCtxAt(e.currentTarget, { title: plOpen.name, artist: plSongs.length + ' ' + plural(plSongs.length, 'трек', 'трека', 'треков') }, { kind: 'playlistPage', pl: plOpen })}><MoreHorizontal size={18} strokeWidth={STROKE} /></button>
                         <button className="btn" data-tip="Добавить файлы с компьютера в этот плейлист" onClick={() => { pendingPl.current = plOpen.id; fileRef.current?.click() }}><FolderInput size={15} strokeWidth={STROKE} /><span>Загрузить трек</span></button>
                         <button className="btn" onClick={() => { setPlOpen(null); setPlSongs([]); setPlQuery('') }}><ChevronLeft size={15} strokeWidth={STROKE} /><span>Все плейлисты</span></button>
@@ -6096,7 +6293,7 @@ export default function App2() {
               </div>
             </div>
             <div className="set-row">
-              <SettingHint label="Плавное начало">При запуске трека громкость плавно поднимается до выбранного уровня. Если выключено, трек сразу играет на выбранной громкости.</SettingHint>
+              <SettingHint label="Плавное начало">При запуске трека громкость плавно поднимается до выбранного уровня. Если выключено, трек сразу играет на выбранной громкости. Внутри одного альбома подъём не делается — соседние треки звучат слитно.</SettingHint>
               <button type="button" role="switch" aria-label="Плавное начало" aria-checked={crossfade > 0} className={'switch' + (crossfade > 0 ? ' on' : '')} onClick={() => setCrossfade(crossfade > 0 ? 0 : 2)}><i /></button>
             </div>
             <h3 className="set-group">Персонализация</h3>
@@ -6119,6 +6316,61 @@ export default function App2() {
                 ))}
               </div>
             </div>
+            </details>
+            <details className="set-fold" onToggle={(e) => { const open = e.currentTarget.open; setSkipsOpen(open); if (open) void loadSkips() }}>
+              <summary>Частые скипы</summary>
+              {skipsOpen && <>
+              <div className="set-note">Треки, которые ты чаще всего пропускаешь. Можно отложить на 30 дней, сделать артиста реже или убрать трек из рекомендаций.</div>
+              {skipsBusy && !skips && <div className="set-note" role="status">Считаю…</div>}
+              {skips && !skips.length && <div className="set-note">Пока нечего показать — скипов ещё мало.</div>}
+              {skips && skips.length > 0 && (
+                <div className="skip-list">
+                  {skips.map((row) => (
+                    <div key={row.key} className="skip-row">
+                      <div className="skip-row-main">
+                        <div className="skip-title">{row.title}</div>
+                        <div className="skip-meta">{row.artist} · пропущен {row.skips} из {Math.max(row.starts, row.skips, 1)} · {Math.round(row.skipRate * 100)}%</div>
+                      </div>
+                      <div className="skip-actions">
+                        <button className="btn" onClick={() => void skipAction(row, 'snooze')}>Не сейчас</button>
+                        <button className="btn" onClick={() => void skipAction(row, 'snooze-artist')}>Скрыть артиста</button>
+                        <button className="btn" onClick={() => void skipAction(row, 'less')}>Реже артист</button>
+                        <button className="btn" onClick={() => void skipAction(row, 'dislike')}>Убрать трек</button>
+                      </div>
+                    </div>
+                  ))}
+                  <div className="set-row">
+                    <span>Скипы за последние 4 месяца</span>
+                    <button className="btn" disabled={skipsBusy} onClick={() => void loadSkips()}>{skipsBusy ? 'Считаю…' : 'Обновить'}</button>
+                  </div>
+                </div>
+              )}
+              </>}
+            </details>
+            <details className="set-fold" onToggle={(e) => { const open = e.currentTarget.open; setExtOpen(open); if (open) void loadExternal() }}>
+              <summary>Третий источник · ListenBrainz и Last.fm</summary>
+              {extOpen && <>
+              <div className="set-note">Необязательно. Волна добавит советы похожих слушателей с пометкой источника. Дослушанные и лайкнутые треки можно отправлять в ListenBrainz — токен хранится только на этом компьютере и не показывается в интерфейсе.</div>
+              <div className="set-row ext-field">
+                <label htmlFor="ext-lb-user">Пользователь ListenBrainz</label>
+                <input id="ext-lb-user" className="ext-input" value={extUser} onChange={(e) => setExtUser(e.target.value)} placeholder="например, rob" autoComplete="off" spellCheck={false} />
+              </div>
+              <div className="set-row ext-field">
+                <label htmlFor="ext-lb-token">Токен ListenBrainz {extState?.hasListenBrainzToken ? '· сохранён' : '· не задан'}</label>
+                <input id="ext-lb-token" type="password" className="ext-input" value={extLbToken} onChange={(e) => setExtLbToken(e.target.value)} placeholder={extState?.hasListenBrainzToken ? 'оставь пустым, чтобы не менять' : 'для отправки прослушиваний'} autoComplete="new-password" />
+              </div>
+              <div className="set-row ext-field">
+                <label htmlFor="ext-lastfm">API-ключ Last.fm {extState?.hasLastFmKey ? '· сохранён' : '· не задан'}</label>
+                <input id="ext-lastfm" type="password" className="ext-input" value={extLastfm} onChange={(e) => setExtLastfm(e.target.value)} placeholder={extState?.hasLastFmKey ? 'оставь пустым, чтобы не менять' : 'для советов Last.fm'} autoComplete="new-password" />
+              </div>
+              <div className="set-row">
+                <span>Ключи хранятся только на этом компьютере</span>
+                <span className="ext-buttons">
+                  <button className="btn btn-primary" disabled={extBusy} onClick={() => void saveExternal()}>{extBusy ? 'Сохраняю…' : 'Сохранить'}</button>
+                  <button className="btn" disabled={extBusy || (!extState?.hasListenBrainzToken && !extState?.hasLastFmKey)} onClick={() => void clearExternalKeys()}>Забыть ключи</button>
+                </span>
+              </div>
+              </>}
             </details>
             {'__TAURI_INTERNALS__' in window && <>
               <DiscordSettings enabled={discordEnabled} change={on=>{localStorage.setItem('mango.discordEnabled',on?'1':'0');setDiscordEnabled(on)}}/>
@@ -6290,6 +6542,16 @@ export default function App2() {
                   }}><Heart size={15} strokeWidth={STROKE} /><span>{menuStar && stars[menuStar.id] ? 'Убрать лайк' : 'Нравится'}</span></button>
                 })()}
                 <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; if (c) openPick({ ...c.item }, c.x, c.y) }}><Plus size={15} strokeWidth={STROKE} /><span>В плейлист…</span></button>
+                {ctxMenu.item.title && ctxMenu.item.artist && (
+                  <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const it = c?.item; setCtxMenu(null); if (it) void snoozeItem(it) }}><Snowflake size={15} strokeWidth={STROKE} /><span>Не сейчас · 30 дней</span></button>
+                )}
+                {ctxMenu.item.artist && (
+                  <>
+                    <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = String(c?.item.artist || '').trim(); setCtxMenu(null); if (artist) void tuneArtist(artist, 'less') }}><ChevronDown size={15} strokeWidth={STROKE} /><span>Реже этот артист</span></button>
+                    <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = String(c?.item.artist || '').trim(); setCtxMenu(null); if (artist) void tuneArtist(artist, 'more') }}><Flame size={15} strokeWidth={STROKE} /><span>Чаще этот артист</span></button>
+                    <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = String(c?.item.artist || '').trim(); setCtxMenu(null); if (artist) void tuneArtist(artist, 'clear') }}><RotateCcw size={15} strokeWidth={STROKE} /><span>Сбросить настройку артиста</span></button>
+                  </>
+                )}
                 {ctxMenu.item.artist && (
                   <button className="ctx-row" role="menuitem" onClick={() => { const c = ctxMenu; const artist = String(c?.item.artist || '').trim(); if (!artist) return; setCtxMenu(null); void toggleArtistBan(artist) }}><UserX size={15} strokeWidth={STROKE} /><span>{artistBans.includes(String(ctxMenu.item.artist).toLowerCase()) ? 'Вернуть артиста' : 'Не хочу этого артиста'}</span></button>
                 )}

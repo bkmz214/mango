@@ -93,6 +93,10 @@ import { migrate, readSchemaVersion, SchemaTooNewError, SCHEMA_VERSION } from '.
 import { runtimeStatus, downloadPlan, ensureRuntime } from './fetch-runtime.mjs'
 import { needsSeed, readSeedQueries, readSeedSections, runFirstRunSeed, publicSeed, SEED_FIRST, SEED_USABLE } from './first-run-seed.mjs'
 import { searchSeeds } from './catalog-seed.mjs'
+import { alchemyVector, pathWaypoints } from './wave-lab.mjs'
+import { activeSnoozes, addSnooze, removeSnooze, filterSnoozed, skipReport, setArtistTuning, artistTuningMap } from './feedback-rules.mjs'
+import { forgottenFromEvents, releaseRadarFilter } from './shelves.mjs'
+import { fetchListenBrainzCf, fetchLastFmSimilar, submitListenBrainzListen } from './external-recs.mjs'
 import { embedMissing } from './catalog-embed.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
 import { countrySources, loadChart } from './chart-sources.mjs'
@@ -603,9 +607,11 @@ const server = http.createServer({ keepAliveTimeoutBuffer: 15000 }, (req, res) =
     const playlist = testListen.realPlaylistRoute && req.url.startsWith('/wave-playlist?')
     const stations = testListen.realStationsRoute && req.url === '/stations'
     const clip = testListen.realAudioRoute && req.url.startsWith('/sc-clip?')
+    const labGet = testListen.realWaveRoute && req.method === 'GET' && ['/shelves', '/external-sources', '/snoozes', '/wave/tune', '/wave/skip-report', '/wave/alchemy', '/wave/path'].some((p) => req.url === p || req.url.startsWith(p + '?'))
+    const labWrite = testListen.realWaveRoute && (req.method === 'POST' || req.method === 'DELETE') && ['/snoozes', '/wave/tune', '/external-sources', '/listen'].some((p) => req.url === p)
     const onboarding = testListen.realOnboardingRoute && ((req.method === 'POST' && req.url === '/onboarding/choice') ||
       (req.method === 'GET' && ['/onboarding/clusters', '/onboarding/progress', '/onboarding/status'].includes(req.url)))
-    if (!profile && !onboarding && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain && !wave && !playlist && !stations && !clip))) return json(res, 404, {})
+    if (!profile && !onboarding && !labWrite && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain && !wave && !playlist && !stations && !clip && !labGet))) return json(res, 404, {})
   }
   if (restoring && !['/profile/decision', '/profile/commit', '/profile/rollback', '/health'].includes(req.url)) {
     return json(res, 409, { error: 'Идёт восстановление профиля' })
@@ -3122,7 +3128,7 @@ async function ytWebmReserve(id, out, prio, deadline, attempt = 1, meta, sink, p
     if (timeout < (attempt === 1 ? 1000 : minRetryMs)) return reject(new Error('нет времени для WebM'))
     const file = out.replace(/\.m4a$/, '.webm')
     const tmp = file + '.' + process.pid + '.tmp'
-    execFile(pyBin(), ['-m', 'yt_dlp', '--ignore-config', '--no-cache-dir', '--no-warnings', '--no-playlist',
+    execFile(pyBin(), ['-m', 'yt_dlp', '--ignore-config', '--no-warnings', '--no-playlist',
       '--quiet', '--socket-timeout', '3', '--retries', '1', '--extractor-retries', '0', '--no-simulate',
       ...(typeof nodeJsRuntimeArgs === 'function' ? nodeJsRuntimeArgs() : []),
       '--print', 'after_move:%(id)s %(format_id)s %(filesize)s %(language)s %(format_note)s', '-f', wanted, '-o', tmp, ytWatch(id)],
@@ -3659,7 +3665,121 @@ function dislikeIdentity(x) {
  * расходились бы в том, какой язык у трека.
  */
 function filterDisliked(list) {
-  return filterByDislikes(list, readDislikes(), trackLang)
+  return filterSnoozed(filterByDislikes(list, readDislikes(), trackLang), readSnoozes())
+}
+
+// ── «Не сейчас», «реже/чаще», внешние источники (2.3.0) ─────────────────────
+const SNOOZE_FILE = path.join(path.dirname(FEATURES), 'snoozes.json')
+const TUNING_FILE = path.join(path.dirname(FEATURES), 'artist-tuning.json')
+const EXTERNAL_FILE = path.join(path.dirname(FEATURES), 'external-sources.json')
+const EXTERNAL_CACHE_TTL = 60 * 60 * 1000
+
+function readSnoozes() {
+  return activeSnoozes(readJsonList(SNOOZE_FILE), Date.now())
+}
+function writeSnoozes(list) {
+  // Просроченные не копим: файл — только то, что реально скрыто сейчас.
+  writeJsonAtomic(SNOOZE_FILE, activeSnoozes(list, Date.now()))
+}
+function readArtistTuning() { return readJsonList(TUNING_FILE) }
+function writeArtistTuning(list) { writeJsonAtomic(TUNING_FILE, list) }
+
+function readExternalSources() {
+  try {
+    const j = JSON.parse(fs.readFileSync(EXTERNAL_FILE, 'utf8'))
+    return {
+      listenbrainzUser: String(j && j.listenbrainzUser || '').trim(),
+      listenbrainzToken: String(j && j.listenbrainzToken || '').trim(),
+      lastfmApiKey: String(j && j.lastfmApiKey || '').trim(),
+    }
+  } catch {
+    return { listenbrainzUser: '', listenbrainzToken: '', lastfmApiKey: '' }
+  }
+}
+function publicExternalSources(s) {
+  return {
+    listenbrainzUser: s.listenbrainzUser || '',
+    hasListenBrainzToken: Boolean(s.listenbrainzToken),
+    hasLastFmKey: Boolean(s.lastfmApiKey),
+  }
+}
+function externalItem(row, source, reason, i) {
+  const key = trackKey(row.artist, row.title)
+  return {
+    id: source + ':' + (row.mbid || key),
+    artist: row.artist,
+    title: row.title,
+    album: '', cover: '', preview: '',
+    duration: Number(row.duration) || 0,
+    source, online: true, via: source,
+    reason,
+    onlineScore: Math.max(0.15, 0.95 - i * 0.03),
+  }
+}
+function lastTasteSeed(events) {
+  const list = Array.isArray(events) ? events : []
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i]
+    if (!e || e.preview || e.technical) continue
+    if (!e.artist || !e.title) continue
+    if (e.type && !['finish', 'like', 'start'].includes(String(e.type))) continue
+    return { artist: String(e.artist), title: String(e.title) }
+  }
+  return null
+}
+/** Внешние рекомендации для волны. Сбой/таймаут источника не ломает волну. */
+async function externalWaveItems(events, { seedArtist = '', seedTitle = '', limit = 12 } = {}) {
+  const sources = readExternalSources()
+  const out = []
+  const seedMode = Boolean(seedArtist && seedTitle)
+  if (!seedMode && sources.listenbrainzUser) {
+    const user = sources.listenbrainzUser
+    const cache = readExternalCache()
+    const key = 'lb:' + user.toLowerCase()
+    let hit = cache.get(key)
+    if (!hit || Date.now() - hit.at > EXTERNAL_CACHE_TTL) {
+      try {
+        const rows = await fetchListenBrainzCf(user, { limit: Math.max(12, limit) })
+        hit = { at: Date.now(), rows }
+        cache.set(key, hit)
+      } catch { hit = hit || { at: 0, rows: [] } }
+    }
+    for (let i = 0; i < Math.min(hit.rows.length, limit); i++) {
+      out.push(externalItem(hit.rows[i], 'listenbrainz', 'советуют похожие слушатели', i))
+    }
+  }
+  if (sources.lastfmApiKey) {
+    const seed = seedMode ? { artist: seedArtist, title: seedTitle } : lastTasteSeed(events)
+    if (seed && seed.artist && seed.title) {
+      const cache = readExternalCache()
+      const key = 'lf:' + seed.artist.toLowerCase() + '|' + seed.title.toLowerCase()
+      let hit = cache.get(key)
+      if (!hit || Date.now() - hit.at > EXTERNAL_CACHE_TTL) {
+        try {
+          const rows = await fetchLastFmSimilar(sources.lastfmApiKey, seed.artist, seed.title, { limit: 20 })
+          hit = { at: Date.now(), rows }
+          cache.set(key, hit)
+        } catch { hit = hit || { at: 0, rows: [] } }
+      }
+      for (let i = 0; i < Math.min(hit.rows.length, Math.max(8, limit)); i++) {
+        out.push(externalItem(hit.rows[i], 'lastfm', 'похоже по слушателям Last.fm', out.length))
+      }
+    }
+  }
+  return out
+}
+function readExternalCache() {
+  return (globalThis.__externalRecCache ||= new Map())
+}
+/** Фоновый скроббл в ListenBrainz: только finish/like, без превью и техсбоев. */
+function scrobbleListenBrainz(b) {
+  try {
+    const type = String(b && b.type || '')
+    if ((type !== 'finish' && type !== 'like') || b.preview || b.technical) return
+    const sources = readExternalSources()
+    if (!sources.listenbrainzToken || !b.artist || !b.title) return
+    submitListenBrainzListen(sources.listenbrainzToken, b.artist, b.title, { ts: Number(b.ts) || Date.now(), album: b.album || undefined }).catch(() => {})
+  } catch { /* скроббл не должен влиять на ответ /listen */ }
 }
 
 /**
@@ -3728,6 +3848,78 @@ if (url.pathname === '/dislikes' && req.method === 'DELETE') {
 
 if (url.pathname === '/dislikes') {
   return json(res, 200, { results: readDislikes() })
+}
+
+// «Не сейчас на 30 дней»: мягкий snooze трека или артиста.
+if (url.pathname === '/snoozes' && (req.method === 'POST' || req.method === 'DELETE')) {
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
+  req.on('end', () => {
+    try {
+      const b = JSON.parse(raw || '{}')
+      const artist = String(b.artist || '').trim()
+      const title = String(b.title || '').trim()
+      const artistScope = b.artistScope === true || b.artistScope === '1' || b.scope === 'artist'
+      if (!artist) return json(res, 400, { error: 'no artist' })
+      if (!artistScope && !title) return json(res, 400, { error: 'no title' })
+      let list = readJsonList(SNOOZE_FILE)
+      if (req.method === 'POST') list = addSnooze(list, { artist, title, artistScope }, Date.now(), Number(b.days) || undefined)
+      else list = removeSnooze(list, { artist, title, artistScope })
+      writeSnoozes(list)
+      const active = readSnoozes()
+      return json(res, 200, { ok: true, results: active, total: active.length })
+    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+  })
+  return
+}
+if (url.pathname === '/snoozes') {
+  return json(res, 200, { results: readSnoozes() })
+}
+
+// «Реже / чаще этот артист» — мягкая добавка к оценке волны.
+if (url.pathname === '/wave/tune' && req.method === 'POST') {
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
+  req.on('end', () => {
+    try {
+      const b = JSON.parse(raw || '{}')
+      const artist = String(b.artist || '').trim()
+      const action = String(b.action || '').trim().toLowerCase()
+      if (!artist) return json(res, 400, { error: 'no artist' })
+      if (!['less', 'more', 'clear'].includes(action)) return json(res, 400, { error: 'action: less|more|clear' })
+      const list = setArtistTuning(readArtistTuning(), { artist, action, now: Date.now() })
+      writeArtistTuning(list)
+      return json(res, 200, { ok: true, results: list })
+    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+  })
+  return
+}
+if (url.pathname === '/wave/tune') {
+  return json(res, 200, { results: readArtistTuning() })
+}
+
+// Внешние источники: ListenBrainz и Last.fm. Секреты никогда не отдаём в GET.
+if (url.pathname === '/external-sources' && req.method === 'POST') {
+  let raw = ''
+  req.on('data', (c) => { raw += c; if (raw.length > 16384) req.destroy() })
+  req.on('end', () => {
+    try {
+      const b = JSON.parse(raw || '{}')
+      const cur = readExternalSources()
+      const next = { ...cur }
+      for (const key of ['listenbrainzUser', 'listenbrainzToken', 'lastfmApiKey']) {
+        if (typeof b[key] === 'string') next[key] = b[key].trim()
+        else if (b[key] === null) next[key] = ''
+      }
+      writeJsonAtomic(EXTERNAL_FILE, next)
+      readExternalCache().clear()
+      return json(res, 200, { ok: true, ...publicExternalSources(next) })
+    } catch (e) { return json(res, 400, { error: String(e.message || e).slice(0, 120) }) }
+  })
+  return
+}
+if (url.pathname === '/external-sources') {
+  return json(res, 200, publicExternalSources(readExternalSources()))
 }
 
 // Пометки ИИ: GET — список и готовые ключи, POST — пометить, DELETE — снять.
@@ -3922,9 +4114,11 @@ if (url.pathname === '/listen' && req.method === 'POST') {
       const type = String(b.type || '')
       if (!LISTEN_TYPES.has(type)) return json(res, 400, { error: 'type', allowed: [...LISTEN_TYPES] })
       const state = readListen()
-      state.events.push(buildListenEvent(b, { stationIdOf }))
+      const ev = buildListenEvent(b, { stationIdOf })
+      state.events.push(ev)
       const n = writeListen(state)
       if (n == null) return json(res, 500, { error: 'не удалось записать историю прослушиваний' })
+      scrobbleListenBrainz(ev)
       // Локальный трек без вектора — досчитываем в фоне, ответ не ждём.
       if (b.songId) warmLibraryVector(b.songId, b.artist, b.title).catch(() => {})
       // Трек не из библиотеки (волна/каталог/YouTube): songId нет, а сигнал нужен.
@@ -5870,6 +6064,7 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
     // но игнорировать её совсем (как раньше) не стоит.
     skipPenalties: rankFeedback ? scaledPenalties(skipPenalties(events, personalNow, {}, rankFeedback)) : null,
     artistFatigue: rankFeedback ? scaledPenalties(artistFatigue(events, personalNow, rankFeedback)) : null,
+    artistTuning: opts.artistTuning || artistTuningMap(readArtistTuning()),
     // heardDays: 14 по умолчанию, 7 и null — ступени ослабления фильтра услышанного.
     // days=null исключает всю историю; days=0 оставляет только дизлайки.
     excludeIds: (() => {
@@ -6505,6 +6700,9 @@ if (url.pathname === '/wave-playlist') {
         }).catch(() => [])
       }
     }
+    const externalPromise = onlineWanted
+      ? externalWaveItems(events, { seedArtist: seeds[0]?.artist || '', seedTitle: seeds[0]?.title || '', limit: 8 }).catch(() => [])
+      : Promise.resolve([])
     // Знакомые каталогу/кэшу затравки резолвим первыми: они мгновенны и
     // гарантированно попадают в средний вектор даже при жёстком бюджете.
     const seedKnown = (t) => {
@@ -6586,9 +6784,11 @@ if (url.pathname === '/wave-playlist') {
     if (onlinePromise) {
       try {
         const picked = await onlinePromise
-        if (picked.length) {
+        const externalPicked = await externalPromise
+        const allPicked = externalPicked.length ? [...externalPicked, ...picked] : picked
+        if (allPicked.length) {
           const uncovered = primary.length > used * 2
-          const merged = blendOnlineIntoWave(waveList, picked, { limit, share: onlineShareVal, from: uncovered ? 0 : 3 })
+          const merged = blendOnlineIntoWave(waveList, allPicked, { limit, share: onlineShareVal, from: uncovered ? 0 : 3 })
           waveList = merged.results
           onlineAdded = merged.added
         }
@@ -6599,6 +6799,229 @@ if (url.pathname === '/wave-playlist') {
   } catch (e) {
     return json(res, 500, { error: String((e && e.message) || e).slice(0, 120) })
   }
+}
+
+// ── Лаборатория волны 2.3.0: алхимия, путь, полки ───────────────────────────
+function parseLabTrack(raw) {
+  const s = String(raw || '').trim()
+  const cut = s.indexOf('|')
+  if (cut <= 0) return null
+  const artist = s.slice(0, cut).trim()
+  const title = s.slice(cut + 1).trim()
+  return artist && title ? { artist, title } : null
+}
+
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length).fill(null)
+  let cursor = 0
+  const worker = async () => {
+    for (;;) {
+      const i = cursor++
+      if (i >= items.length) return
+      try { out[i] = await fn(items[i], i) } catch { out[i] = null }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), items.length) }, worker))
+  return out
+}
+
+// Алхимия: «хочу как эти треки, но без этого». Плюсы складываются, минусы
+// вычитаются в пространстве эмбеддера; ранжирование — тот же каталог, что у волны.
+if (url.pathname === '/wave/alchemy') {
+  const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20) || 20))
+  const noveltyRaw = Number(url.searchParams.get('novelty') ?? 0.3)
+  const novelty = Number.isFinite(noveltyRaw) ? Math.min(1, Math.max(0, noveltyRaw)) : 0.3
+  const plusSpecs = url.searchParams.getAll('plus').map(parseLabTrack).filter(Boolean).slice(0, 8)
+  const minusSpecs = url.searchParams.getAll('minus').map(parseLabTrack).filter(Boolean).slice(0, 8)
+  if (!plusSpecs.length) return json(res, 400, { error: 'нужен хотя бы один плюс-трек (plus=артист|название)' })
+  markPlayback()
+  try {
+    const { events } = readListen()
+    const rankingEvents = rankingEventsFor(events)
+    const specs = [...plusSpecs, ...minusSpecs]
+    const resolved = await mapLimit(specs, 4, async (s) => {
+      const hit = await resolveSeedVector(s.artist, s.title)
+      return hit && Array.isArray(hit.vec) && hit.vec.length ? hit.vec : null
+    })
+    const plusVecs = resolved.slice(0, plusSpecs.length).filter(Boolean)
+    const minusVecs = resolved.slice(plusSpecs.length).filter(Boolean)
+    const used = {
+      plus: plusSpecs.filter((_, i) => resolved[i]),
+      minus: minusSpecs.filter((_, i) => resolved[plusSpecs.length + i]),
+      unresolved: specs.filter((_, i) => !resolved[i]),
+    }
+    if (!plusVecs.length) {
+      return json(res, 200, { results: [], error: 'не удалось определить вектор плюс-треков', used, source: 'alchemy' })
+    }
+    const vec = alchemyVector(plusVecs, minusVecs, { negativeWeight: 0.6 })
+    if (!vec) return json(res, 200, { results: [], error: 'не удалось собрать вектор алхимии', used, source: 'alchemy' })
+    // Сами размеченные треки в выдаче не нужны: это рецепт, а не ответ.
+    const userExcluded = excludeSetOfParams(url.searchParams) || new Set()
+    const excluded = new Set(userExcluded)
+    for (const s of specs) excluded.add(waveKeyOf(s.artist, s.title))
+    const want = waveWant(limit, excluded)
+    const db = getCatalog()
+    const wave = db ? await catalogWave(rankingEvents, want, null, {
+      backgroundRank: true, seedVec: Float32Array.from(vec), seedLang: null,
+      novelty, visible: limit, excluded,
+    }) : null
+    if (!wave || !Array.isArray(wave.results)) {
+      return json(res, 200, { results: [], error: 'каталог без векторов', used, source: 'alchemy' })
+    }
+    const clean = capArtists(unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(wave.results), wantsNoAi(url)), excluded)), MAX_PER_ARTIST)
+    return json(res, 200, {
+      results: applyTrackCovers(clean.slice(0, limit)),
+      used, source: 'alchemy', degraded: null,
+    })
+  } catch (e) {
+    return json(res, 500, { error: String((e && e.message) || e).slice(0, 140) })
+  }
+}
+
+// Путь между двумя треками: точки на сфере между их векторами, по треку на шаг.
+if (url.pathname === '/wave/path') {
+  const from = { artist: (url.searchParams.get('fromArtist') || '').trim(), title: (url.searchParams.get('fromTitle') || '').trim() }
+  const to = { artist: (url.searchParams.get('toArtist') || '').trim(), title: (url.searchParams.get('toTitle') || '').trim() }
+  if (!from.artist || !from.title || !to.artist || !to.title) {
+    return json(res, 400, { error: 'нужны fromArtist/fromTitle и toArtist/toTitle' })
+  }
+  const steps = Math.max(2, Math.min(10, Math.floor(Number(url.searchParams.get('steps') || 6) || 6)))
+  const limit = Math.max(steps, Math.min(30, Number(url.searchParams.get('limit') || Math.min(30, steps * 2)) || steps * 2))
+  markPlayback()
+  try {
+    const db = getCatalog()
+    if (!db) return json(res, 200, { results: [], error: 'каталог недоступен', waypoints: steps, source: 'path' })
+    const [hitFrom, hitTo] = await Promise.all([
+      resolveSeedVector(from.artist, from.title).catch(() => null),
+      resolveSeedVector(to.artist, to.title).catch(() => null),
+    ])
+    if (!hitFrom || !hitFrom.vec || !hitTo || !hitTo.vec) {
+      return json(res, 200, { results: [], error: 'не удалось определить вектор начала или конца пути', waypoints: steps, source: 'path' })
+    }
+    const waypoints = pathWaypoints(Array.from(hitFrom.vec), Array.from(hitTo.vec), steps)
+    const userExcluded = excludeSetOfParams(url.searchParams) || new Set()
+    const excluded = new Set(userExcluded)
+    excluded.add(waveKeyOf(from.artist, from.title))
+    excluded.add(waveKeyOf(to.artist, to.title))
+    const excludeIds = new Set()
+    // id строк каталога для концов пути тоже исключаем.
+    for (const s of [from, to]) {
+      try { const row = findByKey(db, s.artist, s.title); if (row) excludeIds.add(row.id) } catch { /* нет в каталоге */ }
+    }
+    const perStep = Math.max(1, Math.floor(limit / Math.max(1, waypoints.length)))
+    const results = []
+    for (let w = 0; w < waypoints.length; w++) {
+      let picked = 0
+      try {
+        const rows = rankCatalog(db, {
+          profile: { vec: waypoints[w], evidence: 1 },
+          limit: Math.max(perStep + 2, 4), perArtist: 1, novelty: 0,
+          excluded, excludeIds,
+        }) || []
+        for (const row of rows) {
+          if (picked >= perStep) break
+          const key = waveKeyOf(row.artist, row.title)
+          if (excluded.has(key) || (row.id && excludeIds.has(row.id))) continue
+          const item = catalogItem(row)
+          item.pathStep = w + 1
+          item.pathOf = waypoints.length
+          item.pathProgress = Math.round(((w + 1) / (waypoints.length + 1)) * 1000) / 1000
+          item.reason = 'шаг ' + (w + 1) + ' из ' + waypoints.length + ' на пути'
+          results.push(item)
+          excluded.add(key)
+          if (row.id) excludeIds.add(row.id)
+          picked += 1
+        }
+      } catch { /* шаг без трека пропускаем, порядок сохраняется */ }
+    }
+    const clean = capArtists(unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(results), wantsNoAi(url)), userExcluded)), MAX_PER_ARTIST)
+    return json(res, 200, {
+      results: applyTrackCovers(clean.slice(0, limit)),
+      waypoints: waypoints.length,
+      used: { from, to },
+      source: 'path',
+    })
+  } catch (e) {
+    return json(res, 500, { error: String((e && e.message) || e).slice(0, 140) })
+  }
+}
+
+// Полки: «Новинки твоих артистов» (Release Radar) и «Забытое».
+if (url.pathname === '/shelves' && req.method === 'GET') {
+  const limit = Math.max(1, Math.min(24, Number(url.searchParams.get('limit') || 12) || 12))
+  const now = Date.now()
+  const cache = (globalThis.__shelvesCache ||= new Map())
+  const userExcluded = excludeSetOfParams(url.searchParams)
+  const cacheKey = DATA_DIR + '|' + (userExcluded ? [...userExcluded].sort().join(',') : '') + '|' + limit
+  const cached = cache.get(cacheKey)
+  if (cached && now - cached.at < 6 * 60 * 60 * 1000 && url.searchParams.get('refresh') !== '1') {
+    // Дизлайки/snooze меняются чаще, чем живёт кэш: фильтруем и закэшированные
+    // полки, иначе скрытый трек вернулся бы на полку вместе со старым ответом.
+    return json(res, 200, {
+      ...cached.value,
+      releaseRadar: filterDisliked(cached.value.releaseRadar || []),
+      forgotten: filterDisliked(cached.value.forgotten || []),
+      cached: true,
+    })
+  }
+  try {
+    const { events } = readListen()
+    const db = getCatalog()
+    const forgotten = []
+    if (db) {
+      const rows = forgottenFromEvents(events, { now, limit: limit * 3 })
+      for (const f of rows) {
+        let row = null
+        try { row = findByKey(db, f.artist, f.title) } catch { row = null }
+        if (!row) continue
+        const item = catalogItem(row)
+        item.reason = 'давно не слушал' + (f.daysAgo ? ' · ' + f.daysAgo + ' дн.' : '')
+        item.daysAgo = f.daysAgo
+        forgotten.push(item)
+      }
+    }
+    const cleanForgotten = capArtists(unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(forgotten), wantsNoAi(url)), userExcluded)), MAX_PER_ARTIST).slice(0, limit)
+    let releaseRadar = []
+    try {
+      const topArtists = []
+      if (db && events.length) {
+        const profile = buildProfile(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
+        for (const name of (profile && Array.isArray(profile.topArtists) ? profile.topArtists : [])) {
+          const a = String(name || '').trim()
+          if (a.length >= 2 && !topArtists.some((x) => x.toLowerCase() === a.toLowerCase())) topArtists.push(a)
+          if (topArtists.length >= 6) break
+        }
+      }
+      if (topArtists.length) {
+        const lists = await Promise.allSettled(topArtists.map((artist) => itunesSearch(artist, 25)))
+        const all = []
+        for (const res of lists) if (res.status === 'fulfilled' && Array.isArray(res.value)) all.push(...res.value)
+        const heard = new Set()
+        for (const ev of events) {
+          if (ev && ev.artist && ev.title && !ev.preview && !ev.technical) heard.add(trackKey(ev.artist, ev.title))
+        }
+        const picked = releaseRadarFilter(all, topArtists, { now, maxAgeDays: 45, limit: limit * 2 })
+        releaseRadar = picked.filter((t) => {
+          if (heard.has(trackKey(t.artist, t.title))) return false
+          if (userExcluded && userExcluded.has(waveKeyOf(t.artist, t.title))) return false
+          return true
+        }).slice(0, limit)
+        // filterDisliked включает дизлайки и snooze.
+        releaseRadar = filterDisliked(releaseRadar).slice(0, limit)
+      }
+    } catch { releaseRadar = [] }
+    const value = { releaseRadar, forgotten: cleanForgotten, updatedAt: now }
+    cache.set(cacheKey, { at: now, value })
+    return json(res, 200, value)
+  } catch (e) {
+    return json(res, 200, { releaseRadar: [], forgotten: [], error: String((e && e.message) || e).slice(0, 140) })
+  }
+}
+
+if (url.pathname === '/wave/skip-report') {
+  const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 12) || 12))
+  const minSkips = Math.max(1, Math.min(20, Number(url.searchParams.get('minSkips') || 2) || 2))
+  return json(res, 200, { results: skipReport(readListen().events, { now: Date.now(), limit, minSkips }) })
 }
 
 // Оцениваем только явно помеченные старты персональной волны.
@@ -6886,6 +7309,13 @@ if (url.pathname === '/wave') {
               skipKeys.add(cut < 0 ? trackKey(k, '') : trackKey(k.slice(0, cut), k.slice(cut + 1)))
             }
           }
+          // Внешний коллаборативный сигнал (ListenBrainz CF / Last.fm) идёт
+          // параллельно с iTunes-добором и не задерживает волну при сбое.
+          const externalPromise = externalWaveItems(events, {
+            seedArtist: seedOnline ? seedArtist : '',
+            seedTitle: seedOnline ? seedTitle : '',
+            limit: 10,
+          }).catch(() => [])
           const picked = seedOnline && seedOnlinePromise
             ? await seedOnlinePromise
             : await onlineWaveCandidates(cat, {
@@ -6896,8 +7326,10 @@ if (url.pathname === '/wave') {
               seeds: seedOnline ? seedTaste : null,
               poolTarget: seedOnline ? Math.max(6, Math.ceil(limit * share) + 2) : null,
             })
-          if (picked.length) {
-            const merged = blendOnlineIntoWave(waveList, picked, { limit, share, from: seedOnline || !weakTaste ? 3 : 0 })
+          const externalPicked = await externalPromise
+          const allPicked = externalPicked.length ? [...externalPicked, ...picked] : picked
+          if (allPicked.length) {
+            const merged = blendOnlineIntoWave(waveList, allPicked, { limit, share, from: seedOnline || !weakTaste ? 3 : 0 })
             waveList = merged.results
             onlineAdded = merged.added
           }
@@ -6997,7 +7429,7 @@ if (url.pathname === '/wave') {
     // 7 секунд yt-dlp, и всё это время играет превью.
     if (YT_WARM_MAX > 0) {
       const warmable = onboarding ? results.filter(t => t.ytId || /^yt:[A-Za-z0-9_-]{11}$/.test(t.id)) : results
-      try { warmYtFiles(warmable.slice(0, YT_WARM_MAX)) } catch { /* прогрев — не повод падать */ }
+      try { warmYtFiles(warmable.slice(0, YT_WARM_MAX), url.searchParams.get('quality') === 'eco' ? 'eco' : 'high') } catch { /* прогрев — не повод падать */ }
     }
     return json(res, 200, {
       results,
@@ -8112,7 +8544,7 @@ function sendPublishedAudio(req, res, url, key, file) {
  * Теперь греем ровно то, что просит /yt-audio (файл), по одному и уступая
  * дорогу реальному воспроизведению.
  */
-function warmYtFiles(list) {
+function warmYtFiles(list, quality = 'high') {
   if (typeof ytWarmBackoff !== 'undefined' && ytWarmBackoff.blocked()) {
     console.log('[warm]', JSON.stringify({ skipped: true, reason: 'backoff', backoffMs: ytWarmBackoff.remaining(), failures: ytWarmBackoff.failures }))
     return
@@ -8134,12 +8566,13 @@ function warmYtFiles(list) {
     idx += 1
     const videoId = it.ytId ?? /^yt:([A-Za-z0-9_-]{11})$/.exec(it.id)?.[1]
     if (videoId != null && !/^[A-Za-z0-9_-]{11}$/.test(videoId)) { next(); return }
-    const key = ytFileKey(it.artist, it.title, 'high', videoId)
-    // Файл уже готов — прогревать нечего. Прогрев всегда качает «высокое»
-    // (ниже ytDownload с 'high'), поэтому и ключ берём для него.
+    const q = quality === 'eco' ? 'eco' : 'high'
+    const key = ytFileKey(it.artist, it.title, q, videoId)
+    // Ключ обязан совпадать с качеством, в котором плеер потом попросит файл:
+    // в «Экономе» прогрев high лёг бы в другой файл и не ускорил запуск.
     const file = ytCachePath(audioDir, key, videoId, () => resolveCache[(it.artist + '|' + it.title).toLowerCase()]?.id)
     if (cacheFileOk(file) || ytWarming.has(key)) { next(); return }
-    const warmJob = warmFile(key, it.artist, it.title, file, 'high', videoId)
+    const warmJob = warmFile(key, it.artist, it.title, file, q, videoId)
     if (!warmJob) return
     running += 1
     // Именно ФАЙЛ. Раньше здесь стоял ytDirect(), который добывал только

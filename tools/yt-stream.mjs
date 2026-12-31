@@ -63,8 +63,10 @@ function open(url, headers, timeout, headerTimeout = 0, redirects = 0, signal) {
  * продолжается — файл всё равно нужен для кэша и для повторного клика.
  */
 // Googlevideo отвечает 403 на открытый Range «bytes=N-» у части клиентов.
-// Просим строго ограниченные чанки (2 МБ); соседний кусок продолжает с pos.
-const CHUNK_BYTES = Number(process.env.YT_STREAM_CHUNK_BYTES || 2 * 1024 * 1024)
+// Просим ограниченные чанки по 8 МиБ (octo: полная скорость держится до ~10 МиБ):
+// медианный трек 3–5 МБ скачивается одним запросом вместо двух-трёх, а обрыв
+// узла на большом файле перезапрашивает не больше 8 МиБ. Откат — env.
+const CHUNK_BYTES = Number(process.env.YT_STREAM_CHUNK_BYTES || 8 * 1024 * 1024)
 
 export async function streamToResponse(url, file, res, { timeout = 30000, headerTimeout = 2000, headers = null, onFirstByte, webmSize, signal, refresh, claim } = {}) {
   async function part(start, expected) {

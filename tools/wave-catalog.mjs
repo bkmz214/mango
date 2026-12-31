@@ -820,7 +820,7 @@ function rankWithDiscovery(m, options) {
   return capArtistRows(result, limit, perArtist)
 }
 
-function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null, artistFatigue = null, excluded = null, minSimilarity = null, tasteGuard = false, tasteWindows = null }) {
+function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = MAX_PER_ARTIST, excludeIds = new Set(), reasonWhenEmpty = 'старт', genres = null, langs = null, yearFrom = null, yearTo = null, novelty = 0, salt = 0, trends = null, trendBoost = 0, langMults = null, yearMults = null, tempoMults = null, tempoRange = 0, tempoMinBpm = 0, coreGenres = null, affinity = null, affinityBoost = AFFINITY_BOOST, banArtists = null, seedCentered = false, versionTaste = null, playlistBonus = null, skipPenalties = null, artistFatigue = null, artistTuning = null, excluded = null, minSimilarity = null, tasteGuard = false, tasteWindows = null }) {
   // Приоритетные жанры станции: квота, а не добавка к оценке.
   //
   // Почему квота. Жанры в каталоге крайне неравны: Dance — 849 треков,
@@ -849,7 +849,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
         profile, profiles, prior, limit: quota + seen.size, perArtist, excludeIds, reasonWhenEmpty,
         genres: coreList, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
         langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
-        affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue,
+        affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue, artistTuning,
         excluded, minSimilarity, tasteGuard, tasteWindows,
       }) || []
       for (const item of corePart) {
@@ -866,7 +866,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
           profile, profiles, prior, limit: limit + seen.size, perArtist, excludeIds, reasonWhenEmpty,
           genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost,
           langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres: null,
-          affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue,
+          affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue, artistTuning,
           excluded, minSimilarity, tasteGuard, tasteWindows,
         }) || []
         for (const item of rest) {
@@ -920,7 +920,7 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       // поведения ещё мало. Вес prior задаёт blendProfiles по evidence направления:
       // накопятся события — направление само вытеснит prior (12 evidence ≈ 63%).
       const pv = prior?.vec ? blendProfiles(prior, p) : p;
-      return rankBase(m, { profile: pv, limit: size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, excluded, minSimilarity, tasteGuard, tasteWindows });
+      return rankBase(m, { profile: pv, limit: size, perArtist, excludeIds, reasonWhenEmpty, genres, langs, yearFrom, yearTo, novelty, salt, trends, trendBoost, langMults, yearMults, tempoMults, tempoRange, tempoMinBpm, coreGenres, affinity, affinityBoost, banArtists, seedCentered, versionTaste, playlistBonus, skipPenalties, artistFatigue, artistTuning, excluded, minSimilarity, tasteGuard, tasteWindows });
     }
     function takeFrom(part, take, bucket) {
       let added = 0;
@@ -1235,6 +1235,13 @@ function rankBase(m, { profile, profiles, prior = null, limit = 20, perArtist = 
       const ag = rowMeta._ag !== undefined ? rowMeta._ag : (rowMeta._ag = artistGroupKey(rowMeta.artist))
       const pen = artistFatigue.get(ag)
       if (pen) { base[i] -= pen; signals.artistFatigue = pen }
+    }
+    // «Реже / чаще этот артист»: мягкая добавка к оценке, обратимая в один клик.
+    if (artistTuning?.size) {
+      const rowMeta = m.meta[i]
+      const ag = rowMeta._ag !== undefined ? rowMeta._ag : (rowMeta._ag = artistGroupKey(rowMeta.artist))
+      const d = artistTuning.get(ag)
+      if (d) { base[i] += d; signals.artistTuning = d }
     }
     if (jitter) base[i] += (jitter() - 0.5) * 0.02
     whyOf[i] = signals

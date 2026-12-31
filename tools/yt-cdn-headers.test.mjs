@@ -77,12 +77,12 @@ test('streamToResponse: ограниченные чанки на файле >8 �
   sink.writeHead = () => {}
   const r = await streamToResponse(s.url, file, sink, { headers: { 'User-Agent': 'VisionOS-Client/1.0' } })
   assert.equal(r.complete, true)
-  assert.ok(s.seen.length >= 5, 'минимум 5 чанков по 2 МБ, получили ' + s.seen.length)
+  assert.ok(s.seen.length >= 2, 'минимум 2 чанка по 8 МиБ, получили ' + s.seen.length)
   for (const x of s.seen) {
     assert.equal(x.ua, 'VisionOS-Client/1.0')
     const m = /^bytes=(\d+)-(\d+)$/.exec(x.range)
     assert.ok(m, 'нет открытого Range bytes=N-: ' + x.range)
-    assert.ok(Number(m[2]) - Number(m[1]) + 1 <= 2 * 1024 * 1024)
+    assert.ok(Number(m[2]) - Number(m[1]) + 1 <= 8 * 1024 * 1024)
   }
   assert.ok(Buffer.concat(chunks).equals(body), 'отданные плееру байты совпадают')
   assert.ok(fs.readFileSync(file).equals(body), 'файл в кэше совпадает')

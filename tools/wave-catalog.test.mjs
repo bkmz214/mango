@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
 import { blendProfiles, cosine, buildProfile, buildProfiles, profileFromSeed, rankCatalog } from './wave-catalog.mjs';
 import { trackKey } from './rank.mjs';
+import { artistGroupKey } from './artist-affinity.mjs';
+import { ARTIST_LESS_DELTA, ARTIST_MORE_DELTA } from './feedback-rules.mjs';
 
 function freshDb(name) {
   const path = join(tmpdir(), `mango-wave-test-${name}-${process.pid}.db`);
@@ -44,6 +46,24 @@ test('порция добирается из каталога после иск�
     const fresh = addTrack(db, 'Fresh Artist', 'Unheard', [0, 1]);
     const rows = rankCatalog(db, { limit: 3, profile: { vec: [1, 0] }, excluded });
     assert.deepEqual(rows.map(row => row.id), [fresh]);
+  } finally { db.close(); }
+});
+
+test('«реже/чаще артист»: мягкая добавка меняет порядок, но треки остаются в выдаче', () => {
+  const db = openCatalog(':memory:');
+  try {
+    // Одинаковые векторы: без настройки порядок решает только стабильная сортировка.
+    for (let i = 0; i < 6; i++) addTrack(db, 'Alpha', 'A' + i, [1, 0, 0, 0]);
+    for (let i = 0; i < 6; i++) addTrack(db, 'Beta', 'B' + i, [1, 0, 0, 0]);
+    const options = { limit: 6, profile: { vec: [1, 0, 0, 0], evidence: 5 }, perArtist: 3, novelty: 0 };
+    const base = rankCatalog(db, options).map((r) => r.artist);
+    const less = rankCatalog(db, { ...options, artistTuning: new Map([[artistGroupKey('Alpha'), ARTIST_LESS_DELTA]]) }).map((r) => r.artist);
+    assert.equal(less[0], 'Beta');
+    assert.ok(less.filter((a) => a === 'Alpha').length >= 2, 'артист не исчезает, а просто реже');
+    const more = rankCatalog(db, { ...options, artistTuning: new Map([[artistGroupKey('Alpha'), ARTIST_MORE_DELTA]]) }).map((r) => r.artist);
+    assert.equal(more[0], 'Alpha');
+    const clear = rankCatalog(db, { ...options, artistTuning: new Map() }).map((r) => r.artist);
+    assert.deepEqual(clear, base);
   } finally { db.close(); }
 });
 

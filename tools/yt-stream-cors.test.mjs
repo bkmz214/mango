@@ -66,7 +66,7 @@ for (const reset of [false, true]) test(`докачивается только �
   const got=await streamToResponse(`http://127.0.0.1:${source.address().port}/`,file,sink)
   assert.equal(got.complete,true)
   assert.ok(ranges.every(r => /^bytes=\d+-\d+$/.test(r)), 'Range всегда ограниченный: ' + JSON.stringify(ranges))
-  assert.deepEqual(ranges,['bytes=0-2097151','bytes=4-7'])
+  assert.deepEqual(ranges,['bytes=0-8388607','bytes=4-7'])
   assert.equal(await readFile(file,'utf8'),'abcdefgh')
   const { buffer } = await import('node:stream/consumers')
   assert.deepEqual(await buffer(sink), Buffer.from('abcdefgh'))

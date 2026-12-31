@@ -1097,11 +1097,11 @@ export type WaveReply = {
   catalogProgress?: { done: number; total: number }
 }
 
-export async function hubWaveDetail(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[], salt?: number, previous?: string, onboarding = false): Promise<WaveReply> {
+export async function hubWaveDetail(limit = 20, seed?: string | number, scope: 'all' | 'own' | 'new' = 'all', novelty?: number, exclude?: string[], salt?: number, previous?: string, onboarding = false, quality?: 'high' | 'eco'): Promise<WaveReply> {
   const nov = novelty == null ? waveNovelty() : novelty
   const q = '/wave?limit=' + limit + (seed ? '&seed=' + encodeURIComponent(String(seed)) : '') + (scope && scope !== 'all' ? '&scope=' + scope : '') + '&novelty=' + Math.min(1, Math.max(0, nov)) + waveExcludeQs(exclude) + (salt ? '&salt=' + Math.abs(Math.floor(salt)) : '')
   try {
-    const j = JSON.parse(await hubCall(withNoAi(q + (previous ? '&previous=' + encodeURIComponent(previous) : '') + (onboarding ? '&onboarding=1' : ''))))
+    const j = JSON.parse(await hubCall(withNoAi(q + (previous ? '&previous=' + encodeURIComponent(previous) : '') + (onboarding ? '&onboarding=1' : '') + (quality === 'eco' ? '&quality=eco' : ''))))
     const d = j && j.degraded
     return {
       results: (j && j.results) ?? [],
@@ -1562,5 +1562,121 @@ export async function hubCharts(country: string, limit = 50, source = 'apple'): 
     return { ...empty, ...j, results: Array.isArray(j?.results) ? j.results : [] }
   } catch {
     return { ...empty, error: 'чарт недоступен' }
+  }
+}
+
+// ── Mango 2.3.0: лаборатория волны, полки, обратная связь, внешние источники ──
+
+export type LabTrack = { artist: string; title: string }
+export type ShelfReply = {
+  releaseRadar: (HubMedia & { releaseDate?: string })[]
+  forgotten: (HubMedia & { daysAgo?: number })[]
+  updatedAt?: number
+  cached?: boolean
+  error?: string
+}
+
+/** «Забытое» и «Новинки твоих артистов». Пустые полки при сбое сети — не ошибка UI. */
+export async function hubShelves(limit = 12): Promise<ShelfReply> {
+  try {
+    const j = JSON.parse(await hubCall(withNoAi('/shelves?limit=' + limit)))
+    return {
+      releaseRadar: Array.isArray(j?.releaseRadar) ? j.releaseRadar : [],
+      forgotten: Array.isArray(j?.forgotten) ? j.forgotten : [],
+      updatedAt: Number(j?.updatedAt) || undefined,
+      cached: Boolean(j?.cached),
+      error: j?.error,
+    }
+  } catch (e: any) {
+    return { releaseRadar: [], forgotten: [], error: String((e && e.message) || '') }
+  }
+}
+
+export type ExternalSourcesState = {
+  listenbrainzUser: string
+  hasListenBrainzToken: boolean
+  hasLastFmKey: boolean
+}
+
+export async function hubExternalSources(): Promise<ExternalSourcesState> {
+  try {
+    const j = JSON.parse(await hubCall('/external-sources'))
+    return {
+      listenbrainzUser: String(j?.listenbrainzUser || ''),
+      hasListenBrainzToken: Boolean(j?.hasListenBrainzToken),
+      hasLastFmKey: Boolean(j?.hasLastFmKey),
+    }
+  } catch {
+    return { listenbrainzUser: '', hasListenBrainzToken: false, hasLastFmKey: false }
+  }
+}
+
+export async function hubSaveExternalSources(patch: { listenbrainzUser?: string; listenbrainzToken?: string; lastfmApiKey?: string }): Promise<ExternalSourcesState> {
+  const j = JSON.parse(await hubCall('/external-sources', JSON.stringify(patch)))
+  return {
+    listenbrainzUser: String(j?.listenbrainzUser || ''),
+    hasListenBrainzToken: Boolean(j?.hasListenBrainzToken),
+    hasLastFmKey: Boolean(j?.hasLastFmKey),
+  }
+}
+
+export async function hubSnooze(item: { artist: string; title?: string; artistScope?: boolean }): Promise<boolean> {
+  try { await hubCall('/snoozes', JSON.stringify(item)); return true } catch { return false }
+}
+
+export async function hubSetArtistTuning(artist: string, action: 'less' | 'more' | 'clear'): Promise<boolean> {
+  try { await hubCall('/wave/tune', JSON.stringify({ artist, action })); return true } catch { return false }
+}
+
+export type SkipReportRow = {
+  key: string
+  artist: string
+  title: string
+  starts: number
+  skips: number
+  earlySkips: number
+  finishes: number
+  likes: number
+  lastTs: number
+  skipRate: number
+}
+
+export async function hubSkipReport(limit = 12, minSkips = 2): Promise<SkipReportRow[]> {
+  try {
+    const j = JSON.parse(await hubCall('/wave/skip-report?limit=' + limit + '&minSkips=' + minSkips))
+    return Array.isArray(j?.results) ? j.results : []
+  } catch { return [] }
+}
+
+function labSpec(t: LabTrack): string {
+  return String(t.artist || '').trim() + '|' + String(t.title || '').trim()
+}
+
+/** Алхимия волны: плюс-треки и минус-треки → вектор вкуса. */
+export async function hubWaveAlchemy(plus: LabTrack[], minus: LabTrack[], limit = 24, novelty?: number): Promise<{ results: HubMedia[]; error?: string }> {
+  const q = new URLSearchParams()
+  q.set('limit', String(limit))
+  q.set('novelty', String(novelty == null ? waveNovelty() : novelty))
+  for (const t of plus) q.append('plus', labSpec(t))
+  for (const t of minus) q.append('minus', labSpec(t))
+  try {
+    const j = JSON.parse(await hubCall(withNoAi('/wave/alchemy?' + q.toString())))
+    return { results: Array.isArray(j?.results) ? j.results : [], error: j?.error }
+  } catch (e: any) {
+    return { results: [], error: String((e && e.message) || 'хаб не отвечает') }
+  }
+}
+
+/** Путь от одного трека к другому через промежуточные точки звучания. */
+export async function hubWavePath(from: LabTrack, to: LabTrack, steps = 6, limit = 12): Promise<{ results: HubMedia[]; waypoints?: number; error?: string }> {
+  const q = new URLSearchParams({
+    fromArtist: from.artist, fromTitle: from.title, toArtist: to.artist, toTitle: to.title,
+    steps: String(steps), limit: String(limit),
+  })
+  try {
+    const j = JSON.parse(await hubCall(withNoAi('/wave/path?' + q.toString())))
+    return { results: Array.isArray(j?.results) ? j.results : [], waypoints: Number(j?.waypoints) || undefined, error: j?.error }
+  } catch (e: any) {
+    return { results: [], error: String((e && e.message) || 'хаб не отвечает') }
   }
 }
