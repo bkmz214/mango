@@ -9485,9 +9485,11 @@ const audsetLyricsCache = (globalThis.__audsetLyricsCache ||= new Map())
           const onPct = (pct) => { const j = jobs.get(id); if (j) j.progress = pct }
           if (reqInfo.kind === 'ym') await downloadYmWithFallback(meta, { ymDownload, ytDownload: downloadTrack, onLog }, onPct)
           else await downloadTrack(meta, onLog, onPct)
-          await scanLibrary()
+          const cur = jobs.get(id)
+          if (cur) cur.log = 'обновляю библиотеку…'
+          const scanned = await scanLibrary()
           const j = jobs.get(id)
-          if (j) { j.status = 'done'; j.log = 'готово' }
+          if (j) { j.status = 'done'; j.log = scanned ? 'готово' : 'готово (библиотека обновится позже)' }
         } catch (e) {
           const j = jobs.get(id)
           if (j) { j.status = 'error'; j.log = String(e.message).slice(0, 300) }

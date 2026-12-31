@@ -10,6 +10,7 @@ import { checkDownloaded } from './import-gate.mjs'
 import { scSearchDirect, getScClientId } from './sc-direct.mjs'
 import { nodeJsRuntimeArgs } from './node-runtime.mjs'
 import { publishTagged } from './import-art.mjs'
+import { startAndWaitScan } from './library-scan.mjs'
 
 const run = promisify(execFile)
 // Пути и бинари — из настроек: data/config.json, env или автопоиск (tools/config.mjs).
@@ -1121,13 +1122,16 @@ export async function libraryTitles() {
 }
 
 export async function scanLibrary() {
-  const q = cfg().navidrome.query
-  try {
-    await fetch('http://127.0.0.1:4533/rest/startScan?' + q)
-    return true
-  } catch {
-    return false
-  }
+  const c = cfg()
+  // Важно: адрес берём из настроек (MANGO_NAVI_BASE), а не хардкодим 4533 —
+  // иначе при своём Navidrome скан уходил чужому серверу.
+  const r = await startAndWaitScan({
+    base: c.navidrome.base,
+    query: c.navidrome.query,
+    timeoutMs: 30000,
+  })
+  if (!r.ok) console.warn('[scan] ' + r.reason)
+  return r.ok
 }
 
 if (process.argv[1] && process.argv[1].endsWith('hub.mjs')) {

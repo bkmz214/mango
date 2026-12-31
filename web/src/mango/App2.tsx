@@ -2027,23 +2027,25 @@ export default function App2() {
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
   /** Библиотека грузится отдельно от остального: её нужно уметь перезапросить. */
   async function loadLibrary(check = ping) {
-    if (libraryLoadingRef.current) return
+    if (libraryLoadingRef.current) return null
     libraryLoadingRef.current = true
     try {
       const okPing = await check()
-      if (!mountedRef.current) return
+      if (!mountedRef.current) return null
       setLoginRequired(okPing === 'auth')
       setOnline(okPing === true)
-      if (okPing !== true) return
+      if (okPing !== true) return null
       // Без .catch(() => []): сбой не должен выглядеть как пустая библиотека.
       // Раньше reject превращался в fulfilled [] → setLib([]) стирал список
       // молча, и ни ошибки, ни «Повторить» не появлялось (баг 2026-12-10).
       const res = await Promise.allSettled([albumList('random', 18), playlists(), getAllSongs(), getStarred()])
-      if (!mountedRef.current) return
+      if (!mountedRef.current) return null
       const [a, p, songs, st] = res
+      let loaded: Song[] | null = null
       if (a.status === 'fulfilled') setAlbums(a.value)
       if (p.status === 'fulfilled') setPls(p.value)
       if (songs.status === 'fulfilled') {
+        loaded = songs.value
         setLib(songs.value)
         setLibError('')
       } else {
@@ -2055,7 +2057,8 @@ export default function App2() {
         if(!pendingLikes.current.size) setLikedList(starList)
       }
       if (res.every((x) => x.status === 'rejected')) setNote('Navidrome не отдал библиотеку')
-    } catch (e) { setNote(String(e)) }
+      return loaded
+    } catch (e) { setNote(String(e)); return null }
     finally { libraryLoadingRef.current = false }
   }
   async function retryLibrary() {
@@ -2081,6 +2084,15 @@ export default function App2() {
     }
   }
   useEffect(() => { loadLibrary() }, [])
+  // При открытии «Библиотеки» подтягиваем свежий список: скан после скачивания
+  // мог закончиться уже после опроса, и без этого «0 треков» висело до перезапуска.
+  const libTabSeen = useRef(false)
+  useEffect(() => {
+    if (tab !== 'library') { libTabSeen.current = false; return }
+    if (libTabSeen.current) return
+    libTabSeen.current = true
+    if (!offlineRef.current) { void loadLibrary().catch(() => {}) }
+  }, [tab])
 
   // При первом запуске сервисы Tauri стартуют параллельно с WebView. Если
   // Navidrome ещё не ответил на первый ping, повторяем загрузку после готовности
@@ -4124,6 +4136,7 @@ export default function App2() {
     const already = downloadedForItem(lib, { title: h.title || '', artist: h.artist || '', key: String(h.id || ''), mediaId: String(h.id || ''), songId: h.songId })
     if (already) { setNote('«' + (h.title || '') + '» уже в библиотеке — скачано'); return }
     const id = String(h.id)
+    const beforeIds = new Set(lib.map(s => s.id))
     setDl((d) => [...d.filter((x) => x.id !== id), { id, title: h.title || '', artist: h.artist || '', pct: 0, status: 'running', item: h }])
     setDlOpen(true)
     try {
@@ -4139,17 +4152,16 @@ export default function App2() {
         if (j.status === 'done' || j.status === 'error') {
           clearInterval(timer)
           if (j.status === 'done') {
-            setNote('Скачано: ' + h.artist + ' — ' + h.title)
-            // Navidrome сканирует папку асинхронно: один немедленный getAllSongs
-            // часто возвращает старый список, и трек «не появляется» в библиотеке.
-            // Ждём, пока он реально попадёт в индекс, и обновляем lib на каждом шаге.
-            let all = await getAllSongs().catch(() => null)
-            if (all) setLib(all)
-            for (let i = 0; i < 15 && !(all && downloadedForItem(all, { title: h.title || '', artist: h.artist || '', key: id, mediaId: id })); i++) {
-              await new Promise(r => window.setTimeout(r, 800))
-              all = await getAllSongs().catch(() => null)
-              if (all) setLib(all)
+            setNote('Скачано: ' + h.artist + ' — ' + h.title + ' · обновляю библиотеку…')
+            // Хаб уже дождался скана, но на медленном диске индекс мог обновиться
+            // позже. Повторяем загрузку библиотеки И альбомов, пока трек не появится.
+            let found = false
+            for (let i = 0; i < 25; i++) {
+              const all = await loadLibrary().catch(() => null)
+              if (all && (downloadedForItem(all, { title: h.title || '', artist: h.artist || '', key: id, mediaId: id }) || all.some(s => !beforeIds.has(s.id)))) { found = true; break }
+              if (i < 24) await new Promise(r => window.setTimeout(r, 900))
             }
+            setNote(found ? 'Скачано и добавлено в библиотеку: ' + h.artist + ' — ' + h.title : 'Скачано: ' + h.artist + ' — ' + h.title + ' · библиотека обновится при следующем открытии')
           }
           else setNote(j.log)
         }
