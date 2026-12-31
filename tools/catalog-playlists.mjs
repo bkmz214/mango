@@ -5,6 +5,7 @@
 // каталожные — здесь. Фронтенд склеивает оба списка по одному id.
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
 
 import { DATA_DIR } from './config.mjs'
 
@@ -167,6 +168,10 @@ export function mergeYandex({id, sourceId, name, tracks, copy}, file) {
     pl = {id, name: String(name || 'Яндекс'), createdAt: Date.now(), tracks: []}
     if (!copy) pl.ymSource = sourceId
     store.playlists.push(pl)
+  } else if (!copy && pl.auto) {
+    // Пользователь явно переносит этот плейлист к себе — он перестаёт быть скрытым.
+    delete pl.auto
+    if (name && String(name).trim()) pl.name = String(name).trim()
   }
   const known = new Set(pl.tracks.map(t => t.id))
   const before = pl.tracks.length
@@ -187,5 +192,75 @@ export function mergeYandex({id, sourceId, name, tracks, copy}, file) {
 
 /** Сводка для списка плейлистов: без самих треков. */
 export function summary(pl) {
-  return { id: pl.id, name: pl.name, catalogCount: (pl.tracks || []).length, createdAt: pl.createdAt, updatedAt: pl.updatedAt, ...(pl.ymSource ? {ymSource:pl.ymSource} : {}) }
+  return { id: pl.id, name: pl.name, catalogCount: (pl.tracks || []).length, createdAt: pl.createdAt, updatedAt: pl.updatedAt, ...(pl.ymSource ? {ymSource:pl.ymSource} : {}), ...(pl.auto ? {auto:true} : {}) }
+}
+
+function cleanYmPlaylistTrack(t) {
+  if (!t || !t.title || !t.artist) return null
+  const id = String(t.id || '').replace(/^ym:/, '').split(':')[0]
+  if (!/^\d+$/.test(id)) return null
+  return {
+    id: 'ym:' + id,
+    artist: String(t.artist).trim(),
+    title: String(t.title).trim(),
+    album: String(t.album || ''),
+    cover: String(t.cover || ''),
+    duration: Number(t.duration) || 0,
+  }
+}
+
+/**
+ * Обновляет плейлисты Яндекса в хранилище: импортированные владельцем —
+ * на месте (id и имя не меняются), остальные — как скрытые auto-плейлисты
+ * только для вкуса. Удалённые в Яндексе auto-плейлисты убираются.
+ */
+export function syncYandexPlaylists(playlists, file) {
+  const store = readStore(file, true)
+  const incoming = []
+  for (const pl of Array.isArray(playlists) ? playlists : []) {
+    const sourceId = String(pl?.sourceId || '')
+    if (!sourceId.startsWith('ym:') || !Array.isArray(pl?.tracks)) continue
+    const tracks = pl.tracks.map(cleanYmPlaylistTrack).filter(Boolean)
+    if (!tracks.length) continue
+    incoming.push({ sourceId, name: String(pl.name || pl.title || 'Яндекс').trim() || 'Яндекс', tracks })
+  }
+  const now = Date.now()
+  let changed = false
+  let added = 0
+  let updated = 0
+  for (const inc of incoming) {
+    let pl = store.playlists.find((p) => p.ymSource === inc.sourceId)
+    if (!pl) {
+      pl = {
+        id: 'ymauto-' + crypto.createHash('sha1').update(inc.sourceId).digest('hex').slice(0, 12),
+        name: inc.name, ymSource: inc.sourceId, auto: true, createdAt: now, tracks: [],
+      }
+      store.playlists.push(pl)
+      added++
+    }
+    if (pl.auto && pl.name !== inc.name) { pl.name = inc.name; changed = true }
+    const old = (pl.tracks || []).map((t) => [String(t.id), t.artist, t.title, Number(t.duration) || 0])
+    const next = inc.tracks.map((t) => [t.id, t.artist, t.title, t.duration])
+    if (JSON.stringify(old) !== JSON.stringify(next)) {
+      pl.tracks = inc.tracks
+      pl.updatedAt = now
+      changed = true
+      updated++
+      if (Array.isArray(pl.order)) {
+        const ids = new Set(pl.tracks.map((t) => t.id))
+        pl.order = pl.order.filter((id) => ids.has(id))
+      }
+      if (pl.autoCoverId && !pl.tracks.some((t) => t.id === pl.autoCoverId)) delete pl.autoCoverId
+    }
+  }
+  const sources = new Set(incoming.map((x) => x.sourceId))
+  const kept = store.playlists.filter((p) => !(p.auto && p.ymSource && !sources.has(p.ymSource)))
+  const removed = store.playlists.length - kept.length
+  if (removed) { store.playlists = kept; changed = true }
+  if (changed) writeStore(store, file)
+  return {
+    playlists: incoming.length,
+    tracks: incoming.reduce((n, x) => n + x.tracks.length, 0),
+    added, updated, removed, changed,
+  }
 }

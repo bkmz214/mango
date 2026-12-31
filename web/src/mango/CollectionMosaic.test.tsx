@@ -14,7 +14,7 @@ it('Hardstyle: заменяет битую обложку в карточке и
     expect(urls()).toEqual([3,4,7,8].map(i=>seeds[4][i].cover))
   }
   expect(container.querySelector<HTMLImageElement>('.track img')?.src).toBe(seeds[4][0].cover)
-  for(let i=0;i<7;i++) fireEvent.error(container.querySelector('.collection-art img')!)
+  for(let i=0;i<40 && container.querySelector('.collection-art img');i++) fireEvent.error(container.querySelector('.collection-art img')!)
   expect(container.querySelector('.collection-art.grid4')).toBeNull()
   expect(container.querySelector('.collection-art')?.textContent).toBe('♫')
 })

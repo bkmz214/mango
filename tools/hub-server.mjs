@@ -84,7 +84,7 @@ import { pickMatchingPreview } from './preview-match.mjs'
 import { enrichGraphFromListenBrainz, loadJsonCache } from './listenbrainz.mjs'
 import { saveGraph } from './catalog-graph.mjs'
 import { growthBatch, growthTarget } from './wave-growth.mjs'
-import { artistNameParts, buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile, tagLabel } from './onboarding.mjs'
+import { artistNameParts, buildClusters, buildStyleTiles, buildOnboardingProfile, resolveChoiceTags, styleProfile, saveChoice, readChoice, saveProfile, readProfile, tagLabel, playlistTasteProfile } from './onboarding.mjs'
 import { coldStartPrior, libraryProfile } from './library-seed.mjs'
 import { matchLibraryFiles } from './library-seed.mjs'
 import { cfg, ensureConfigFile, applyConfigPatch, DATA_DIR, ROOT, migrateLegacyDataDir, ensureSeedFile, insideLibrary } from './config.mjs'
@@ -108,7 +108,7 @@ import { yearProfile, yearMultipliers, catalogYearShares } from './year-signal.m
 import { affinityMap, affinitySeeds, graphReserve, artistGroupKey } from './artist-affinity.mjs'
 import { buildTasteFilter, artistCooldownPenalties, tasteFilterBlocks, skippedArtistCooldowns, ARTIST_COOLDOWN_PENALTY, positiveOtherTaste } from './taste-guards.mjs'
 import { artistMatches } from './grow-sources.mjs'
-import { mergeYandex, storePath as playlistStorePath } from './catalog-playlists.mjs'
+import { mergeYandex, syncYandexPlaylists, storePath as playlistStorePath } from './catalog-playlists.mjs'
 import { cachedPlaylistTaste, discoveryBonus, playlistTrackKey } from './playlist-taste.mjs'
 import { matchWaveRecording, waveRecordingKey } from './wave-recording-identity.mjs'
 import { backgroundLibrary } from './library-background.mjs'
@@ -1337,7 +1337,12 @@ async function handle(req, res) {
           })
           if (missing.length) styleExtras = await styleVectors(missing)
         } catch (e) { console.error('onboarding style extras:', String((e && e.message) || e)) }
-        const p = buildOnboardingProfile(db, choice, { artistExtras: extras, styleExtras })
+        let p = buildOnboardingProfile(db, choice, { artistExtras: extras, styleExtras })
+        // Плейлисты пользователя — полноценный сигнал холодного старта, даже если
+        // он ничего не выбрал руками, а только подключил Яндекс Музыку.
+        if (!(p && p.vec)) {
+          try { p = playlistTasteProfile(currentPlaylistTaste(db)) || p } catch { /* плейлисты недоступны — остаётся ручной выбор */ }
+        }
         if (job !== globalThis.__onbJob) return
         if (p && p.vec) {
           saveProfile(path.join(DATA_DIR, 'taste-onboarding.json'), p)
@@ -2195,7 +2200,17 @@ async function proxyAudio(target, fallback = false) {
 }
 if (url.pathname === '/onboarding/collections' && req.method === 'POST') {
   if (!originAllowed(req, url)) return json(res, 403, { error: 'forbidden' })
-  try { return json(res, 200, { lists: await ymTasteLists() }) }
+  try {
+    const lists = await ymTasteLists()
+    // Полный скан плейлистов коллекции: треки попадают в профиль вкуса сразу,
+    // не дожидаясь, пока человек вручную перенесёт каждый плейлист.
+    let timer
+    await Promise.race([
+      refreshYmPool().catch(() => null),
+      new Promise((resolve) => { timer = setTimeout(resolve, 6000); timer.unref?.() }),
+    ]).finally(() => clearTimeout(timer))
+    return json(res, 200, { lists, playlistSync: globalThis.__ymPlaylistSync || null })
+  }
   catch { return json(res, 200, { error: 'Коллекция недоступна' }) }
 }
 
@@ -5753,10 +5768,14 @@ function refreshYmPool() {
     const fetched = await Promise.all((Array.isArray(lists) ? lists : []).filter(l => l && l.url).map(async (l) => {
       try { return { l, r: await ymPlaylistTracks(l.url) } } catch { return null }
     }))
+    const syncedLists = []
     for (const entry of fetched) {
       if (!entry) continue
       const { l, r } = entry
       const arr = Array.isArray(r) ? r : (r && Array.isArray(r.tracks) ? r.tracks : [])
+      if (r && !Array.isArray(r) && r.sourceId && Array.isArray(r.tracks) && r.tracks.length) {
+        syncedLists.push({ sourceId: r.sourceId, name: r.title || l.title, tracks: r.tracks })
+      }
       for (const raw of arr) {
         const item = ymPoolTrackFromRaw(raw, l.title)
         if (!item) continue
@@ -5773,6 +5792,12 @@ function refreshYmPool() {
     }
     const tracks = [...byId.values()]
     Object.assign(ymPoolMemory, { at: Date.now(), tracks, diskTried: true })
+    try {
+      globalThis.__ymPlaylistSync = { at: Date.now(), ...syncYandexPlaylists(syncedLists) }
+      globalThis.__catalogPlaylistsCache?.clear?.()
+    } catch (e) {
+      console.error('playlist sync:', String((e && e.message) || e).slice(0, 160))
+    }
     try {
       const tmp = YM_POOL_FILE + '.tmp'
       fs.writeFileSync(tmp, JSON.stringify({ v: YM_POOL_V, at: ymPoolMemory.at, tracks }))
@@ -5804,14 +5829,18 @@ async function getYmPool(maxWaitMs = 3500) {
 
 const ymPoolWarm = (globalThis.__ymPoolWarm ||= { timer: null, at: 0 })
 // Дешёвые guard'ы до ymToken(): он читает и парсит файл токена синхронно.
-if (!testListen && !ymPoolWarm.timer && Date.now() - ymPoolWarm.at > 5 * 60 * 1000 && ymToken()) {
-  ymPoolWarm.timer = setTimeout(() => {
+function scheduleYmPoolWarm(delay = 8000) {
+  if (testListen || ymPoolWarm.timer) return
+  ymPoolWarm.timer = setTimeout(async () => {
     ymPoolWarm.timer = null
     ymPoolWarm.at = Date.now()
-    if (ymToken()) refreshYmPool().catch(() => {})
-  }, 8000)
+    if (ymToken() && ymAuthState().state !== 'expired') await refreshYmPool().catch(() => {})
+    // Плейлисты в Яндексе меняются и после первого запуска — обновляем вкус.
+    scheduleYmPoolWarm(30 * 60 * 1000)
+  }, delay)
   if (ymPoolWarm.timer.unref) ymPoolWarm.timer.unref()
 }
+scheduleYmPoolWarm()
 
 /**
  * События прослушивания, относящиеся к жанрам станции.
@@ -9533,7 +9562,7 @@ const audsetLyricsCache = (globalThis.__audsetLyricsCache ||= new Map())
     const cacheKey = (youtubeOnly ? 'yt-only:' : 'yt:') + q + (noAi ? '|noai' : '')
     const hit = cacheGet(cacheKey)
     if (hit) return json(res, 200, { results: hit })
-    ytSearch(q, 8).catch(() => []).then(async (yt) => (youtubeOnly || yt.length >= 4 ? yt : yt.concat(await scSearch(q, 6).catch(() => []))))
+    ytSearch(q, 8).catch(() => []).then(async (yt) => youtubeOnly ? yt : yt.concat(await scSearch(q, 5, 12000).catch(() => [])))
       .then((items) => {
         const clean = filterAiMarked(items, noAi)
         cacheSet(cacheKey, clean)

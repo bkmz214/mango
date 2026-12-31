@@ -27,7 +27,7 @@ type Props={query:string; catalog:(args:object)=>Promise<any>; art:(s?:string)=>
 type Track={id:number; title:string; artist:{name:string}; album?:{cover_medium:string};duration:number;preview?:string;rank?:number}
 type Remote={id:number;title:string;picture_medium:string;nb_tracks:number}
 
-const playlistIds=[11246983384,3800957682,16002139183,16126802123,4793058424,6211149484,11449111864,5175563724,16130199543,15034610863]
+const playlistIds=[11246983384,3800957682,13810490581,16126802123,4793058424,15020368503,15591545723,16188037963,16130199543,8987657362]
 function themeTerms(query:string){
   return words(query).filter(w=>!['для','музыка','песни','песен','плейлисты','плейлист','подборки','популярные'].includes(w))
 }
@@ -46,15 +46,18 @@ export function thematicSongs(query:string,catalog:Props['catalog']):Promise<Hub
   return (async()=>{
     const fallback:HubMedia[]=seeds[i] || []
     if(!('__TAURI_INTERNALS__' in window))return fallback
-    let id=playlistIds[i]
-    if(!id){
-      const {data}=await catalog({name:terms.join(' '),section:'playlists',artist:null,offset:0})
-      id=data?.find((p:Remote)=>p.nb_tracks && matchesTheme(terms,[p.title]))?.id
+    const load=async(id:number)=>{
+      const {data}=await catalog({name:'',section:'playlistTracks',artist:id,offset:0})
+      return tracks(data).sort((a,b)=>(b.popularity||0)-(a.popularity||0))
     }
-    if(!id)return fallback
-    const {data}=await catalog({name:'',section:'playlistTracks',artist:id,offset:0})
-    const songs=tracks(data).sort((a,b)=>(b.popularity||0)-(a.popularity||0))
-    return songs.length?songs.slice(0,20):fallback
+    let songs:HubMedia[]=[]
+    if(playlistIds[i])songs=await load(playlistIds[i]).catch(()=>[])
+    if(!songs.length){
+      const {data}=await catalog({name:terms.join(' '),section:'playlists',artist:null,offset:0})
+      const found=data?.find((p:Remote)=>p.nb_tracks && matchesTheme(terms,[p.title]))
+      if(found)songs=await load(found.id).catch(()=>[])
+    }
+    return songs.length?songs.slice(0,40):fallback
   })().catch(()=>seeds[i] || [])
 }
 
@@ -141,7 +144,7 @@ export function SearchLists({query,catalog,art,personal,visible,play,saved,refre
   const latest=fresh.filter(t=>visible(t.artist,t.title))
   if(wantsFresh && latest.length)lists.unshift({name:freshName,source:'Релизы за 30 дней',rows:latest,covers:latest.map(t=>t.cover||'')})
   if(!terms.length && personal.length){
-    const rows=personal.slice(0,24).map(x=>({...x,id:x.key}))
+    const rows=personal.slice(0,40).map(x=>({...x,id:x.key}))
     lists.unshift({name:'Для тебя',source:'По твоим вкусам',personal:true,rows,covers:rows.map(x=>x.cover||'')})
   }
   useEffect(()=>{

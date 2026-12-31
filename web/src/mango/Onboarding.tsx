@@ -123,6 +123,8 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   const [songLink, setSongLink] = useState('');
   const [pending, setPending] = useState<{url:string; list:Awaited<ReturnType<typeof previewYandex>>} | null>(null);
   const [lists, setLists] = useState<{title:string;url:string;liked:boolean}[]>([]);
+  const [scanned, setScanned] = useState(0);
+  const [collectionsBusy, setCollectionsBusy] = useState(false);
   const [likedIds, setLikedIds] = useState<number[]>([]);
   const [playlistIds, setPlaylistIds] = useState<number[]>([]);
   const [login, setLogin] = useState<Awaited<ReturnType<typeof ymStatus>>>({ authed: false });
@@ -248,11 +250,16 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
   useEffect(() => {
     if (step !== 4 || !login.authed || login.state === 'expired') return;
     let active = true;
+    setCollectionsBusy(true);
     void hubCall('/onboarding/collections','{}').then(raw => {
       const result = JSON.parse(raw);
       if (!Array.isArray(result.lists)) throw new Error();
-      if (active) setLists(result.lists);
-    }).catch(() => { if (active) setError('Коллекция недоступна. Вставьте ссылку или продолжите вручную.') });
+      if (active) {
+        setLists(result.lists);
+        setScanned(Number(result.playlistSync?.tracks) || 0);
+      }
+    }).catch(() => { if (active) setError('Коллекция недоступна. Вставьте ссылку или продолжите вручную.') })
+      .finally(() => { if (active) setCollectionsBusy(false) });
     return () => { active = false };
   }, [step, login.authed, login.state]);
 
@@ -440,7 +447,7 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
 
   function go(next: typeof step) { preview.current?.pause(); setPending(null); setError(null); setStep(next) }
   const welcome = !restoring && step === 0;
-  const hasChoice = !!(selected.length || artists.length || picks.length || likedIds.length || playlistIds.length);
+  const hasChoice = !!(selected.length || artists.length || picks.length || likedIds.length || playlistIds.length || scanned >= 8);
   const genreLabel = (id: GenreChoice) => {
     const cluster = clusters.find(x => genreChoice(x) === id);
     return cluster?.label || (typeof id === 'string' ? id : `Жанр ${id}`);
@@ -882,6 +889,8 @@ export default function Onboarding({ firstRun = false, onDone, prepare, refresh 
                             />
                           </div>
                         )}
+                        {collectionsBusy && <p className="onb-sub" role="status">Сканируем все плейлисты коллекции…</p>}
+                        {!collectionsBusy && scanned > 0 && <p className="onb-sub" role="status">Просканировано треков: {scanned} — учтём их в первой волне.</p>}
                         {login.authed && login.state !== 'expired' && lists.length > 0 && <div className="onb-or" aria-hidden="true"><span>или вставь ссылку</span></div>}
                         <div className="onb-url-box">
                           <Link2 size={17} strokeWidth={1.8} className="onb-url-icon" aria-hidden="true" />

@@ -1754,7 +1754,7 @@ export default function App2() {
   useEffect(() => {
     if (offline || tab !== 'search') return
     let active = true
-    hubMix(20).then(result => { if (active) setMix(result) }).catch(() => {})
+    hubMix(40).then(result => { if (active) setMix(result) }).catch(() => {})
     return () => { active = false }
   }, [tab, hideAi, offline])
 
@@ -2421,7 +2421,9 @@ export default function App2() {
     startTimer.current = window.setTimeout(() => {
       if (pendingNextRef.current || !playbackIntent.current.playing) return
       attempt.current++
-      failLatest.current('Трек не запустился', true)
+      failLatest.current(current?.source === 'deezer' || current?.source === 'itunes'
+        ? 'Полная версия не найдена в доступных источниках'
+        : 'Трек не запустился', true)
     }, waveDeadline.current ? Math.min(15000, Math.max(0, waveDeadline.current - Date.now())) : 15000)
   }
   const [slowStart, setSlowStart] = useState(false)
@@ -2589,7 +2591,6 @@ export default function App2() {
             if (error instanceof Error && 'ymMiss' in error && typeof error.ymMiss === 'string') ymMiss = error.ymMiss
           }
         }
-
         // Файл из дискового кэша — раньше прямого стрима.
         // Замер 2026-12-05: googlevideo отдаёт 29 КБ/с (режет провайдер), а yt-dlp
         // качает тот же трек на 180 КБ/с. Стрим на 29 КБ/с не набирает буфер,
@@ -2608,12 +2609,6 @@ export default function App2() {
           // Дальше — прямой стрим только как запасной путь: он быстрее отдаёт
           // первые байты, но на медленном канале обрывается.
           streamFallbackRef.current = current.key
-        }
-        // Превью в волне/станциях не играем вообще; вне их — только если недоступны и artist, и YouTube.
-        if (!url && current.preview && !stationModeRef.current && !waveQueue && !waitingForSelection() && explicitPick.current !== current.key) {
-          url = current.preview
-          previewRef.current = true
-          setNote('Полный трек не нашёлся — играю превью')
         }
         if (!url && !cancel && !audio.current?.error) {
           stopFailedStart('Не нашлось полной версии трека в источниках')
@@ -4076,12 +4071,11 @@ export default function App2() {
       // песни через phraseResults) или мало результатов. Идёт фоном и не держит индикатор.
       const base = m.merged
       const needExact = !base.slice(0, 3).some(row => normWords(row.title) === normWords(q) && !row.id.startsWith('yt:'))
-      if (!needExact && base.length >= 8) return
       const slow = await hubSearchYT(q).catch(()=>[])
       if (rid !== searchReqRef.current) return
       const videos = slow.filter(x => !m.localKeys.has(searchKey(x.artist, x.title)) && !m.fastClean.some(y => y.id === x.id))
-      // Сортируем каталог и YouTube вместе: раньше ролик просто дописывался
-      // в конец после всех каталожных строк, и точное совпадение терялось.
+      // Сортируем каталог, YouTube и SoundCloud вместе: полный источник
+      // побеждает дубль из каталога с тем же исполнителем и названием.
       const ranked = rankSearch(q, [...base, ...videos])
       setResults(ranked)
       setNote('Найдено треков: ' + ranked.length)
@@ -6170,10 +6164,12 @@ export default function App2() {
                       clearTimeout(startTimer.current)
                       clearTimeout(retryTimer.current)
                       if (waveQueue && failCountRef.current > 0) {
-                        stopFailedStart('Трек временно недоступен')
+                        stopFailedStart(current.source === 'deezer' || current.source === 'itunes' ? 'Полная версия не найдена в доступных источниках' : 'Трек временно недоступен')
                       } else if (waitingForSelection() || explicitPick.current === current?.key || !waveQueue || repeat !== 'off' || waveSeed?.kind === 'playlist') {
                         setPlaying(false)
-                        setNote('Трек временно недоступен. Нажмите «Играть», чтобы повторить')
+                        setNote(current.source === 'deezer' || current.source === 'itunes'
+                          ? 'Полная версия не найдена в доступных источниках. Нажмите «Играть», чтобы повторить'
+                          : 'Трек временно недоступен. Нажмите «Играть», чтобы повторить')
                       } else {
                         failedTrack()
                         if (++failCountRef.current >= 5) {
@@ -6229,15 +6225,9 @@ export default function App2() {
               failAudio('Не удалось открыть поток')
               return
             }
-            if (!videoOf(current) && current.preview && !previewRef.current) {
-              watchAudioStart()
-              a.src = 'http://127.0.0.1:4540/audio?u=' + encodeURIComponent(current.preview)
-              a.play().catch((e) => { if (request === attempt.current && !a.error && e?.name !== 'AbortError') setPlaying(false) })
-              previewRef.current = true
-              setNote('Поток не открылся — играю превью')
-              return
-            }
-            failAudio('Не удалось открыть поток')
+            failAudio(current.source === 'deezer' || current.source === 'itunes'
+              ? 'Полная версия не найдена в доступных источниках'
+              : 'Не удалось открыть поток')
           }}
         />
       </footer>

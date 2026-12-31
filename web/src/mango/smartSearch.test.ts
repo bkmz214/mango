@@ -42,4 +42,21 @@ describe('songsOnly: официальный YouTube без суффикса Topi
     ] as any
     expect(rankSearch(q, rows)[0].id).toBe('yt:XBayAWPvqPc')
   })
+
+  it('отсекает мусорные YouTube и SoundCloud без слов запроса', () => {
+    const rows = [
+      yt('YCK - Topic', 'i aint yung', 'yt:garbage'),
+      { id: 'sc:1', artist: 'Christ D Young', title: 'Kreislauf', source: 'soundcloud', url: 'https://soundcloud.com/x/y' },
+      { id: 'dz:1', artist: 'Yung Christ', title: 'Минский андерграунд (feat. Ilaya)', source: 'deezer', duration: 142 },
+    ] as any
+    expect(rankSearch('Yung Christ Минский андерграунд', rows).map(r => r.id)).toEqual(['dz:1'])
+  })
+
+  it('полный источник важнее карточки каталога с тем же артистом и названием', () => {
+    const rows = [
+      { id: 'dz:1', artist: 'Band', title: 'Song', source: 'deezer' },
+      { id: 'sc:2', artist: 'Band', title: 'Song', source: 'soundcloud', url: 'https://soundcloud.com/band/song' },
+    ] as any
+    expect(rankSearch('band song', rows)[0].id).toBe('sc:2')
+  })
 })

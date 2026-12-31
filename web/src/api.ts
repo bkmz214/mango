@@ -295,7 +295,7 @@ export async function playlists(): Promise<Playlist[]> {
   const local: Playlist[] = r?.playlists?.playlist ?? []
   try {
     const raw = JSON.parse(await hubCall('/catalog-playlists'))
-    const cat: Playlist[] = (raw.playlists || []).map((p: any) => ({ id: String(p.id), name: p.name, catalogCount: p.catalogCount || 0 }))
+    const cat: Playlist[] = (raw.playlists || []).filter((p: any) => !p.auto).map((p: any) => ({ id: String(p.id), name: p.name, catalogCount: p.catalogCount || 0 }))
     for (const c of cat) {
       const hit = local.find((p) => p.id === c.id)
       if (hit) { hit.catalogCount = c.catalogCount; hit.name = c.name }

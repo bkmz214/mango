@@ -65,16 +65,20 @@ export function isOfficialYoutube(row: HubMedia) {
 }
 
 export function songsOnly(rows:HubMedia[]) {
-  const seen=new Set<string>()
-  return rows.filter(row=>{
+  const seen=new Map<string,number>()
+  const out:HubMedia[]=[]
+  const full=(row:HubMedia)=>row.id.startsWith('ym:')||row.source==='yandex'||row.id.startsWith('sc:')||!!row.url||row.id.startsWith('yt:')
+  for(const row of rows){
     const youtube=row.id.startsWith('yt:') || /^(yt|youtube)$/i.test(row.source||'')
-    if(youtube && !isOfficialYoutube(row))return false
+    if(youtube && !isOfficialYoutube(row))continue
     const artist=normWords((row.artist||'').replace(/\s[-–—]\sTopic\s*$/i,''))
     const key=artist && row.title ? artist+'|'+normWords(row.title) : row.id
-    if(seen.has(key))return false
-    seen.add(key)
-    return true
-  })
+    if(!seen.has(key)){seen.set(key,out.length);out.push(row);continue}
+    const at=seen.get(key)!
+    // Полный источник важнее карточки каталога с тем же треком.
+    if(!full(out[at]) && full(row))out[at]=row
+  }
+  return out
 }
 
 export function rankSearch(q: string, rows: HubMedia[]) {
@@ -94,7 +98,18 @@ export function rankSearch(q: string, rows: HubMedia[]) {
     }))
     return { row, score: score + Math.min(12, Math.max(0, row.popularity || 0) / 80000) }
   })
-  return songsOnly(scored.sort((a, b) => b.score - a.score).map(x => x.row))
+  const words = queries(q)[0] || []
+  const relevant = scored
+    .filter(({ row, score }) => {
+      const external = row.id.startsWith('yt:') || row.id.startsWith('sc:') || /^(yt|youtube|soundcloud)$/i.test(row.source || '')
+      if (!external || !words.length) return !external
+      const hay = normWords(row.artist + ' ' + row.title).split(' ')
+      const hits = words.filter(w => strength(w, hay) > 0).length
+      // Мусорные ролики и SC-треки, где совпало одно случайное слово, не показываем.
+      return score >= 35 && hits / words.length >= 0.5 && hits >= Math.min(2, words.length)
+    })
+    .sort((a, b) => b.score - a.score)
+  return songsOnly(relevant.map(x => x.row))
 }
 
 export function matchingArtists(q: string, rows: HubMedia[], split: (s: string) => string[]) {

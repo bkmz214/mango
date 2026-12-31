@@ -626,6 +626,17 @@ export function saveProfile(path, profile) {
   return payload;
 }
 
+/**
+ * Холодный старт только по плейлистам пользователя: если ручного выбора нет,
+ * ось доверия из коллекции становится стартовым профилем с умеренным весом.
+ */
+export function playlistTasteProfile(taste) {
+  if (!taste || !taste.axis || !taste.axis.some(Boolean)) return null
+  const matched = Number(taste.matched) || 0
+  if (matched < 8) return null
+  return { vec: taste.axis, evidence: Math.min(matched, 12), clusters: 0, artists: 0, styles: 0, playlists: Number(taste.lists) || 0 }
+}
+
 export function readProfile(path) {
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8'));

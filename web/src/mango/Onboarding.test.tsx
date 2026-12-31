@@ -216,6 +216,24 @@ it('не объявляет готовность при ошибке профи�
   expect(prepare).not.toHaveBeenCalled(); expect(done).not.toHaveBeenCalled()
   fireEvent.click(screen.getByText('Пропустить и слушать')); expect(done).toHaveBeenCalledWith(null)
 })
+it('просканированные плейлисты сразу дают собрать первую волну без ручного выбора', async () => {
+  const { done } = setup(true, true)
+  const base = vi.mocked(hubCall).getMockImplementation()!
+  vi.mocked(hubCall).mockImplementation(async (path, ...rest) => {
+    if (path === '/onboarding/collections') return JSON.stringify({
+      lists: [{ title: 'Мой плейлист', url: 'https://music.yandex.ru/users/1/playlists/3', liked: false }],
+      playlistSync: { tracks: 120, playlists: 2 },
+    })
+    return base(path, ...rest)
+  })
+  fireEvent.click(screen.getByText('Перенести из Яндекс Музыки'))
+  await screen.findByText(/Просканировано треков: 120/)
+  const submit = screen.getByRole('button', { name: 'Собрать волну' })
+  expect(submit).toBeEnabled()
+  fireEvent.click(submit)
+  await waitFor(() => expect(done).toHaveBeenCalledOnce(), { timeout: 2500 })
+  expect(submissions()[0].artists).toEqual([])
+})
 it('на первом запуске сразу готовит волну и ждёт реального прогресса',async()=>{
   const {done,prepare}=setup(true,true)
   expect(screen.getByRole('dialog',{name:'Просто слушай.'})).toBeTruthy()
