@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isOfficialYoutube, songsOnly } from './smartSearch'
+import { isOfficialYoutube, rankSearch, songsOnly } from './smartSearch'
 
 const yt = (artist: string, title: string, id = 'yt:1') => ({ id, artist, title, source: 'youtube', duration: 180 })
 
@@ -21,5 +21,15 @@ describe('songsOnly: официальный YouTube без суффикса Topi
 
   it('не трогает обычные результаты каталога', () => {
     expect(songsOnly([{ id: 'ym:1', artist: 'Another', title: 'FACE', source: 'yandex' }])).toHaveLength(1)
+  })
+
+  it('официальный ролик Face Music оказывается первым по запросу «face лиза»', () => {
+    const rows = [
+      yt('Face Music', 'FACE – Лиза (prod. by NVSTY BEAST)', 'yt:XBayAWPvqPc'),
+      yt('reserviwe', 'FACE - ЛИЗА (текст песни)', 'yt:b1'),
+      { id: 'a', artist: 'Milan Stankovic', title: 'Face', source: 'deezer' },
+      { id: 'b', artist: 'антон не даня', title: 'лиза', source: 'deezer' },
+    ] as any
+    expect(rankSearch('face лиза', rows)[0].id).toBe('yt:XBayAWPvqPc')
   })
 })
