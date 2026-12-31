@@ -1,4 +1,5 @@
-import { pickBest, stripCredits, tokens } from './yt-resolve.mjs'
+import { pickBest, stripCredits, stripEditionSuffix, tokens } from './yt-resolve.mjs'
+export { stripEditionSuffix }
 
 export function unavailableTracks(now = Date.now) {
   const until = new Map()
@@ -76,20 +77,6 @@ export function exactRelease(rows, artist, title, unique = false) {
   if (exact.length || !requested || requested.includes(',')) return unique ? uniqueYmTrack(exact) : exact[0]
   const lead = candidates.filter(row => creditList(row.artist)[0] === requested)
   return unique ? uniqueYmTrack(lead) : lead.length === 1 ? lead[0] : undefined
-}
-
-// Нейтральные издательские пометки в конце названия: у Apple «Our Power», а в
-// Яндексе «Our Power (Original Mix)» — это один и тот же оригинал. Никогда не
-// снимаем версии исполнения (Sped Up, Slowed, Remix, Nightcore, Cover, Karaoke):
-// их смешение означает, что человек слышит не ту запись.
-const NEUTRAL_EDITION = /[\(\[]\s*(?:original mix|original version|original|radio edit|club mix|extended mix|main mix|album version|explicit|clean)\s*[\)\]]/gi
-
-export function stripEditionSuffix(title) {
-  return String(title || '')
-    .replace(NEUTRAL_EDITION, ' ')
-    .replace(/\s+-\s+(?:original mix|radio edit)\s*$/i, '')
-    .replace(/\s+/g, ' ')
-    .trim()
 }
 
 /**

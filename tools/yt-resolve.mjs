@@ -17,6 +17,20 @@ export function tokens(s) {
     .filter(Boolean);
 }
 
+// Нейтральные издательские пометки в конце названия: у Apple «Our Power», а в
+// Яндексе «Our Power (Original Mix)» — это один и тот же оригинал. Никогда не
+// снимаем версии исполнения (Sped Up, Slowed, Remix, Nightcore, Cover, Karaoke):
+// их смешение означает, что человек слышит не ту запись.
+const NEUTRAL_EDITION = /[\(\[]\s*(?:original mix|original version|original|radio edit|club mix|extended mix|main mix|album version|explicit|clean|оригинальная версия|оригинал|оригинальная|オリジナルバージョン|オリジナル・バージョン|オリジナル)\s*[\)\]]/gi
+
+export function stripEditionSuffix(title) {
+  return String(title || '')
+    .replace(NEUTRAL_EDITION, ' ')
+    .replace(/\s+-\s+(?:original mix|radio edit)\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 const BAD = ['karaoke', 'караоке', 'instrumental', 'минус', 'cover', 'кавер', 'remix', 'ремикс',
   'nightcore', 'slowed', 'speedup', 'sped up', '8d', 'reverb', 'reaction', 'tutorial', 'lesson',
   'guitar', 'piano version', 'acapella', 'a cappella', 'chipmunk', 'bass boost'];
@@ -85,8 +99,11 @@ function mixedCyrillic(word) {
 export function scoreCandidate(c, artist, title, rank = 0, releaseDuration = 0) {
   const dur = Number(c.duration || 0);
   if (!Number.isFinite(dur) || dur < 40 || dur > 900) return -Infinity; // обрезки и часовые миксы
-  const requested = tempoTitle(stripCredits(title) || title);
-  const candidate = tempoTitle(c.title, artist);
+  // Нейтральные пометки издания («(Original Mix)», «(オリジナル)») не должны
+  // требовать того же хвоста в заголовке ролика: иначе iTunes-оригинал
+  // «Days(オリジナル)» не находил YouTube-ролик «m.o.v.e./Days».
+  const requested = tempoTitle(stripEditionSuffix(stripCredits(title)) || title);
+  const candidate = tempoTitle(stripEditionSuffix(c.title), artist);
   if (requested.tempo !== candidate.tempo) return -Infinity;
   const topics = new Set(requested.words);
   const hit = candidate.words;
@@ -274,7 +291,10 @@ const TTL_MS = 30 * 24 * 3600 * 1000;
 // артиста. Подъём сбрасывает и yt-resolve.json, и метки скачанных .webm/.m4a.
 // 9 (2026-12-30) — однословное название больше не принимает ролик с лишними
 // словами («Future — Trap» больше не превращается в «Trap Niggas»).
-export const RESOLVE_VERSION = 9;
+// 10 (2026-12-31) — нейтральные пометки издания («Original Mix», «Оригинал»,
+// «オリジナル») не требуются в заголовке ролика; для них длительность релиза
+// отсекает одноимённую чужую запись (m.o.v.e «Days(オリジナル)» 5:10).
+export const RESOLVE_VERSION = 10;
 
 export function loadResolveCache(file) {
   try {

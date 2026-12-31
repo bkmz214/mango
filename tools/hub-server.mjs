@@ -2671,7 +2671,11 @@ function releaseRef(artist, title, allowSolo = false) {
 function ytPick(artist, title, prio = YT_PRIO_PLAY, deadline = Infinity) {
   // Extended Mix проверяем по длительности релиза, когда точной пометки
   // в ролике нет. Для одиночного артиста справочник тоже нужен.
-  const reference = releaseRef(artist, title, /\bextended\b/i.test(title))
+  // Нейтральный хвост издания («(Original Mix)», «(オリジナル)») снимается при
+  // сравнении названий, поэтому без длительности релиза одноимённая чужая
+  // запись того же артиста могла выиграть: m.o.v.e «Days(オリジナル)» 5:10
+  // против «DAYS» из другого альбома 4:39.
+  const reference = releaseRef(artist, title, /\bextended\b/i.test(title) || stripEditionSuffix(title) !== title)
   const matching = async rows => {
     const release = await reference
     return release ? rows.filter(row => Math.abs(row.duration - release.duration) <= 3) : rows

@@ -323,3 +323,19 @@ test('pickBest: правильный перезалив с исполнител�
   const dup = C('ok1', 'Hoodspire G - call it what you like (TikTok edition)', 140, 'Hoodspire G');
   assert.equal(pickBest([dup], 'Hoodspire G', 'call it what you like (tiktok edition)')?.id, 'ok1');
 });
+
+test('pickBest: iTunes-хвост «(オリジナル)» не мешает найти оригинал на YouTube', () => {
+  const right = C('eUhUgBKP2x8', '[HD] m.o.v.e./Days', 311, 'Initial D Media');
+  const wrong = C('KoFSQeOAYz4', 'm.o.v.e / Rage your dream', 284, 'avex');
+  assert.equal(pickBest([right], 'm.o.v.e', 'Days(オリジナル)')?.id, 'eUhUgBKP2x8');
+  assert.equal(pickBest([wrong, right], 'm.o.v.e', 'Days(オリジナル)')?.id, 'eUhUgBKP2x8');
+  const slowed = C('slow1', 'm.o.v.e / Days (Slowed)', 330, 'avex');
+  assert.equal(pickBest([slowed], 'm.o.v.e', 'Days(オリジナル)'), null, 'slowed-версия не подменяет оригинал');
+});
+
+test('pickBest: нейтральные пометки «Оригинал»/«Original Mix» не требуются в заголовке ролика', () => {
+  const row = C('orig2', 'm.o.v.e / Days', 311, 'Initial D Media');
+  assert.equal(pickBest([row], 'm.o.v.e', 'Days (Оригинал)')?.id, 'orig2');
+  const row2 = C('orig3', 'Days', 240, 'Some Uploader');
+  assert.equal(pickBest([row2], 'm.o.v.e', 'Days (Original Mix)')?.id, 'orig3');
+});

@@ -25,6 +25,7 @@ function context(parallel = 1, source = 'hybrid') {
   return vm.createContext({ ...resolve, ...query, fs, setTimeout, clearTimeout, process:{env:{YT_AUDIO_BUDGET:'350'}},
     waitForDelivery, CLIENT_GONE,
     YT_SEARCH_SOURCE:source, YT_PRIO_WARM:2, YT_PRIO_PLAY:0, ytLimiter:createLimiter({parallel}),
+    releaseRefs:new Map(), scReleaseKey:(a,b,q)=>[a,b,q].join('|'), itunesSearch:async()=>[], deezerSearch:async()=>[],
     playback: new AsyncLocalStorage(), deliveryEvent(){}, MISS_TTL:1800000,
     extractor:()=>({extract:async()=>({ok:true,candidates:rows})}), ytmState:{downUntil:0},
     resolveCache:{}, deadVideos:new Set(), ytSearchSrc:new Map(), rememberResolve(){},
@@ -41,6 +42,20 @@ test('queued playback preserves the requesting trace, not the previous slot', as
   const read = () => ctx.playback.getStore()
   const run = id => ctx.playback.run(id, () => ctx.ytLimiter.run(read))
   assert.deepEqual(await Promise.all([run('one'),run('two')]), ['one','two'])
+})
+
+test('выбор ролика: длительность релиза отсекает одноимённую чужую запись (m.o.v.e — Days)', async () => {
+  const ctx = context(1, 'video')
+  Object.assign(ctx, {
+    artist: 'm.o.v.e', title: 'Days(オリジナル)',
+    itunesSearch: async () => [{ id: 'itunes:893959855', artist: 'm.o.v.e', title: 'Days(オリジナル)', duration: 309.947 }],
+    extractor: () => ({ extract: async () => ({ ok: true, candidates: [
+      { id: 'wrong279', title: 'DAYS', channel: 'm.o.v.e - Topic', duration: 279 },
+      { id: 'right311', title: '[HD] m.o.v.e./Days', channel: 'Initial D Media', duration: 311 },
+    ] }) }),
+  })
+  const hit = await vm.runInContext(`${pick}\nytPick(artist,title)`, ctx)
+  assert.equal(hit.id, 'right311')
 })
 
 test('manual retry ignores a cached miss, automatic recovery does not', async () => {
