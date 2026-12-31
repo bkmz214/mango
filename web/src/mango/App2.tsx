@@ -533,7 +533,7 @@ import { isAiTagged } from '../ai-tags'
 import { aiKeyOf, aiBaseKeyFromKey, hubAiMarks, hubAiMarkAdd, hubAiMarkRemove, setNoAi } from '../api'
 import { rebuildQueueForAi } from '../ai-queue'
 import {
-  AudioLines, AudioWaveform, ChevronDown, ChevronLeft, ChevronRight, CloudRain, Disc2, Disc3, Download,
+  AudioLines, AudioWaveform, Check, ChevronDown, ChevronLeft, ChevronRight, CloudRain, Disc2, Disc3, Download,
   Film, Flame, Flower2, FolderInput, FolderOpen, Globe, Guitar, Heart, Image as ImageIcon, Leaf, Library,
   ListMusic, ListPlus, Maximize2, Mic2, Moon, Music, PartyPopper, Pause, Pencil, Piano, Play, Plus, Radio, Repeat, Repeat1,
   Search, Settings, Shuffle, SkipBack, SkipForward, Snowflake, Sparkles, Sunrise, Trash2, Volume2,
@@ -933,6 +933,9 @@ export function songToItem(s: Song): Item {
   // Каталожный трек: нет songId, зато есть прямой cover/preview.
   if (String(s.id || '').startsWith('cat:')) {
     const raw = String(s.id).slice(4)
+    // Локальный трек в каталожном плейлисте: ключ остаётся cat:local:… (удаление
+    // и порядок идут через хаб), а плеер получает songId из библиотеки.
+    if (raw.startsWith('local:')) return { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview, songId: raw.slice(6) }
     // Онлайн-ссылка из поиска, сохранённая в плейлист без скачивания:
     // key остаётся cat:… (по нему работают удаление и порядок), а плеер
     // получает исходный источник — scUrl, ytId или поиск полной версии.
@@ -1586,6 +1589,8 @@ export default function App2() {
   const [copyTo, setCopyTo] = useState<Playlist | null>(null)
   const [plPick, setPlPick] = useState<PickItem | null>(null)
   const [plPickAt, setPlPickAt] = useState({ x: 0, y: 0 })
+  const [plPickIn, setPlPickIn] = useState<Set<string>>(new Set())
+  const plPickSeq = useRef(0)
   const [ctxMenu, setCtxMenu] = useState<CtxState | null>(null)
   const [setup, setSetup] = useState(initialSetup)
   const onbDone = setup === 'done'
@@ -4432,7 +4437,9 @@ export default function App2() {
     for (const s of plSongs) if (!shown.has(songToItem(s).key)) next.push(s)
     setPlSongs(next)
     setCoverVer(v => v + 1)
-    void setPlaylistOrder(plOpen.id, next.map((s) => String(s.id)), plOpen.name).catch((e) => setNote(String(e)))
+    // Локальные треки Navidrome адресуются в порядке как «s:<id>», каталожные — как есть.
+    const order = next.map((s) => { const id = String(s.id); return id.startsWith('cat:') ? id : 's:' + id })
+    void setPlaylistOrder(plOpen.id, order, plOpen.name).catch((e) => setNote(String(e)))
   }
   const plAddLocks = useRef(new Set<string>())
   async function addTo(p: Playlist, song: Song) {
@@ -4461,10 +4468,32 @@ export default function App2() {
           ...(song.source ? { source: song.source } : {}),
         }, p.name)
       } else {
-        const r = await addToPlaylist(p.id, song.id)
-        if ((r as { duplicate?: boolean } | undefined)?.duplicate) {
-          setNote('«' + (song.title || 'Трек') + '» уже есть в «' + p.name + '»')
-          return
+        // Локальный трек (из библиотеки Navidrome) в каталожном плейлисте хранится
+        // ссылкой local:<songId>: такого плейлиста в Navidrome нет, updatePlaylist
+        // отвечал «data not found». Пишем туда же, где живут остальные треки.
+        const addLocalRef = () => addCatalogToPlaylist(p.id, {
+          id: 'local:' + String(song.id),
+          artist: song.artist,
+          title: song.title,
+          album: song.album,
+          cover: song.cover,
+          preview: song.preview,
+          duration: song.duration,
+          source: 'local',
+        }, p.name)
+        if (p.source === 'catalog') {
+          await addLocalRef()
+        } else {
+          try {
+            const r = await addToPlaylist(p.id, song.id)
+            if ((r as { duplicate?: boolean } | undefined)?.duplicate) {
+              setNote('«' + (song.title || 'Трек') + '» уже есть в «' + p.name + '»')
+              return
+            }
+          } catch (e) {
+            if (!/data not found/i.test(String(e))) throw e
+            await addLocalRef()
+          }
         }
       }
       // Проверяем, что трек действительно появился: при сбое хаба/поиска
@@ -4483,7 +4512,10 @@ export default function App2() {
   /** Добавить в плейлист: локальный — сразу, онлайн/каталожный — ссылкой, без скачивания. */
   async function addToChosen(p: Playlist, item: PickItem) {
     setPlPick(null)
-    if (item.songId) { await addTo(p, { id: item.songId, title: item.title } as Song); return }
+    if (item.songId) {
+      await addTo(p, { id: item.songId, title: item.title, artist: item.artist, album: item.album, cover: item.cover, preview: item.preview, duration: item.duration } as Song)
+      return
+    }
     let key = String(item.key || item.mediaId || '')
     if (!key) { setNote('Нельзя добавить в плейлист: нет ссылки на трек'); return }
     if (key.startsWith('online:') && item.ymId) key = 'ym:' + item.ymId
@@ -4505,10 +4537,51 @@ export default function App2() {
     } as Song)
   }
 
+  async function removeExistingFromPlaylist(p: Playlist, existing: Song) {
+    const id = String(existing.id || '')
+    if (id.startsWith('cat:')) {
+      await removeCatalogFromPlaylist(p.id, id.slice(4))
+      return
+    }
+    try {
+      await removeSongFromPlaylist(p.id, id)
+    } catch (e) {
+      // Плейлиста нет в Navidrome: локальная ссылка могла быть записана в каталог.
+      await removeCatalogFromPlaylist(p.id, 'local:' + id).catch(() => { throw e })
+    }
+  }
+
+  /** Повторный клик по плейлисту, где трек уже есть, убирает его оттуда. */
+  async function toggleInPlaylist(p: Playlist, item: PickItem) {
+    setPlPick(null)
+    const seq = ++plPickSeq.current
+    const candidate = { id: item.songId || item.key || item.mediaId || '', artist: item.artist, title: item.title }
+    try {
+      const songs = await playlistSongs(p.id)
+      const existing = findExistingTrack(songs, candidate)
+      if (!existing) { await addToChosen(p, item); return }
+      await removeExistingFromPlaylist(p, existing)
+      setCoverVer(v => v + 1)
+      if (plOpen?.id === p.id) setPlSongs(await playlistSongs(p.id).catch(() => [] as Song[]))
+      setNote('«' + (item.title || 'Трек') + '» убран из «' + p.name + '»')
+      void playlists().then(setPls).catch(() => {})
+    } catch (e) {
+      if (plPickSeq.current === seq) setNote(String(e))
+    }
+  }
+
   function openPick(item: PickItem, x: number, y: number) {
     setCtxMenu(null)
     setPlPickAt({ x, y })
     setPlPick(item)
+    const seq = ++plPickSeq.current
+    setPlPickIn(new Set())
+    const candidate = { id: item.songId || item.key || item.mediaId || '', artist: item.artist, title: item.title }
+    void Promise.all(pls.map(async (p) => {
+      try { return findExistingTrack(await playlistSongs(p.id), candidate) ? p.id : '' } catch { return '' }
+    })).then((ids) => {
+      if (plPickSeq.current === seq) setPlPickIn(new Set(ids.filter(Boolean) as string[]))
+    })
   }
 
   function openCtx(e: React.MouseEvent, item: PickItem, extra: Partial<CtxState> = {}) {
@@ -6467,13 +6540,17 @@ export default function App2() {
           <div className="pick-menu pl-pick-menu" ref={pickRef} role="menu" tabIndex={-1} aria-label="В плейлист" onKeyDown={menuNav} style={{ left: Math.min(plPickAt.x, Math.max(16, window.innerWidth - 272)), top: Math.min(plPickAt.y, Math.max(16, window.innerHeight - 150 - Math.min(pls.length, 8) * 46)) }}>
             <div className="pick-head">В плейлист</div>
             <div className="pick-list">
-              {pls.map((p2) => (
-                <button key={p2.id} className="pick-row" onClick={() => addToChosen(p2, plPick)}>
+              {pls.map((p2) => {
+                const inList = plPickIn.has(p2.id)
+                return (
+                <button key={p2.id} className={'pick-row' + (inList ? ' on' : '')} aria-pressed={inList} title={inList ? 'Убрать из плейлиста' : 'Добавить в плейлист'} onClick={() => toggleInPlaylist(p2, plPick)}>
                   <span className="pick-art" aria-hidden="true"><ListMusic size={15} strokeWidth={1.8} /></span>
                   <span className="pick-name">{p2.name}</span>
                   {p2.songCount != null && <span className="pick-count">{p2.songCount}</span>}
+                  {inList && <Check className="pick-check" size={15} strokeWidth={2.6} aria-label="Уже в плейлисте" />}
                 </button>
-              ))}
+                )
+              })}
               {!pls.length && <div className="pick-empty">Плейлистов пока нет</div>}
             </div>
             <div className="ctx-sep" />

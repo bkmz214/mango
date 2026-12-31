@@ -339,3 +339,16 @@ test('pickBest: нейтральные пометки «Оригинал»/«Ori
   const row2 = C('orig3', 'Days', 240, 'Some Uploader');
   assert.equal(pickBest([row2], 'm.o.v.e', 'Days (Original Mix)')?.id, 'orig3');
 });
+
+test('pickBest: Extended Mix дуэта с feat. в названии находится на канале основного артиста', () => {
+  const official = C('Pz7hxydAzqA', '1234 (feat. MC Ambush) (Extended Mix)', 212, 'Afrojack');
+  const reup = C('Xs2fapUD5G8', 'Afrojack & Fedde Le Grand - 1234 (Feat. MC Ambush) [Extended Mix]', 213, 'Housetime Is Anytime');
+  const short = C('BeOZJATETps', "Afrojack x Fedde Le Grand - 1234 (feat. MC Ambush) [Official Lyric Video]", 159, "Spinnin' Records");
+  const artist = 'AFROJACK & Fedde Le Grand';
+  const title = '1234 (feat. MC Ambush) [Extended Mix]';
+  assert.equal(pickBest([short, official], artist, title, 212)?.id, 'Pz7hxydAzqA');
+  assert.equal(pickBest([short, reup], artist, title, 212)?.id, 'Xs2fapUD5G8');
+  assert.equal(pickBest([short], artist, title, 212), null, 'обычная версия не подменяет Extended Mix');
+  const wrong = C('wrong', 'Someone Else - 1234 (Extended Mix)', 215, 'Someone Else');
+  assert.equal(pickBest([wrong], artist, title, 212), null, 'чужой артист с тем же названием не проходит');
+});

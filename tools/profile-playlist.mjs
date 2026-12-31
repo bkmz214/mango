@@ -11,7 +11,7 @@ function identifier(value) {
 const yandex = /^ym:\d{1,20}(?::\d{0,20})?$/
 // Онлайн-треки из поиска (SoundCloud, YouTube, Deezer, iTunes) хранятся в
 // каталожной части плейлиста как провайдерные id, а не строки локального каталога.
-const provider = /^(?:yt|sc|dz|it|itunes|online):[\w.:-]{1,120}$/
+const provider = /^(?:yt|sc|dz|it|itunes|online|local):[\w.:-]{1,120}$/
 const ownRef = (value) => yandex.test(value) || provider.test(value)
 
 function trackIdentifier(value) {

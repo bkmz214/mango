@@ -321,6 +321,9 @@ export async function playlistSongs(id: string): Promise<Song[]> {
     order = (raw.playlist && raw.playlist.order) || []
     const tracks = (raw.playlist && raw.playlist.tracks) || []
     for (const t of tracks) {
+      // Локальный трек, добавленный в каталожный плейлист (например, перенесённый
+      // из Яндекса и существующий только на хабе): id остаётся cat:local:…, чтобы
+      // удаление и порядок шли через каталожное хранилище, а плеер получает songId.
       list.push({
         id: 'cat:' + t.id,
         autoCover: raw.playlist.autoCoverId === t.id,
@@ -342,13 +345,24 @@ export async function playlistSongs(id: string): Promise<Song[]> {
   // Чего в оверлее нет (трек добавили снаружи) — уходит в хвост, как было.
   if (order.length) {
     const rank = new Map<string, number>()
-    order.forEach((tid, i) => rank.set(String(tid), i))
+    order.forEach((tid, i) => {
+      const key = String(tid)
+      rank.set(key, i)
+      // Старые записи могли сохранить локальный id без префикса «s:».
+      if (!key.startsWith('cat:') && !key.startsWith('s:')) rank.set('s:' + key, i)
+    })
     list = list
       .map((s, i) => ({ s, i }))
-      .sort((a, b) => (rank.get(String(a.s.id)) ?? 1e9) - (rank.get(String(b.s.id)) ?? 1e9) || a.i - b.i)
+      .sort((a, b) => (rank.get(orderKeyOf(a.s.id)) ?? 1e9) - (rank.get(orderKeyOf(b.s.id)) ?? 1e9) || a.i - b.i)
       .map((x) => x.s)
   }
   return list
+}
+
+/** Ключ порядка: каталожные треки и локальные из Navidrome не должны совпадать. */
+export function orderKeyOf(id: string | number): string {
+  const key = String(id)
+  return key.startsWith('cat:') || key.startsWith('s:') ? key : 's:' + key
 }
 
 /** Каталожный трек в плейлист — без скачивания. */

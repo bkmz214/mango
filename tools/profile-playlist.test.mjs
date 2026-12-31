@@ -46,6 +46,18 @@ test('онлайн-ссылки из поиска переживают сним�
   assert.deepEqual(resolveOrder(saved.order, matches), ['cat:sc:42', 'cat:yt:oZrpyzO8zuI', 'cat:itunes:1721397704'])
 })
 
+test('локальная ссылка из каталожного плейлиста переживает снимок и восстановление', t => {
+  const db = openCatalog(':memory:')
+  t.after(() => db.close())
+  const pl = { id: 'p', name: 'муз', tracks: [
+    { id: 'local:IW8ryIZZyXtjnIMJy2KkJK', artist: 'UdieNnx', title: 'STRUCT', source: 'local' },
+  ], order: ['cat:local:IW8ryIZZyXtjnIMJy2KkJK'] }
+  const saved = JSON.parse(JSON.stringify(snapshotPlaylist(pl, db)))
+  assert.deepEqual(saved.tracks.map(row => row.id), ['local:IW8ryIZZyXtjnIMJy2KkJK'])
+  const matches = matchCatalogTracks(saved.tracks, db)
+  assert.deepEqual(resolveOrder(saved.order, matches), ['cat:local:IW8ryIZZyXtjnIMJy2KkJK'])
+})
+
 test('catalog references survive renumbering but not a different recording with the same name', t => {
   const source = openCatalog(':memory:')
   const target = openCatalog(':memory:')

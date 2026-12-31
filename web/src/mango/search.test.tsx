@@ -4,7 +4,15 @@ import * as api from '../api'
 import App2 from './App2'
 
 const hit = { id: 'ym:44', artist: 'Группа', title: 'So Soo Remix', source: 'ym', duration: 180 }
-async function start() {
+const withCatalogPlaylists = (list: any[]) => () => {
+  vi.spyOn(api, 'ping').mockResolvedValue(true)
+  vi.spyOn(api, 'hubHealth').mockResolvedValue(true)
+  vi.spyOn(api, 'getAllSongs').mockResolvedValue([])
+  vi.spyOn(api, 'getStarred').mockResolvedValue([])
+  vi.spyOn(api, 'albumList').mockResolvedValue([])
+  vi.spyOn(api, 'playlists').mockResolvedValue(list)
+}
+async function start(before?: () => void) {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
@@ -15,6 +23,7 @@ async function start() {
   vi.spyOn(api, 'searchSongsDeep').mockResolvedValue([{ id: 'local-id', title: 'So Soo', artist: 'Местный' }])
   vi.spyOn(api, 'hubSearch').mockResolvedValue([{ ...hit, id: 'dz:11', title: 'So Funk', source: 'deezer' }, hit])
   vi.spyOn(api, 'hubSearchYT').mockResolvedValue([{ id: 'yt:1', artist: 'Местный', title: 'So Soo' }])
+  before?.()
   await act(async () => { render(<App2 />) })
   const input = screen.getByPlaceholderText('Трек, исполнитель, настроение…') as HTMLInputElement
   fireEvent.focus(input)
@@ -220,6 +229,59 @@ it('повторное добавление трека в плейлист не 
   expect(add).not.toHaveBeenCalled()
   expect(addLocal).not.toHaveBeenCalled()
   expect(document.body.textContent).toContain('уже есть в «Мой плейлист»')
+})
+
+it('локальный трек добавляется в каталожный плейлист «муз» ссылкой local: без updatePlaylist', async () => {
+  const input = await start(withCatalogPlaylists([{ id: 'ymauto-8e', name: 'муз', songCount: 1342, source: 'catalog' }]))
+  vi.mocked(api.searchSongsDeep).mockResolvedValue([{ id: 'IW8ryIZZyXtjnIMJy2KkJK', title: 'STRUCT', artist: 'UdieNnx' } as any])
+  vi.mocked(api.hubSearch).mockResolvedValue([])
+  vi.mocked(api.hubSearchYT).mockResolvedValue([])
+  let stored: any[] = []
+  const addCatalog = vi.spyOn(api, 'addCatalogToPlaylist').mockImplementation(async (_pl, track) => { stored = [{ ...track }] })
+  const addLocal = vi.spyOn(api, 'addToPlaylist')
+  vi.spyOn(api, 'playlistSongs').mockImplementation(async () => stored.map((t) => ({ id: 'cat:' + t.id, artist: t.artist, title: t.title, source: t.source } as any)))
+  fireEvent.change(input, { target: { value: 'STRUCT' } })
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+  await waitFor(() => expect(api.playlists).toHaveBeenCalled())
+  const row = Array.from(document.querySelectorAll('.search-result')).find((el) => el.textContent?.includes('STRUCT')) as HTMLElement
+  await act(async () => { fireEvent.click(within(row).getByLabelText('Действия: STRUCT')) })
+  await act(async () => { fireEvent.click(screen.getByText('В плейлист…')) })
+  const menu = screen.getByRole('menu', { name: 'В плейлист' })
+  await act(async () => { fireEvent.click(within(menu).getByText('муз')) })
+  expect(addLocal).not.toHaveBeenCalled()
+  expect(addCatalog).toHaveBeenCalledWith('ymauto-8e', expect.objectContaining({
+    id: 'local:IW8ryIZZyXtjnIMJy2KkJK', artist: 'UdieNnx', title: 'STRUCT', source: 'local',
+  }), 'муз')
+  expect(stored.map((t) => t.id)).toEqual(['local:IW8ryIZZyXtjnIMJy2KkJK'])
+  expect(document.body.textContent).toContain('→ муз')
+})
+
+it('в меню «В плейлист» уже добавленный трек отмечен галочкой, а повторный клик убирает его', async () => {
+  const input = await start(withCatalogPlaylists([{ id: 'ymauto-8e', name: 'муз', songCount: 1, source: 'catalog' }]))
+  vi.mocked(api.searchSongsDeep).mockResolvedValue([{ id: 'IW8ryIZZyXtjnIMJy2KkJK', title: 'STRUCT', artist: 'UdieNnx' } as any])
+  vi.mocked(api.hubSearch).mockResolvedValue([])
+  vi.mocked(api.hubSearchYT).mockResolvedValue([])
+  let stored: any[] = [{ id: 'local:IW8ryIZZyXtjnIMJy2KkJK', artist: 'UdieNnx', title: 'STRUCT', source: 'local' }]
+  vi.spyOn(api, 'playlistSongs').mockImplementation(async () => stored.map((t) => ({ id: 'cat:' + t.id, artist: t.artist, title: t.title, source: t.source } as any)))
+  const remove = vi.spyOn(api, 'removeCatalogFromPlaylist').mockImplementation(async (_pl, trackId) => {
+    stored = stored.filter((t) => t.id !== trackId)
+  })
+  const addCatalog = vi.spyOn(api, 'addCatalogToPlaylist')
+  fireEvent.change(input, { target: { value: 'STRUCT' } })
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+  await waitFor(() => expect(api.playlists).toHaveBeenCalled())
+  const row = Array.from(document.querySelectorAll('.search-result')).find((el) => el.textContent?.includes('STRUCT')) as HTMLElement
+  await act(async () => { fireEvent.click(within(row).getByLabelText('Действия: STRUCT')) })
+  await act(async () => { fireEvent.click(screen.getByText('В плейлист…')) })
+  const menu = screen.getByRole('menu', { name: 'В плейлист' })
+  const btn = within(menu).getByText('муз').closest('button') as HTMLElement
+  await waitFor(() => expect(btn.getAttribute('aria-pressed')).toBe('true'))
+  expect(btn.querySelector('.pick-check')).toBeTruthy()
+  await act(async () => { fireEvent.click(btn) })
+  await waitFor(() => expect(remove).toHaveBeenCalledWith('ymauto-8e', 'local:IW8ryIZZyXtjnIMJy2KkJK'))
+  expect(stored).toEqual([])
+  expect(addCatalog).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('убран из «муз»')
 })
 
 const leps = { id: 'dz:1', artist: 'Григорий Лепс', title: 'Рюмка водки на столе', popularity: 700000 }

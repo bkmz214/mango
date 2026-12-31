@@ -103,7 +103,12 @@ export function scoreCandidate(c, artist, title, rank = 0, releaseDuration = 0) 
   // требовать того же хвоста в заголовке ролика: иначе iTunes-оригинал
   // «Days(オリジナル)» не находил YouTube-ролик «m.o.v.e./Days».
   const requested = tempoTitle(stripEditionSuffix(stripCredits(title)) || title);
-  const candidate = tempoTitle(stripEditionSuffix(c.title), artist);
+  // «(feat. …)» в ролике — такой же кредит, как в названии релиза: без снятия
+  // у однословного «1234 (feat. MC Ambush)» в кандидате оставались mc/ambush,
+  // и правило однословного названия отбрасывало все полные версии. Снимаем
+  // только feat-кредиты, не «(Official Audio)» — иначе служебные пометки
+  // перестают штрафоваться как лишние слова и перезалив обгоняет оригинал.
+  const candidate = tempoTitle(stripEditionSuffix(stripFeatCredits(c.title)), artist);
   if (requested.tempo !== candidate.tempo) return -Infinity;
   const topics = new Set(requested.words);
   const hit = candidate.words;
@@ -137,7 +142,16 @@ export function scoreCandidate(c, artist, title, rank = 0, releaseDuration = 0) 
   // («lyrics», «visualizer» — часть длинного заголовка).
   const blob = [...blobWords].join(' ');
   const artistHit = artWords.length > 0 && artWords.every((w) => blobWords.has(w));
-  if (base && artWords.length && !artistHit) return -Infinity;
+  // У дуэта официальный ролик часто лежит на канале только основного артиста
+  // («Afrojack» у «AFROJACK & Fedde Le Grand»): второй исполнитель не звучит
+  // ни в канале, ни в заголовке. Такой кредит принимаем, но только при полном
+  // совпадении названия и версии — иначе это чужой трек с того же канала.
+  const primaryName = String(artist || '').split(/\s*(?:,|&|;|×|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\s+x\s+)\s*/i)[0]
+  const primaryWords = tokens(primaryName).filter((w) => w.length > 2)
+  const primaryChannel = primaryWords.length > 0 && primaryWords.length < artWords.length &&
+    primaryWords.every((w) => channel.includes(w) && artWords.includes(w))
+  const creditChannel = !artistHit && primaryChannel
+  if (base && artWords.length && !artistHit && !creditChannel) return -Infinity;
   for (const markers of [['remix', 'ремикс'], ['cover', 'кавер']]) {
     if (markers.some(w => topics.has(w)) !== markers.some(w => hit.includes(w))) return -Infinity;
   }
@@ -156,7 +170,7 @@ export function scoreCandidate(c, artist, title, rank = 0, releaseDuration = 0) 
   }
   // Заголовок вида «Чужой Артист - Название» с левым префиксом другого исполнителя:
   // даже при совпадении 80% слов это чужой релиз, а не перезалив нашего трека.
-  if (!artistHit && artWords.length) {
+  if (!artistHit && !creditChannel && artWords.length) {
     const dash = /^([^-–—]+?)\s+[-–—]\s+(.+)$/.exec(String(c.title || '').trim());
     if (dash) {
       const prefixWords = new Set(tokens(dash[1]));
@@ -166,11 +180,11 @@ export function scoreCandidate(c, artist, title, rank = 0, releaseDuration = 0) 
   // У Topic имя канала указывает исполнителя. Совпадение названия само по себе
   // не оправдывает чужой релиз; у дуэта канал может принадлежать одному участнику.
   const topic = /^(.+?)\s+-\s+Topic\s*$/i.exec(c.channel || c.uploader || '');
-  if (topic && !artistHit && hasComparableWord(artWords)) {
+  if (topic && !artistHit && !creditChannel && hasComparableWord(artWords)) {
     const channelWords = tokens(topic[1]);
     if (hasComparableWord(channelWords) && !artWords.some(w => channelWords.includes(w))) return -Infinity;
   }
-  if (artWords.length) score += artistHit ? 5 : -4;
+  if (artWords.length) score += artistHit ? 5 : creditChannel ? 2 : -4;
 
   // Порог допуска. Без него проходило «похожее по словам»: для
   // «FM STAR — Between Humidity and Time» подходил ролик
@@ -212,7 +226,7 @@ export function scoreCandidate(c, artist, title, rank = 0, releaseDuration = 0) 
   const candComparable = hit.some(w => COMPARABLE.test(w) || /\d/.test(w));
   if (!candComparable) {
     if (!artistHit) return -Infinity;
-  } else if (!covered && titleRatio < 0.8 && !(artistHit && titleRatio >= 0.5)) {
+  } else if (!covered && titleRatio < 0.8 && !(artistHit && titleRatio >= 0.5) && !(creditChannel && titleRatio >= 0.8)) {
     return -Infinity;
   }
   // Покрытие — такой же сильный признак, как совпадение артиста: им закрываем
@@ -294,7 +308,9 @@ const TTL_MS = 30 * 24 * 3600 * 1000;
 // 10 (2026-12-31) — нейтральные пометки издания («Original Mix», «Оригинал»,
 // «オリジナル») не требуются в заголовке ролика; для них длительность релиза
 // отсекает одноимённую чужую запись (m.o.v.e «Days(オリジナル)» 5:10).
-export const RESOLVE_VERSION = 10;
+// 11: снимаем «(feat. …)» с названия кандидата и принимаем канал основного
+// артиста дуэта при полном совпадении названия и версии.
+export const RESOLVE_VERSION = 11;
 
 export function loadResolveCache(file) {
   try {
@@ -327,6 +343,14 @@ export function stripCredits(title) {
     const text = group.slice(1, -1).trim()
     if (/^(?:official (?:audio|music video|video)|explicit(?: lyrics)?)$/i.test(text)) return ' '
     if (/^(?:feat\.?|ft\.?|prod\.? by)\s+.+/i.test(text) && !/\b(?:mix|remix|edit|live|cover|version|slowed|sped|instrumental|acoustic)\b/i.test(text)) return ' '
+    return group
+  }).trim()
+}
+
+function stripFeatCredits(title) {
+  return String(title || '').replace(/\([^()]*\)|\[[^\[\]]*\]/g, group => {
+    const text = group.slice(1, -1).trim()
+    if (/^(?:feat\.?|ft\.?|featuring)\s+.+/i.test(text) && !/\b(?:mix|remix|edit|live|cover|version|slowed|sped|instrumental|acoustic)\b/i.test(text)) return ' '
     return group
   }).trim()
 }

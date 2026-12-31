@@ -21,3 +21,10 @@ it('онлайн-ссылка из плейлиста сохраняет ист�
   expect(online.source).toBe('deezer')
   expect(online.key).toBe('cat:online:x')
 })
+
+it('локальный трек из каталожного плейлиста играет из библиотеки, но удаляется через каталог', () => {
+  const local = songToItem({ id: 'cat:local:IW8ryIZZyXtjnIMJy2KkJK', title: 'STRUCT', artist: 'UdieNnx', source: 'local' })
+  expect(local.key).toBe('cat:local:IW8ryIZZyXtjnIMJy2KkJK')
+  expect(local.songId).toBe('IW8ryIZZyXtjnIMJy2KkJK')
+  expect(local.source).toBeUndefined()
+})
