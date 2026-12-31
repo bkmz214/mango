@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { waveKeyOf, excludeSetOfParams, dropExcluded, waveWant, heardIdsFromEvents } from './wave-exclude.mjs';
+import { waveKeyOf, excludeSetOfParams, dropExcluded, waveWant, heardIdsFromEvents, recentlySkippedKeys, SKIP_COOLDOWN_HOURS } from './wave-exclude.mjs';
 
 const params = (qs) => new URLSearchParams(qs);
 
@@ -86,4 +86,43 @@ test('вся история: реальные старты и дослушива
     { catalogId: 5, type: 'skip', ts: 2 },
   ];
   assert.deepEqual(heardIdsFromEvents(events, { days: null }), new Set([1, 2]));
+});
+
+test('скип даёт перерыв 5 часов, затем трек снова доступен', () => {
+  const now = 10 * 86400000;
+  const H = 3600000;
+  const skip4h = [{ catalogId: 1, type: 'start', ts: now - 6 * H }, { catalogId: 1, type: 'skip', ts: now - 4 * H }];
+  assert.equal(heardIdsFromEvents(skip4h, { now, days: 14 }).has(1), true);
+  const skip6h = [{ catalogId: 2, type: 'start', ts: now - 8 * H }, { catalogId: 2, type: 'skip', ts: now - 6 * H }];
+  assert.equal(heardIdsFromEvents(skip6h, { now, days: 14 }).has(2), false);
+  // Даже когда лестница сняла фильтр услышанного (days = 0), 5-часовой штраф остаётся.
+  assert.equal(heardIdsFromEvents([{ catalogId: 3, type: 'skip', ts: now - H }], { now, days: 0 }).has(3), true);
+  assert.equal(heardIdsFromEvents([{ catalogId: 4, type: 'skip', ts: now - 6 * H }], { now, days: 0 }).has(4), false);
+});
+
+test('повторный старт после скипа не блокируется штрафом, лайк исключает надолго, превью не считается', () => {
+  const now = 10 * 86400000;
+  const H = 3600000;
+  const restarted = [{ catalogId: 1, type: 'skip', ts: now - 2 * H }, { catalogId: 1, type: 'start', ts: now - H }];
+  assert.equal(heardIdsFromEvents(restarted, { now, days: 0 }).has(1), false);
+  const liked = [{ catalogId: 1, type: 'skip', ts: now - 2 * H }, { catalogId: 1, type: 'like', ts: now - H }];
+  assert.equal(heardIdsFromEvents(liked, { now, days: 14 }).has(1), true);
+  assert.equal(heardIdsFromEvents([{ catalogId: 2, type: 'skip', ts: now - H, preview: true }], { now, days: 14 }).has(2), false);
+});
+
+test('recentlySkippedKeys: ключи недавних скипов для онлайна и внешних источников', () => {
+  const now = 10 * 86400000;
+  const H = 3600000;
+  const events = [
+    { type: 'skip', artist: 'A', title: 'One', ts: now - 2 * H },
+    { type: 'start', artist: 'A', title: 'One', ts: now - 3 * H },
+    { type: 'skip', artist: 'B', title: 'Two', ts: now - 6 * H },
+    { type: 'skip', artist: 'C', title: 'Three', ts: now - 1 * H },
+    { type: 'start', artist: 'C', title: 'Three', ts: now - 30 * 60000 },
+    { type: 'skip', artist: 'D', title: 'Preview', ts: now - 1 * H, preview: true },
+    { type: 'skip', artist: 'E', title: 'Tech', ts: now - 1 * H, technical: true },
+    { type: 'skip', artist: 'F', title: 'Future', ts: now + H },
+  ];
+  assert.deepEqual([...recentlySkippedKeys(events, { now })].sort(), ['a|one']);
+  assert.equal(SKIP_COOLDOWN_HOURS, 5);
 });

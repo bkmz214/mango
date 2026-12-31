@@ -62,7 +62,7 @@ import { createListenStore, buildListenEvent } from './listen-store.mjs'
 import { onboardingWeightedEvents } from './onboarding-weight.mjs'
 import { createDebouncedSave } from './debounced-save.mjs'
 import { readTempoCache } from './tempo-scan.mjs'
-import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf, heardIdsFromEvents } from './wave-exclude.mjs'
+import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf, heardIdsFromEvents, recentlySkippedKeys } from './wave-exclude.mjs'
 import { createUnplayableStore } from './unplayable-wave.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto, deferSkipped } from './wave-local.mjs'
@@ -6709,7 +6709,9 @@ if (url.pathname === '/wave-playlist') {
     // а уставший артист не рекомендуется, хотя сами треки плейлиста играют как раньше.
     const waveFilter = db ? waveTasteFilter({ db, events, extraTracks: primary.slice(0, 40) }) : null
     const cooldown = waveArtistCooldowns(events)
-    const cleanOnline = (list) => cleanList(list).filter((item) => !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
+    const skipGuard = recentlySkippedKeys(events)
+    const isRecentSkip = (item) => skipGuard.has(waveKeyOf(item && item.artist, item && item.title))
+    const cleanOnline = (list) => cleanList(list).filter((item) => !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
     // Онлайн-добор не зависит от векторов-затравок (он идёт по артистам
     // плейлиста), поэтому запускаем его параллельно с холодным резолвом
     // затравок — иначе задержки складываются.
@@ -6744,7 +6746,7 @@ if (url.pathname === '/wave-playlist') {
     }
     const externalPromise = onlineWanted
       ? externalWaveItems(events, { seedArtist: seeds[0]?.artist || '', seedTitle: seeds[0]?.title || '', limit: 8 })
-        .then((items) => items.filter((item) => !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item)))
+        .then((items) => items.filter((item) => !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item)))
         .catch(() => [])
       : Promise.resolve([])
     // Знакомые каталогу/кэшу затравки резолвим первыми: они мгновенны и
@@ -6846,6 +6848,10 @@ if (url.pathname === '/wave-playlist') {
     if (cooldown.size) {
       const cooled = finalList.filter((it) => !isCooledArtist(cooldown, it))
       if (cooled.length >= Math.min(limit, 6)) finalList = cooled
+    }
+    if (skipGuard.size) {
+      const skipped = finalList.filter((it) => !isRecentSkip(it))
+      if (skipped.length >= Math.min(limit, 6)) finalList = skipped
     }
     return json(res, 200, { results: applyTrackCovers(finalList.slice(0, limit)), seeds: used, onlineCount: onlineAdded })
   } catch (e) {
@@ -7219,8 +7225,12 @@ if (url.pathname === '/wave') {
       ? waveTasteFilter({ db: guardDb, events })
       : null
     const cooldown = waveArtistCooldowns(events)
+    // Скипнутое не возвращается 5 часов — одинаково для каталога, онлайна и
+    // внешних рекомендаций; сами плейлисты и библиотека не фильтруются.
+    const skipGuard = recentlySkippedKeys(events)
+    const isRecentSkip = (item) => skipGuard.has(waveKeyOf(item && item.artist, item && item.title))
     const cleanOnlineBase = (list) => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
-    const cleanOnline = (list) => cleanOnlineBase(list).filter((item) => !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
+    const cleanOnline = (list) => cleanOnlineBase(list).filter((item) => !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
     if (seedRequested) {
       // Радио по треку не должно начинать с того же трека: косинус 1.0
       // гарантирует ему первое место, и волна выглядит как «ничего не нашлось».
@@ -7387,7 +7397,7 @@ if (url.pathname === '/wave') {
               seeds: seedOnline ? seedTaste : null,
               poolTarget: seedOnline ? Math.max(6, Math.ceil(limit * share) + 2) : null,
             })
-          const externalPicked = (await externalPromise).filter((item) => !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
+          const externalPicked = (await externalPromise).filter((item) => !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
           const allPicked = externalPicked.length ? [...externalPicked, ...picked] : picked
           if (allPicked.length) {
             const merged = blendOnlineIntoWave(waveList, allPicked, { limit, share, from: seedOnline || !weakTaste ? 3 : 0 })
@@ -7433,6 +7443,10 @@ if (url.pathname === '/wave') {
     // оставляем как есть: пустая волна хуже спорного соседа.
     const pruneGuarded = (list) => {
       let out = list
+      if (skipGuard.size) {
+        const ok = out.filter((it) => !isRecentSkip(it))
+        if (ok.length >= Math.min(limit, 6)) out = ok
+      }
       if (waveFilter) {
         const ok = out.filter((it) => !tasteFilterBlocks(waveFilter, it))
         if (ok.length >= Math.min(limit, 6)) out = ok
