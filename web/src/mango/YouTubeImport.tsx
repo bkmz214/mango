@@ -3,6 +3,7 @@ import {ListMusic} from 'lucide-react'
 import {HUB_BASE, hubImg, hubYtStreamUrl, streamUrl, type HubMedia, type Playlist} from '../api'
 import {analyze,candidates,cleanLabel,commitRows,downloadSingleVideo,localPreviewId,matchRows,rankChoices,versionTags,type PickRow,type Preview} from './youtubeTransfer'
 import {YandexImport} from './YandexImport'
+import {YandexTasteImport} from './YandexTasteImport'
 import SelectMenu from './SelectMenu'
 import './YouTubeImport.css'
 
@@ -158,7 +159,7 @@ export function YouTubeImport({visible,playlists,onRefresh}:Props) {
   }
   return <section className="yt-import" aria-label="Импорт YouTube">
     <div className="yt-line"><strong>Импорт</strong><div className="yt-tabs">{([['youtube','Ссылка YouTube'],['yandex','Яндекс']] as const).map(([id,label])=><button key={id} disabled={busy} aria-pressed={mode===id} onClick={()=>{if(mode!==id){reset();setInput('');setMode(id);setWhole(false)}}}>{label}</button>)}</div></div>
-    {mode==='yandex'?<><YandexImport onRefresh={onRefresh} notify={setMessage}/><small role="status">{message}</small></>:<>
+    {mode==='yandex'?<><YandexImport onRefresh={onRefresh} notify={setMessage}/><YandexTasteImport onRefresh={onRefresh} notify={setMessage}/><small role="status">{message}</small></>:<>
     <div className="yt-line">
       <input aria-label="Ссылка YouTube" type="url" disabled={busy} value={input} placeholder="Ссылка на видео или плейлист YouTube" onChange={e=>{reset();setWhole(false);setInput(e.target.value)}}/>
       {busy?<button className="btn" onClick={()=>active.current?.abort()}>Отменить</button>:<button className="btn btn-primary" disabled={!input.trim()} onClick={start}>{direct?'Скачать и добавить':'Анализировать'}</button>}

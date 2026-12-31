@@ -1,0 +1,19 @@
+.ym-taste {
+  display: grid;
+  gap: 10px;
+  width: min(100%, 710px);
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.ym-taste-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.ym-taste-head strong { flex: none; font-size: 16px; }
+.ym-taste-head span, .ym-taste small { color: var(--txt-2); font-size: 13px; line-height: 1.45; }
+.ym-taste-stats { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--card-hi, #0002); }
+.ym-taste-stats b { color: var(--txt); font-weight: 600; }
+.ym-taste-warn { color: var(--orange); font-size: 13px; line-height: 1.45; }
+.ym-taste-hint { display: block; }
+.ym-taste-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.ym-taste-actions button:disabled { opacity: .55; cursor: default; }
+.ym-taste-error { color: var(--orange); }

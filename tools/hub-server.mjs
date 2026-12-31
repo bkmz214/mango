@@ -13,7 +13,8 @@ import { execFile, execFileSync } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
 import crypto from 'node:crypto'
-import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, hasYmRecording, scanLibrary, scSearch, ytSearch, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
+import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, hasYmRecording, scanLibrary, scSearch, ytSearch, ymAuthCheck, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
+import { buildYandexTasteEvents, emptyYandexTaste, fetchYandexTaste, readYandexTaste, writeYandexTaste, yandexTasteStats } from './yandex-taste.mjs'
 import { nodeJsRuntimeArgs } from './node-runtime.mjs'
 import { getScClientId, scYtDlpArgs, scMatchTrack, scMatchSeed } from './sc-direct.mjs'
 import { createTransfer, selectTracks } from './ym-transfer.mjs'
@@ -615,7 +616,9 @@ const server = http.createServer({ keepAliveTimeoutBuffer: 15000 }, (req, res) =
     const labWrite = testListen.realWaveRoute && (req.method === 'POST' || req.method === 'DELETE') && ['/snoozes', '/wave/tune', '/external-sources', '/listen'].some((p) => req.url === p)
     const onboarding = testListen.realOnboardingRoute && ((req.method === 'POST' && ['/onboarding/choice', '/onboarding/collections'].includes(req.url)) ||
       (req.method === 'GET' && ['/onboarding/clusters', '/onboarding/progress', '/onboarding/status'].includes(req.url)))
-    if (!profile && !onboarding && !labWrite && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain && !wave && !playlist && !stations && !clip && !labGet))) return json(res, 404, {})
+    const yandexTaste = testListen.realYandexTasteRoute && req.url.startsWith('/yandex-taste')
+    const tasteRecs = testListen.realTasteRecommendations && req.method === 'GET' && (req.url.startsWith('/weekly?') || req.url.startsWith('/mix?'))
+    if (!profile && !onboarding && !labWrite && !yandexTaste && !tasteRecs && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain && !wave && !playlist && !stations && !clip && !labGet))) return json(res, 404, {})
   }
   if (restoring && !['/profile/decision', '/profile/commit', '/profile/rollback', '/health'].includes(req.url)) {
     return json(res, 409, { error: 'Идёт восстановление профиля' })
@@ -4195,6 +4198,50 @@ function rankingEventsFor(events, now = Date.now()) {
 }
 const writeListen = (state) => listenStore.write(state)
 
+// Сигналы вкуса из Яндекса (история, любимые артисты/альбомы, дизлайки)
+// храним отдельно от журнала Mango: они не должны попадать в сессию,
+// скип-фильтры и статистику прослушиваний.
+const YANDEX_TASTE_FILE = path.join(path.dirname(FEATURES), 'yandex-taste.json')
+function readYandexTasteEvents() {
+  try { return buildYandexTasteEvents(readYandexTaste(YANDEX_TASTE_FILE)) } catch { return [] }
+}
+function yandexTasteStatus() {
+  const state = readYandexTaste(YANDEX_TASTE_FILE)
+  const auth = ymAuthState()
+  return {
+    authed: !!ymToken(),
+    state: auth.state,
+    imported: state.fetchedAt > 0,
+    fetchedAt: state.fetchedAt,
+    counts: yandexTasteStats(state),
+    events: buildYandexTasteEvents(state).length,
+  }
+}
+
+if (url.pathname === '/yandex-taste' && req.method === 'GET') {
+  return json(res, 200, yandexTasteStatus())
+}
+
+if (url.pathname === '/yandex-taste/import' && req.method === 'POST') {
+  try {
+    if (!ymToken()) return json(res, 400, { error: 'Войди в Яндекс Музыку' })
+    const state = await fetchYandexTaste({ token: ymToken(), onResponse: ymAuthCheck })
+    writeYandexTaste(state, YANDEX_TASTE_FILE)
+    return json(res, 200, { ok: true, ...yandexTasteStatus() })
+  } catch (e) {
+    return json(res, 400, { error: String((e && e.message) || e).slice(0, 240) })
+  }
+}
+
+if (url.pathname === '/yandex-taste/clear' && req.method === 'POST') {
+  try {
+    writeYandexTaste(emptyYandexTaste(), YANDEX_TASTE_FILE)
+    return json(res, 200, { ok: true, ...yandexTasteStatus() })
+  } catch (e) {
+    return json(res, 500, { error: 'Не удалось очистить импорт' })
+  }
+}
+
 if (url.pathname === '/taste') {
   const hist = readHistory()
   const counts = new Map()
@@ -5954,13 +6001,17 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   // Готовый вектор затравки (онлайн-трек) важнее id каталога.
   // tasteEvents — сузить историю до жанров станции; общий профиль остаётся prior.
   const tasteEvents = opts.tasteEvents && opts.tasteEvents.length ? opts.tasteEvents : events
+  // Импорт вкуса из Яндекса — только для персональных/каталожных профилей:
+  // в станциях и волне по треку вкус задаёт их собственная ось/затравка.
+  const importedTaste = !opts.onboardingProfile && !seedId && !opts.seedVec && (!opts.tasteEvents || !opts.tasteEvents.length || opts.personalPolicy) ? readYandexTasteEvents() : []
+  const profileEvents = importedTaste.length ? [...tasteEvents, ...importedTaste] : tasteEvents
   // Шаг «без профиля»: когда сигнала мало, детерминированная выборка каталога
   // лучше пустого ответа — rankCatalog(profile: null) это уже умеет.
   const noProfile = Boolean(opts.noProfile)
   // Затравка трека — не вкус: её не выбрасываем даже на шаге «без профиля».
   const onboarding = Boolean(opts.onboardingProfile)
   let profile = opts.onboardingProfile ? { ...opts.onboardingProfile, onboarding: true }
-    : (opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : noProfile ? null : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(tasteEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs }))
+    : (opts.seedVec ? { vec: opts.seedVec, evidence: 1, topArtists: [] } : noProfile ? null : seedId ? profileFromSeed(db, seedId) : buildProfile(db, eventsWithDislikes(profileEvents), { libVectors: loadLibVectors(), seedVectors: seedVecs }))
   // Evidence поведения до примешивания онбординг-prior: по нему решаем, можно ли
   // доверить волну коллекции вместо истории. Раньше сравнивали с уже blended
   // evidence (prior + поведение), и порог 2× становился недостижимым.
@@ -6023,7 +6074,7 @@ function* catalogWaveSteps(events, limit, seedParam, opts) {
   if (!onboarding && !noProfile && !seedId && !opts.seedVec) {
     yield
     try {
-      const built = buildProfiles(db, eventsWithDislikes(tasteEvents), {
+      const built = buildProfiles(db, eventsWithDislikes(profileEvents), {
         libVectors: loadLibVectors(), seedVectors: seedVecs,
         // Wave 2.0: до 5 направлений, склейка ближе 0.84 (раньше 0.97 —
         // один жанр мог раздвоиться на две квоты), минимум 6% массы.

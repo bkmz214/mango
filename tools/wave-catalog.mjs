@@ -256,13 +256,18 @@ function collectEvents(db, events, { decayDays = 21, now = Date.now(), libVector
     if (!weight && !allEvents) continue;
     const ageDays = Math.max(0, (now - (ev.ts || now)) / DAY);
     const decay = Math.exp(-ageDays / decayDays);
-    // Ручной дизлайк артиста (scope:'artist') приходит с пустым title.
-    // Размазываем его вес -2 по векторам треков артиста: центр вкуса
-    // сдвигается от него, но один артист не переворачивает профиль.
-    if (ev.type === 'dislike' && !String(ev.title || '').trim()) {
+    // Дизлайк или лайк артиста (scope:'artist', в т.ч. импорт из Яндекса)
+    // приходит с пустым title и без catalogId/songId. Размазываем вес по
+    // векторам треков артиста: центр вкуса сдвигается, но один артист не
+    // переворачивает профиль; лайк с catalogId и пустым title — это лайк
+    // трека из старых клиентов, его нельзя принимать за лайк артиста.
+    // Для лайка артист ещё и попадает в topArtists (через affinity-граф).
+    const artistOnly = !String(ev.title || '').trim() && !ev.catalogId && !ev.songId && String(ev.artist || '').trim()
+    if ((ev.type === 'dislike' || ev.type === 'like') && artistOnly) {
       const vecs = artistVectors(db, ev.artist, libVectors, seedVectors);
       if (!vecs.length) continue;
       const share = weight / vecs.length;
+      if (weight > 0) artists.set(ev.artist, (artists.get(ev.artist) || 0) + weight * decay);
       for (const vec of vecs) {
         rows.push({
           vec, weight: share, decay, artist: ev.artist,
