@@ -230,7 +230,11 @@ async function findText(artist:string,title:string,duration:number|undefined,loo
     const best = choices.sort((a,b)=>score(b)-score(a))[0]
     if (!best) return null
     if (new Set(competing.map(h=>h.syncedLyrics)).size > 1) {
-      return { ambiguous: true, plain: best.plainLyrics || parseEnhanced(best.syncedLyrics || '').map(line=>line.text).join('\n') }
+      // Две записи с разными таймкодами — не повод включать равномерную
+      // синхронизацию с 0:00 (текст уезжал задолго до вокала). Берём
+      // ближайшую по длительности версию с настоящими таймкодами.
+      const syncedBest = competing.slice().sort((a, b) => Math.abs(a.duration - (targetDuration || 0)) - Math.abs(b.duration - (targetDuration || 0)))[0]
+      return { plain: best.plainLyrics || parseEnhanced(best.syncedLyrics || '').map(line=>line.text).join('\n'), synced: syncedBest?.syncedLyrics || '' }
     }
     const original = speed
       ? choices.find(h=>canonical(h.trackName)===canonical(base) && h.duration>0 && h.syncedLyrics && parseEnhanced(h.syncedLyrics).length>1)
@@ -241,8 +245,9 @@ async function findText(artist:string,title:string,duration:number|undefined,loo
   const alternative = search().catch(()=>null)
   const exact = await direct
   const other = await alternative
-  if (other?.ambiguous) return { plain:other.plain, untimed:true }
   if (other?.variant) return other
+  // Точный /api/get уже проверил исполнителя, название и длительность —
+  // он важнее расхождения между несколькими версиями в общем поиске.
   if (exact?.synced) return exact
   if (other?.synced) return {synced:other.synced,plain:other.plain}
   if (other?.original) {
@@ -281,7 +286,6 @@ async function findText(artist:string,title:string,duration:number|undefined,loo
 
 export function LyricReader({audio,artist,title,duration,lookup}:{audio:AudioRef;artist:string;title:string;duration?:number;lookup:typeof getLyrics}) {
   const [song,setSong] = useState<ReaderText|null>()
-  const [karaoke,setKaraoke] = useState(false)
   const [retry,setRetry] = useState(0)
   const [position,setPosition] = useState(0)
   const view = useRef<HTMLDivElement>(null)
@@ -331,28 +335,15 @@ export function LyricReader({audio,artist,title,duration,lookup}:{audio:AudioRef
     }
   },[audio,duration])
   const lines = useMemo(()=>{
-    // Обычный текст (без LRC) и неоднозначные версии тоже ведём как караоке:
-    // строки получают примерные таймкоды, а слова — доли внутри строки.
-    if (timed.length || !length || !song?.plain) return timed
+    // Точные таймкоды строк — основа. Обычный текст (без LRC) ведём как
+    // примерную синхронизацию по строкам.
+    if (timed.length) return timed.map(l => ({ text: l.text, t: l.t }))
+    if (!length || !song?.plain) return timed
     const rows = song.plain.split(/\r?\n/).map(row=>row.trim()).filter(Boolean)
     const step = length / rows.length
-    return rows.map((text,i)=>{
-      const t = i * step
-      const parts = text.match(/\S+\s*/g) || [text]
-      const weights = parts.map(p=>[...p.trim()].length || 1)
-      const total = weights.reduce((a,b)=>a+b,0) || 1
-      let acc = 0
-      const words = parts.map((w,j)=>{
-        const at = t + step * (acc / total)
-        acc += weights[j]
-        return { t: at, w }
-      })
-      return { text, t, words }
-    })
+    return rows.map((text,i)=>({ text, t: i * step }))
   },[timed,song,length])
   const approximate = !timed.length && lines.length > 0
-  const hasWords = lines.length > 0 && lines.every(l=>l.words.length > 0)
-  const byWord = karaoke && hasWords
   useEffect(()=>{
     if (!lines.length) return
     const el = audio.current
@@ -362,7 +353,7 @@ export function LyricReader({audio,artist,title,duration,lookup}:{audio:AudioRef
       window.clearInterval(timer)
       if (document.hidden) return
       sync()
-      timer = window.setInterval(sync,byWord?35:approximate?250:100)
+      timer = window.setInterval(sync,approximate?250:100)
     }
     const seek = () => { seekPending.current=true; manualUntil.current=0; if (!document.hidden) sync() }
     el?.addEventListener('seeking',seek)
@@ -373,7 +364,7 @@ export function LyricReader({audio,artist,title,duration,lookup}:{audio:AudioRef
       el?.removeEventListener('seeking',seek)
       document.removeEventListener('visibilitychange',visibility)
     }
-  },[audio,lines,byWord,approximate])
+  },[audio,lines,approximate])
   let active=-1
   for(let i=0;i<lines.length && lines[i].t<=position;i++) active=i
   useEffect(()=>{
@@ -387,16 +378,13 @@ export function LyricReader({audio,artist,title,duration,lookup}:{audio:AudioRef
     const top = target ? target.offsetTop - Math.max(0,(box.clientHeight-target.clientHeight)/2) : 0
     const smooth = adjacent && !jump && Math.abs(top-box.scrollTop)<box.clientHeight && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     box.scrollTo?.({top,behavior:smooth?'smooth':'instant'})
-  },[active,byWord,lines])
+  },[active,lines])
   return <section className="reader">
-    <div className="reader-tabs">{hasWords ? <>
-      <button aria-pressed={!byWord} onClick={()=>setKaraoke(false)}>Текст</button>
-      <button aria-pressed={byWord} onClick={()=>setKaraoke(true)}>Караоке</button>
-    </> : <strong>Текст</strong>}{song?.untimed && <small>Версия записи не определена</small>}{approximate && <small>Примерная синхронизация</small>}{!approximate && !song?.untimed && song?.original && timed.length > 0 && <small>По таймкодам оригинала</small>}</div>
+    <div className="reader-tabs"><strong>Текст</strong>{song?.untimed && <small>Версия записи не определена</small>}{approximate && <small>Примерная синхронизация</small>}{!approximate && !song?.untimed && song?.original && timed.length > 0 && <small>По таймкодам оригинала</small>}</div>
     <div className="verse-box" ref={view} onWheel={()=>{manualUntil.current=performance.now()+4000}} onTouchMove={()=>{manualUntil.current=performance.now()+4000}} onPointerDown={()=>{manualUntil.current=performance.now()+4000}}>
       {lines.length ? lines.map((l,i)=>(
         <button className="verse" key={i} aria-current={i===active} onClick={()=>{if(audio.current)audio.current.currentTime=Math.max(0,l.t)}}>
-          {byWord && i===active ? l.words.map((w,j)=><span key={j} className={position>=w.t && (!l.words[j+1]||position<l.words[j+1].t)?'sung':''}>{w.w}</span>):l.text}
+          {l.text}
         </button>
       )) : song?.plain || (song===undefined?'Ищу текст…':<div>Текст не найден<br/><button className="big-btn" onClick={()=>setRetry(x=>x+1)}>Искать снова</button></div>)}
     </div>
@@ -2223,8 +2211,19 @@ export default function App2() {
     if (!suggOpen || q.length < 2) return
     let active = true
     const t = setTimeout(async () => {
-      const r = await hubSuggest(q)
-      if (active) setSugg(rankSearch(q, r).slice(0, 10))
+      const r = await hubSuggest(q).catch(() => [])
+      if (!active) return
+      setSugg(rankSearch(q, r).slice(0, 10))
+      // Если каталог не дал трек со всеми словами запроса (например, «face
+      // лиза» есть только официальным роликом на YouTube), добираем YouTube.
+      const words = normWords(q).split(' ').filter(Boolean)
+      const hasMatch = r.some(row => {
+        const hay = normWords((row.artist || '') + ' ' + (row.title || ''))
+        return words.every(w => hay.includes(w))
+      })
+      if (hasMatch) return
+      const yt = await hubSearchYT(q).catch(() => [])
+      if (active) setSugg(rankSearch(q, [...r, ...yt]).slice(0, 10))
     }, 160)
     return () => { active = false; clearTimeout(t) }
   }, [query, suggOpen, offline])
@@ -4066,7 +4065,9 @@ export default function App2() {
       const slow = await hubSearchYT(q).catch(()=>[])
       if (rid !== searchReqRef.current) return
       const videos = slow.filter(x => !m.localKeys.has(searchKey(x.artist, x.title)) && !m.fastClean.some(y => y.id === x.id))
-      const ranked = songsOnly([...base, ...rankSearch(q,videos)])
+      // Сортируем каталог и YouTube вместе: раньше ролик просто дописывался
+      // в конец после всех каталожных строк, и точное совпадение терялось.
+      const ranked = rankSearch(q, [...base, ...videos])
       setResults(ranked)
       setNote('Найдено треков: ' + ranked.length)
       const active = () => rid === searchReqRef.current

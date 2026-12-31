@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import App2 from './App2'
@@ -288,6 +288,26 @@ it('Enter сохраняет запрос и выдачу только в Пои
   expect(input.value).toBe('So Soo')
   expect(screen.getByText('So Soo Remix')).toBeTruthy()
   expect(api.hubSearch).toHaveBeenCalledTimes(1)
+})
+
+it('face лиза: официальный ролик Face Music есть в подсказках и первый в выдаче', async () => {
+  const input = await start()
+  const face = { id:'yt:XBayAWPvqPc', artist:'Face Music', title:'FACE – Лиза (prod. by NVSTY BEAST)', source:'youtube', duration:181 }
+  vi.mocked(api.searchSongsDeep).mockResolvedValue([])
+  vi.mocked(api.hubSuggest).mockResolvedValue([{ id:'dz:1', artist:'Face', title:'Занят', duration:180 }])
+  vi.mocked(api.hubSearch).mockResolvedValue([
+    { id:'dz:2', artist:'BROCKHAMPTON', title:'FACE', duration:180 } as any,
+    { id:'dz:3', artist:'антон не даня', title:'лиза', duration:180 } as any,
+  ])
+  vi.mocked(api.hubSearchYT).mockResolvedValue([
+    face,
+    { id:'yt:b1', artist:'reserviwe', title:'FACE - ЛИЗА (текст песни)', duration:180 },
+  ])
+  fireEvent.change(input, { target: { value: 'face лиза' } })
+  expect(await screen.findByText('FACE – Лиза (prod. by NVSTY BEAST)')).toBeTruthy()
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+  await waitFor(() => expect(document.querySelector('.search-result .track-title')?.textContent).toBe('FACE – Лиза (prod. by NVSTY BEAST)'))
+  expect(document.querySelector('.search-result')?.textContent).toContain('Face Music')
 })
 
 it('настройки показывают выбор своего цвета и не дублируют эквалайзер', async () => {

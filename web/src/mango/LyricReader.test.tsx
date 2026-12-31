@@ -2,16 +2,27 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { LyricReader } from './App2'
 
-it('keeps approximate karaoke when two plausible recordings disagree on timestamps', async () => {
+it('точный синхронизированный ответ важнее расхождения версий в поиске', async () => {
   const first={artistName:'Version Fixture',trackName:'Same Title',duration:113,plainLyrics:'Same words',syncedLyrics:'[00:01]Same words'}
   const second={...first,duration:114,syncedLyrics:'[00:08]Same words'}
   vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>[first,second]})))
-  const {container}=render(<LyricReader audio={{current:document.createElement('audio')}} artist={first.artistName} title={first.trackName} duration={113} lookup={async()=>({synced:first.syncedLyrics})}/>)
-  expect(await screen.findByText('Версия записи не определена')).toBeTruthy()
-  expect(screen.getByText('Примерная синхронизация')).toBeTruthy()
-  expect(screen.getByRole('button',{name:'Same words'}).getAttribute('aria-current')).toBe('true')
-  fireEvent.click(screen.getByRole('button',{name:'Караоке'}))
-  expect(container.querySelector('.verse .sung')?.textContent?.trim()).toBe('Same')
+  const el=document.createElement('audio'); el.currentTime=2
+  render(<LyricReader audio={{current:el}} artist={first.artistName} title={first.trackName} duration={113} lookup={async()=>({synced:first.syncedLyrics})}/>)
+  expect(await screen.findByRole('button',{name:'Same words',current:true})).toBeTruthy()
+  expect(screen.queryByText('Версия записи не определена')).toBeNull()
+  expect(screen.queryByText('Примерная синхронизация')).toBeNull()
+  expect(screen.queryByRole('button',{name:'Караоке'})).toBeNull()
+})
+
+it('при конфликте версий без точного ответа берёт ближайшую по длительности с таймкодами, а не 0:00', async () => {
+  const first={artistName:'Version Fixture',trackName:'Same Title',duration:113,plainLyrics:'Same words',syncedLyrics:'[00:01]Same words'}
+  const second={...first,duration:114,syncedLyrics:'[00:08]Same words'}
+  vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>[first,second]})))
+  const el=document.createElement('audio'); el.currentTime=2
+  render(<LyricReader audio={{current:el}} artist={first.artistName} title={first.trackName} duration={113} lookup={async()=>null}/>)
+  expect(await screen.findByRole('button',{name:'Same words',current:true})).toBeTruthy()
+  expect(screen.queryByText('Примерная синхронизация')).toBeNull()
+  expect(screen.queryByRole('button',{name:'Караоке'})).toBeNull()
 })
 
 it('pauses lyric polling in a hidden window and resyncs immediately on return', async () => {
@@ -106,15 +117,12 @@ async function version(title:string, duration:number, exact = false) {
   return el
 }
 
-it('zany slowed: пересчитывает таймкоды строк и слов, уточняет длину по аудио', async()=>{
+it('zany slowed: пересчитывает таймкоды строк, уточняет длину по аудио', async()=>{
   const el=await version('zany - slowed',91)
   expect(screen.getByRole('button',{name:'Next word',current:true})).toBeTruthy()
-  fireEvent.click(screen.getByText('Караоке'))
-  expect(screen.getByText('word').classList.contains('sung')).toBe(false)
   Object.defineProperty(el,'duration',{value:89})
   fireEvent.durationChange(el)
-  expect(screen.getByText('word').classList.contains('sung')).toBe(true)
-  fireEvent.click(screen.getByText('word'))
+  fireEvent.click(screen.getByText('Next word'))
   expect(el.currentTime).toBeCloseTo(22.67*89/79)
 })
 
@@ -206,11 +214,10 @@ it('подхватывает длительность после загрузк�
 })
 
 
-it('предпочитает точные таймкоды и сохраняет караоке', async () => {
+it('предпочитает точные таймкоды и двигает текст только по строкам', async () => {
   const el = await reader('[00:01]<00:01>One <00:02>two\n[01:09]<01:09>Three <01:10>four', 159)
   expect(screen.queryByText('Примерная синхронизация')).toBeNull()
-  fireEvent.click(screen.getByText('Караоке'))
-  expect(screen.getByText('four').classList.contains('sung')).toBe(true)
-  fireEvent.click(screen.getByText('four'))
+  expect(screen.queryByRole('button',{name:'Караоке'})).toBeNull()
+  fireEvent.click(screen.getByRole('button',{name:'Three four'}))
   expect(el.currentTime).toBe(69)
 })

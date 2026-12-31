@@ -32,4 +32,14 @@ describe('songsOnly: официальный YouTube без суффикса Topi
     ] as any
     expect(rankSearch('face лиза', rows)[0].id).toBe('yt:XBayAWPvqPc')
   })
+
+  it.each(['FACE ЛИЗА', 'Лиза Face', 'Face, Лиза!', 'FACE  Лиза'])('порядок не зависит от регистра и пробелов: %s', (q) => {
+    const rows = [
+      yt('Face Music', 'FACE – Лиза (prod. by NVSTY BEAST)', 'yt:XBayAWPvqPc'),
+      { id: 'a', artist: 'Milan Stankovic', title: 'Face', source: 'deezer' },
+      { id: 'b', artist: 'антон не даня', title: 'лиза', source: 'deezer' },
+      { id: 'c', artist: 'BROCKHAMPTON', title: 'FACE', source: 'deezer' },
+    ] as any
+    expect(rankSearch(q, rows)[0].id).toBe('yt:XBayAWPvqPc')
+  })
 })
