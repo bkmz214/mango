@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { forgottenFromEvents, releaseRadarFilter } from './shelves.mjs'
+import { forgottenFromEvents, releaseRadarFilter, verifiedReleaseRadar, baseReleaseTitle } from './shelves.mjs'
 
 const DAY = 86400000
 const NOW = Date.parse('2026-12-31T12:00:00Z')
@@ -56,4 +56,30 @@ test('release radar: без даты релиза и из будущего не 
   const rows = releaseRadarFilter(tracks.map((t) => ({ ...t, artist: 'Artist A' })), ['Artist A'], { now: NOW, maxAgeDays: 45 })
   assert.equal(rows.length, 1)
   assert.equal(rows[0].title, 'Today')
+})
+
+test('release radar: версии slowed/sped-up сводятся к базовому названию', () => {
+  assert.equal(baseReleaseTitle('батальон эмо (Slowed)'), 'батальон эмо')
+  assert.equal(baseReleaseTitle('Shape of you Hardtekk (Speed Up)'), 'Shape of you Hardtekk')
+  assert.equal(baseReleaseTitle('Bang Bang (Hardstyle)'), 'Bang Bang (Hardstyle)')
+})
+
+test('release radar: на полку попадает только подтверждённая близость к вкусу, без slowed-дублей', () => {
+  const tracks = [
+    { artist: 'Artist A', title: 'Shape (Slowed)', releaseDate: '2026-12-20T00:00:00Z' },
+    { artist: 'Artist A', title: 'Shape (Speed Up)', releaseDate: '2026-12-20T00:00:00Z' },
+    { artist: 'Artist A', title: 'Shape', releaseDate: '2026-12-20T00:00:00Z' },
+    { artist: 'Artist A', title: 'Other Song', releaseDate: '2026-12-21T00:00:00Z' },
+    { artist: 'Icegergert', title: 'Мать императрица', releaseDate: '2026-12-25T00:00:00Z' },
+  ]
+  const vectorFor = (t, title) => {
+    if (t.artist === 'Artist A' && title.toLowerCase() === 'shape') return [1, 0]
+    if (t.artist === 'Artist A' && title.toLowerCase() === 'other song') return [0.2, 0.98]
+    return null
+  }
+  const rows = verifiedReleaseRadar(tracks, { vectorFor, profileVec: [1, 0], minSimilarity: 0.75 })
+  assert.deepEqual(rows.map((r) => r.title), ['Shape'])
+  assert.equal(rows[0].tasteMatch, 1)
+  // Без вектора (не проверили звук) и с низкой близостью — не показываем.
+  assert.equal(rows.some((r) => /Icegergert|Other/.test(r.artist + r.title)), false)
 })

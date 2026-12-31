@@ -552,6 +552,10 @@ export function artistStats(events, now = Date.now()) {
 
 export function tasteProfile(events = [], now = Date.now()) {
   const stats = [...artistStats(events, now).values()]
+    // Нулевой вклад — превью, быстрый скип, технический сбой — не значит,
+    // что человек слушает этого артиста. Иначе один клик по полке делал
+    // артиста «любимым» и приносил все его новые релизы.
+    .filter((x) => x.weight > 0)
     .sort((a, b) => b.weight - a.weight || b.plays - a.plays || (a.name < b.name ? -1 : 1))
     .slice(0, 8)
     .map((x) => ({ name: x.name, weight: round3(x.weight), plays: x.plays }))

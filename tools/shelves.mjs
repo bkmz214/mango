@@ -8,6 +8,38 @@ import { artistMatches } from './grow-sources.mjs'
 
 const DAY = 86400000
 
+/** Минимальный вес артиста в профиле, чтобы его релизы попадали на полку. */
+export const RELEASE_MIN_ARTIST_WEIGHT = 0.5
+/** Минимальная близость звука к профилю для непроверенной новинки iTunes. */
+export const RELEASE_MIN_SIMILARITY = 0.75
+
+const VERSION_SUFFIX = /\s*[([{]\s*(?:ultra\s+slowed|super\s+slowed|slowed|speed\s*up|sped\s*up|nightcore|bass\s*boosted|reverb|tik\s*tok\s*remix)(?:\s*[+\-–—]?\s*reverb)?\s*[)\]}]?\s*$/i
+
+/** Название релиза без служебных slowed/sped-up версий — по нему ищем базовый трек. */
+export function baseReleaseTitle(title) {
+  let out = String(title || '').trim()
+  for (let i = 0; i < 3; i += 1) {
+    const next = out.replace(VERSION_SUFFIX, '').trim()
+    if (next === out || !next) break
+    out = next
+  }
+  return out
+}
+
+function similarity(a, b) {
+  if (!a || !b || a.length !== b.length || !a.length) return null
+  let dot = 0, na = 0, nb = 0
+  for (let i = 0; i < a.length; i += 1) {
+    const x = Number(a[i]) || 0
+    const y = Number(b[i]) || 0
+    dot += x * y
+    na += x * x
+    nb += y * y
+  }
+  const den = Math.sqrt(na * nb)
+  return den > 0 ? dot / den : null
+}
+
 /**
  * Треки, которые человек дослушивал или лайкал, но давно не слушал.
  * Возвращает ключи и статистику; хаб матчит их на каталог.
@@ -82,4 +114,36 @@ export function releaseRadarFilter(tracks, topArtists = [], { now = Date.now(), 
   }
   out.sort((a, b) => b._ts - a._ts || a.title.localeCompare(b.title))
   return out.slice(0, Math.max(1, Math.min(50, Number(limit) || 12))).map(({ _ts, ...r }) => r)
+}
+
+/**
+ * Оставляет только новые релизы, близость которых к вкусу подтверждена
+ * вектором (каталог или seed-векторы). Имя артиста и дата релиза — лишь
+ * повод проверить трек, но не доказательство вкуса: фит, скип или сольный
+ * трек другого жанра больше не попадут на полку.
+ *
+ * vectorFor(track, lookupTitle) возвращает Float32Array | number[] | null.
+ * Одна и та же запись в разных slowed/sped-up версиях схлопывается в одну.
+ */
+export function verifiedReleaseRadar(tracks, { vectorFor, profileVec, minSimilarity = RELEASE_MIN_SIMILARITY, limit = 12 } = {}) {
+  const byBase = new Map()
+  for (const t of Array.isArray(tracks) ? tracks : []) {
+    if (!t || !t.title || !t.artist) continue
+    const base = baseReleaseTitle(t.title)
+    if (!base) continue
+    const vec = (typeof vectorFor === 'function' ? vectorFor(t, t.title) : null)
+      || (base !== t.title ? vectorFor(t, base) : null)
+    const sim = similarity(profileVec, vec)
+    if (sim == null || sim < minSimilarity) continue
+    const key = String(t.artist).toLowerCase().trim() + '|' + base.toLowerCase()
+    const isVersion = base !== t.title
+    const prev = byBase.get(key)
+    // Из версий одного релиза предпочитаем оригинал, затем более близкий звук.
+    const better = !prev || (prev.isVersion && !isVersion) || (prev.isVersion === isVersion && sim > prev.sim)
+    if (better) byBase.set(key, { track: t, sim, isVersion, base })
+  }
+  return [...byBase.values()]
+    .sort((a, b) => Date.parse(b.track.releaseDate || '') - Date.parse(a.track.releaseDate || '') || b.sim - a.sim)
+    .slice(0, Math.max(1, Math.min(50, Number(limit) || 12)))
+    .map(({ track, sim }) => ({ ...track, tasteMatch: Math.round(sim * 1000) / 1000 }))
 }

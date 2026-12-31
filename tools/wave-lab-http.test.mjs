@@ -6,7 +6,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
-import { openCatalog, setVector, upsertTrack } from './catalog.mjs'
+import { openCatalog, setVector, upsertTrack, normalizeKey } from './catalog.mjs'
 
 const DAY = 86400000
 
@@ -58,6 +58,10 @@ async function withLabHub(t, fn) {
   fs.writeFileSync(path.join(data, 'listen.json'), JSON.stringify({ v: 2, events }))
   fs.writeFileSync(path.join(data, 'history.json'), '[]')
   fs.writeFileSync(path.join(data, 'taste-onboarding.json'), 'null')
+  // Вектор проверенной новинки: полка не должна верить одному имени артиста.
+  fs.writeFileSync(path.join(data, 'seed-vectors.json'), JSON.stringify({
+    [normalizeKey('Плюс', 'Новинка Плюс')]: { vec: [1, 0, 0, 0], model: 'preview', source: 'itunes', at: now, artist: 'Плюс', title: 'Новинка Плюс' },
+  }))
 
   const releaseDate = new Date(now - 5 * DAY).toISOString()
   const mark = path.join(root, 'external-calls.log')
@@ -79,6 +83,8 @@ async function withLabHub(t, fn) {
             previewUrl: 'https://fixture.invalid/n1.m4a', trackTimeMillis: 180000, primaryGenreName: 'Pop', releaseDate: RELEASE });
           results.push({ trackId: 502, trackName: 'Старая Плюс', artistName: 'Плюс', collectionName: 'Old', artworkUrl100: '',
             previewUrl: 'https://fixture.invalid/n2.m4a', trackTimeMillis: 180000, primaryGenreName: 'Pop', releaseDate: '2020-01-01T00:00:00Z' });
+          results.push({ trackId: 503, trackName: 'Чужая Плюс', artistName: 'Плюс', collectionName: 'New', artworkUrl100: '',
+            previewUrl: 'https://fixture.invalid/n3.m4a', trackTimeMillis: 180000, primaryGenreName: 'Pop', releaseDate: RELEASE });
         }
         return Response.json({ results });
       }
@@ -264,7 +270,7 @@ test('внешние источники: секреты не отдаются, L
   })
 })
 
-test('полки: «Забытое» по истории и «Новинки» по свежим релизам любимых артистов', { timeout: 25000 }, async (t) => {
+test('полки: «Забытое» по истории и «Новинки» только с подтверждённым звуком', { timeout: 25000 }, async (t) => {
   await withLabHub(t, async (base) => {
     const res = await fetch(base + '/shelves?limit=8', { signal: AbortSignal.timeout(12000) })
     const body = await res.json()
@@ -273,6 +279,7 @@ test('полки: «Забытое» по истории и «Новинки» �
     const old = body.forgotten.find((r) => r.title === 'Старый Трек')
     assert.ok(old.daysAgo >= 59 && old.reason.includes('давно'))
     assert.ok(body.releaseRadar.some((r) => r.title === 'Новинка Плюс'), 'новинка любимого артиста: ' + JSON.stringify(body.releaseRadar).slice(0, 300))
+    assert.ok(!body.releaseRadar.some((r) => r.title === 'Чужая Плюс'), 'релиз без проверенной близости не показываем')
     assert.ok(!body.releaseRadar.some((r) => r.title === 'Старая Плюс'), 'старый релиз не новинка')
     assert.ok(body.releaseRadar.every((r) => r.source === 'itunes' && r.reason))
   })

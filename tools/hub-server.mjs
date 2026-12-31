@@ -96,7 +96,7 @@ import { needsSeed, readSeedQueries, readSeedSections, runFirstRunSeed, publicSe
 import { searchSeeds } from './catalog-seed.mjs'
 import { alchemyVector, pathWaypoints } from './wave-lab.mjs'
 import { activeSnoozes, addSnooze, removeSnooze, filterSnoozed, skipReport, setArtistTuning, artistTuningMap } from './feedback-rules.mjs'
-import { forgottenFromEvents, releaseRadarFilter } from './shelves.mjs'
+import { forgottenFromEvents, releaseRadarFilter, verifiedReleaseRadar, RELEASE_MIN_ARTIST_WEIGHT, RELEASE_MIN_SIMILARITY } from './shelves.mjs'
 import { fetchListenBrainzCf, fetchLastFmSimilar, submitListenBrainzListen } from './external-recs.mjs'
 import { embedMissing } from './catalog-embed.mjs'
 import { COUNTRIES, normalizeCountry, countryName, fetchChart } from './charts.mjs'
@@ -7140,15 +7140,20 @@ if (url.pathname === '/shelves' && req.method === 'GET') {
     let releaseRadar = []
     try {
       const topArtists = []
+      let profileVec = null
       if (db && events.length) {
         const profile = buildProfile(db, eventsWithDislikes(events), { libVectors: loadLibVectors(), seedVectors: seedVecs })
-        for (const name of (profile && Array.isArray(profile.topArtists) ? profile.topArtists : [])) {
-          const a = String(name || '').trim()
+        profileVec = profile && profile.vec ? profile.vec : null
+        // Только устойчивый положительный интерес: один старт/скип или
+        // случайный фит не должен приносить на полку весь диск артиста.
+        for (const stat of tasteProfile(events).topArtists) {
+          if (Number(stat.weight) < RELEASE_MIN_ARTIST_WEIGHT) continue
+          const a = String(stat.name || '').trim()
           if (a.length >= 2 && !topArtists.some((x) => x.toLowerCase() === a.toLowerCase())) topArtists.push(a)
           if (topArtists.length >= 6) break
         }
       }
-      if (topArtists.length) {
+      if (topArtists.length && profileVec) {
         const lists = await Promise.allSettled(topArtists.map((artist) => itunesSearch(artist, 25)))
         const all = []
         for (const res of lists) if (res.status === 'fulfilled' && Array.isArray(res.value)) all.push(...res.value)
@@ -7156,12 +7161,31 @@ if (url.pathname === '/shelves' && req.method === 'GET') {
         for (const ev of events) {
           if (ev && ev.artist && ev.title && !ev.preview && !ev.technical) heard.add(trackKey(ev.artist, ev.title))
         }
-        const picked = releaseRadarFilter(all, topArtists, { now, maxAgeDays: 45, limit: limit * 2 })
-        releaseRadar = picked.filter((t) => {
+        const picked = releaseRadarFilter(all, topArtists, { now, maxAgeDays: 45, limit: limit * 3 })
+        // Имя артиста — только повод проверить релиз. На полку он попадает,
+        // если звук подтверждён вектором (каталог или seed-векторы) и близок
+        // к текущему вкусу, а slowed/sped-up дубли схлопываются в один трек.
+        const verified = verifiedReleaseRadar(picked, {
+          vectorFor: (t, title) => {
+            try {
+              const row = findByKey(db, t.artist, title)
+              const vec = row ? getVector(db, row.id) : null
+              if (vec) return vec
+            } catch { /* нет каталога — пробуем seed-вектор */ }
+            const key = normalizeKey(t.artist, title)
+            const seed = seedVecs[key] || seedVecs[normalizeKey(t.artist, t.title)]
+            return seed && seed.vec ? seed.vec : null
+          },
+          profileVec,
+          minSimilarity: RELEASE_MIN_SIMILARITY,
+          limit: limit * 2,
+        })
+        const allowedIds = new Set(picked.filter((t) => {
           if (heard.has(trackKey(t.artist, t.title))) return false
           if (userExcluded && userExcluded.has(waveKeyOf(t.artist, t.title))) return false
           return true
-        }).slice(0, limit)
+        }).map((t) => t.id))
+        releaseRadar = verified.filter((t) => allowedIds.has(t.id)).slice(0, limit)
         // filterDisliked включает дизлайки и snooze.
         releaseRadar = filterDisliked(releaseRadar).slice(0, limit)
       }

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
 import {
-  eventWeight, playedRatio, dislikedTracks, dislikedArtistCounts, annotateSkips,
+  eventWeight, playedRatio, dislikedTracks, dislikedArtistCounts, annotateSkips, tasteProfile,
   SKIP_STEPS, skipWeight, skipPenalties, rankMix, trackKey, ARTIST_DISLIKE_BAN, localDateKey, SKIP_IGNORE_SEC, WEIGHTS,
 } from './rank.mjs';
 import { openCatalog, upsertTrack, setVector } from './catalog.mjs';
@@ -22,6 +22,17 @@ test('playedRatio: считает pos/dur и уважает готовое ratio
 test('playedRatio: не выходит за 0..1', () => {
   assert.equal(playedRatio({ pos: 500, dur: 100 }), 1);
   assert.equal(playedRatio({ pos: -10, dur: 100 }), 0);
+});
+
+test('tasteProfile: нулевой вклад (превью и быстрый скип) не делает артиста любимым', () => {
+  const now = Date.now();
+  const events = [
+    { type: 'finish', artist: 'GoldZoro', title: 'Say My Name', ts: now - 60000, pos: 200, dur: 200 },
+    { type: 'start', artist: 'akkiemi', title: 'батальон эмо', ts: now - 50000, preview: true },
+    { type: 'start', artist: 'Icegergert', title: 'Мать императрица', ts: now - 40000, quickSkip: true },
+  ];
+  const profile = tasteProfile(events, now);
+  assert.deepEqual(profile.topArtists.map((a) => a.name), ['GoldZoro']);
 });
 
 test('eventWeight: одиночный скип — «не сегодня», почти без минуса', () => {
