@@ -606,8 +606,10 @@ type Dl = { id: string; title: string; artist: string; pct: number; status: stri
 type MixTrack = { id?: string; duration?: number; artist: string; title: string; songId?: string; cover?: string; score: number; reason: string; why?: Why }
 type MixState = { ready: boolean; evidence: number; results: MixTrack[] }
 type PickItem = { key?: string; title: string; artist: string; album?: string; duration?: number; songId?: string; mediaId?: string; ymId?: string; ytId?: string; url?: string; cover?: string; preview?: string; scUrl?: string; source?: string }
-function videoOf(item: PickItem) {
-  return !item.songId && item.key?.startsWith('yt:') ? item.key.slice(3) : undefined
+export function videoOf(item: PickItem) {
+  if (item.songId || !item.key) return undefined
+  const key = item.key.replace(/^cat:/, '')
+  return key.startsWith('yt:') ? key.slice(3) : undefined
 }
 
 /** ID для POST /download: ym:ID, yt:ID, sc:..., числовой id каталога или медиа-id. Пустая строка — уже в библиотеке. */
@@ -619,6 +621,8 @@ export function downloadIdOf(item: PickItem): string {
   if (key.startsWith('sc:')) return key
   if (key.startsWith('yt:')) return key
   if (item.ytId) return 'yt:' + item.ytId
+  const bare = key.replace(/^cat:/, '')
+  if (bare.startsWith('sc:') || bare.startsWith('yt:') || bare.startsWith('dz:')) return bare
   // Префикс cat: обязателен: хаб по нему находит строку каталога (deezer_id
   // или источник для поиска). Без него «cat:2132» превращался в числовой
   // Deezer-ID 2132 и качал не тот трек / падал с «not found».
@@ -923,11 +927,21 @@ function SearchArtists({ q, rows, visit, compact = false }: { q: string; rows: H
 import { YouTubeImport } from './YouTubeImport'
 import { PlaylistDownload } from './PlaylistDownload'
 import { localYandexIndex } from './yandexTransfer'
-function songToItem(s: Song): Item {
+export function songToItem(s: Song): Item {
   // Каталожный трек: нет songId, зато есть прямой cover/preview.
   if (String(s.id || '').startsWith('cat:')) {
-    const ymId = s.id.match(/^cat:ym:(\d+)$/)?.[1]
-    return { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview, source: 'catalog', ymId }
+    const raw = String(s.id).slice(4)
+    // Онлайн-ссылка из поиска, сохранённая в плейлист без скачивания:
+    // key остаётся cat:… (по нему работают удаление и порядок), а плеер
+    // получает исходный источник — scUrl, ytId или поиск полной версии.
+    if (raw.startsWith('sc:')) return { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview, source: 'soundcloud', scUrl: s.scUrl || '' }
+    if (raw.startsWith('yt:')) return { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview, source: 'youtube', ytId: raw.slice(3) }
+    if (raw.startsWith('dz:') || raw.startsWith('it:')) return { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview, source: raw.startsWith('dz:') ? 'deezer' : 'itunes' }
+    const ymId = s.ymId || s.id.match(/^cat:ym:(\d+)$/)?.[1]
+    const common = { key: String(s.id), title: s.title || '', artist: s.artist || '', album: s.album, cover: s.cover || '', duration: s.duration, preview: s.preview }
+    if (s.scUrl) return { ...common, source: 'soundcloud', scUrl: s.scUrl }
+    if (s.source && s.source !== 'catalog' && s.source !== 'yandex' && !ymId) return { ...common, source: s.source }
+    return { ...common, source: 'catalog', ymId }
   }
   const ytId = ytIdFromPath(s.path)
   return { key: 's:' + s.id, title: s.title || '', artist: s.artist || '', album: s.album, cover: s.coverArt ? coverUrl(s.coverArt) : '', duration: s.duration, songId: s.id, ai: isAiTagged(s), ...(ytId ? { ytId } : {}) }
@@ -3996,7 +4010,7 @@ export default function App2() {
     let ordinary:HubMedia[]=[]
     const publish=(rows:HubMedia[])=>{
       ordinary=rows
-      setResults(songsOnly([...popular,...rows]))
+      setResults(songsOnly([...popular,...rows], q))
     }
     void themed?.then(rows=>{
       if(rid!==searchReqRef.current)return
@@ -4010,7 +4024,7 @@ export default function App2() {
       const catalogP = hubSearch(q, (rows) => {
         if (rid !== searchReqRef.current) return
         // Префиксный результат показываем сразу, пока полный поиск ещё идёт.
-        setResults(songsOnly([...popular, ...rows]))
+        setResults(songsOnly([...popular, ...rows], q))
         setNote('Найдено треков: ' + rows.length)
       })
       void catalogP.catch(() => {})
@@ -4092,7 +4106,7 @@ export default function App2() {
           const first = found.map(row => row.id.startsWith('yt:')
             ? {id:'lyrics:'+row.id.slice(3),artist:row.artist,title:row.title,lyricMatch:true}
             : { ...row, lyricMatch: true })
-          setResults(songsOnly([...first, ...ranked.filter(row => !found.some(hit => hit.id === row.id))]))
+          setResults(songsOnly([...first, ...ranked.filter(row => !found.some(hit => hit.id === row.id))], q))
         })
       }
     } catch (e: any) {
@@ -4432,6 +4446,9 @@ export default function App2() {
           cover: song.cover,
           preview: song.preview,
           duration: song.duration,
+          ...(song.scUrl ? { scUrl: song.scUrl } : {}),
+          ...(song.ymId ? { ymId: song.ymId } : {}),
+          ...(song.source ? { source: song.source } : {}),
         }, p.name)
       } else {
         const r = await addToPlaylist(p.id, song.id)
@@ -4446,37 +4463,29 @@ export default function App2() {
     } catch (e) { setNote(String(e)) } finally { plAddLocks.current.delete(lock) }
   }
 
-  /** Добавить в плейлист: локальный сразу, каталожный — сначала скачать. */
+  /** Добавить в плейлист: локальный — сразу, онлайн/каталожный — ссылкой, без скачивания. */
   async function addToChosen(p: Playlist, item: PickItem) {
     setPlPick(null)
     if (item.songId) { await addTo(p, { id: item.songId, title: item.title } as Song); return }
-    // Каталожный трек не качаем — кладём ссылку в плейлист.
-    // Каталожный трек не качаем — кладём ссылку в плейлист (через общую защиту от дублей).
-    if (String(item.key || '').startsWith('cat:')) {
-      await addTo(p, { id: String(item.key), artist: item.artist, title: item.title, cover: (item as any).cover, preview: (item as any).preview } as Song)
-      return
-    }
-    if (!requireNetwork()) return
-    const mediaId = downloadIdOf(item)
-    if (!mediaId) { setNote('Нет источника для скачивания'); return }
-    setNote('Качаю «' + item.title + '» для плейлиста…')
-    try {
-      const jobId = await hubDownload({ id: mediaId, title: item.title, artist: item.artist, duration: item.duration, cover: item.cover, url: item.scUrl || item.url } as any)
-      let done = false
-      for (let i = 0; i < 200; i++) {
-        await new Promise((res) => setTimeout(res, 1500))
-        const j = (await hubJobs()).find((x) => x.id === jobId)
-        if (!j) break
-        if (j.status === 'error') { setNote('Не скачалось: ' + (j.log || '')); return }
-        if (j.status === 'done') { done = true; break }
-      }
-      if (!done) { setNote('Скачивание не завершилось'); return }
-      const all = await getAllSongs().catch(() => [] as Song[])
-      setLib(all)
-      const song = downloadedSong(all, item.title, mediaId)
-      if (!song) { setNote('Скачано, но в библиотеке не нашлось'); return }
-      await addTo(p, song)
-    } catch (e) { setNote(String(e)) }
+    let key = String(item.key || item.mediaId || '')
+    if (!key) { setNote('Нельзя добавить в плейлист: нет ссылки на трек'); return }
+    if (key.startsWith('online:') && item.ymId) key = 'ym:' + item.ymId
+    // Любой онлайн-трек (YouTube, SoundCloud, Яндекс, Deezer/iTunes) кладём
+    // ссылкой в каталожную часть плейлиста. Скачивание — только отдельной
+    // кнопкой «Скачать в библиотеку».
+    const refKey = key.startsWith('cat:') ? key : 'cat:' + key
+    await addTo(p, {
+      id: refKey,
+      artist: item.artist,
+      title: item.title,
+      album: item.album,
+      cover: item.cover,
+      preview: item.preview,
+      duration: item.duration,
+      ...(item.scUrl || item.url ? { scUrl: item.scUrl || item.url } : {}),
+      ...(item.ymId ? { ymId: item.ymId } : {}),
+      ...(item.source ? { source: item.source } : {}),
+    } as Song)
   }
 
   function openPick(item: PickItem, x: number, y: number) {

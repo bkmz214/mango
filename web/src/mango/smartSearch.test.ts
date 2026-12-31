@@ -59,4 +59,35 @@ describe('songsOnly: официальный YouTube без суффикса Topi
     ] as any
     expect(rankSearch('band song', rows)[0].id).toBe('sc:2')
   })
+
+  it('nashi: точный латинский исполнитель выше транслитерированных «Наши»', () => {
+    const rows = [
+      { id: 'dz:1', artist: 'Герои Донбасса', title: 'Наши', source: 'deezer', popularity: 90000 },
+      { id: 'ym:1', artist: 'Гражданская оборона', title: 'Наши', source: 'yandex' },
+      { id: 'it:1', artist: 'Grazhdanskaya Oborona', title: 'Наши', source: 'itunes' },
+      { id: 'ym:2', artist: 'Наши', title: 'Наши', source: 'yandex', popularity: 80000 },
+      { id: 'sc:1', artist: 'nashi', title: 'SARRA (slowed)', source: 'soundcloud', url: 'https://soundcloud.com/nashi/sarra' },
+      { id: 'sc:2', artist: 'nashi, Mc Fluup', title: 'COSMO', source: 'soundcloud', url: 'https://soundcloud.com/nashi/cosmo' },
+      { id: 'yt:1', artist: 'nashi', title: 'KALYPSO', source: 'youtube' },
+      { id: 'sc:3', artist: 'nashi, Mc Fluup', title: 'COSMO 2', source: 'soundcloud', url: 'https://soundcloud.com/nashi/cosmo-2' },
+      { id: 'yt:2', artist: 'Tribal Trap', title: 'nashi - LUME', source: 'youtube' },
+    ] as any
+    const ranked = rankSearch('nashi', rows)
+    const rankOf = (id: string) => ranked.findIndex(r => r.id === id)
+    // Все треки артиста nashi идут выше «Наши», найденных через транслитерацию.
+    for (const id of ['sc:1', 'sc:2', 'yt:1', 'sc:3']) {
+      expect(rankOf(id)).toBeGreaterThanOrEqual(0)
+      expect(rankOf(id)).toBeLessThan(rankOf('ym:2'))
+      expect(rankOf(id)).toBeLessThan(rankOf('dz:1'))
+    }
+    expect(ranked[0].artist).toMatch(/nashi/i)
+  })
+
+  it('транслитерация остаётся запасным вариантом, если точного артиста нет', () => {
+    const rows = [
+      { id: 'ym:2', artist: 'Наши', title: 'Наши', source: 'yandex' },
+      { id: 'dz:1', artist: 'Герои Донбасса', title: 'Наши', source: 'deezer' },
+    ] as any
+    expect(rankSearch('nashi', rows)[0].id).toBe('ym:2')
+  })
 })

@@ -169,6 +169,35 @@ it('контекстное меню онлайн-плейлиста сохран
   expect(add.mock.calls[0][1].title).toBe('Snow')
 })
 
+it('онлайн-трек из поиска добавляется в плейлист ссылкой, без скачивания',async()=>{
+  const input=await start()
+  vi.mocked(api.searchSongsDeep).mockResolvedValue([])
+  vi.mocked(api.hubSearch).mockResolvedValue([{id:'sc:42',artist:'nashi',title:'SARRA',source:'soundcloud',url:'https://soundcloud.com/nashi/sarra',duration:120}])
+  vi.mocked(api.hubSearchYT).mockResolvedValue([])
+  vi.spyOn(api,'createPlaylist').mockResolvedValue({playlist:{id:'p1'}})
+  vi.spyOn(api,'playlists').mockResolvedValue([{id:'p1',name:'Мой плейлист',songCount:0}])
+  const add=vi.spyOn(api,'addCatalogToPlaylist').mockResolvedValue(undefined)
+  const addLocal=vi.spyOn(api,'addToPlaylist')
+  const songs=vi.spyOn(api,'playlistSongs').mockResolvedValue([])
+  const dl=vi.spyOn(api,'hubDownload')
+  fireEvent.change(input,{target:{value:'nashi'}})
+  await act(async()=>{fireEvent.keyDown(input,{key:'Enter'})})
+  const row=document.querySelector('.search-result') as HTMLElement
+  expect(within(row).getByLabelText('Действия: SARRA')).toBeTruthy()
+  await act(async()=>{fireEvent.click(within(row).getByLabelText('Действия: SARRA'))})
+  await act(async()=>{fireEvent.click(screen.getByText('В плейлист…'))})
+  await act(async()=>{fireEvent.click(screen.getByText('Новый плейлист'))})
+  const dlg=screen.getByRole('dialog',{name:'Новый плейлист'})
+  fireEvent.change(within(dlg).getByPlaceholderText('Например, «Ночная дорога»'),{target:{value:'Мой плейлист'}})
+  await act(async()=>{fireEvent.click(within(dlg).getByText('Создать'))})
+  expect(dl).not.toHaveBeenCalled()
+  expect(addLocal).not.toHaveBeenCalled()
+  expect(add).toHaveBeenCalledWith('p1', expect.objectContaining({
+    id:'sc:42', artist:'nashi', title:'SARRA', scUrl:'https://soundcloud.com/nashi/sarra',
+  }), 'Мой плейлист')
+  expect(songs).toHaveBeenCalledWith('p1')
+})
+
 const leps = { id: 'dz:1', artist: 'Григорий Лепс', title: 'Рюмка водки на столе', popularity: 700000 }
 const other = { ...leps, id: 'dz:2', artist: 'Другой', popularity: 3000 }
 async function lookup(q: string, rows: api.HubMedia[]) {

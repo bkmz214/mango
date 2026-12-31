@@ -330,7 +330,9 @@ export async function playlistSongs(id: string): Promise<Song[]> {
         duration: t.duration || 0,
         cover: t.cover || '',
         preview: t.preview || '',
-        source: 'catalog',
+        ...(t.scUrl ? { scUrl: t.scUrl } : {}),
+        ...(t.ymId ? { ymId: String(t.ymId) } : {}),
+        source: t.source || 'catalog',
       } as Song)
     }
   } catch {
@@ -350,7 +352,7 @@ export async function playlistSongs(id: string): Promise<Song[]> {
 }
 
 /** Каталожный трек в плейлист — без скачивания. */
-export async function addCatalogToPlaylist(playlistId: string, track: { id: string; artist?: string; title?: string; album?: string; cover?: string; preview?: string; duration?: number }, playlistName = '') {
+export async function addCatalogToPlaylist(playlistId: string, track: { id: string; artist?: string; title?: string; album?: string; cover?: string; preview?: string; duration?: number; scUrl?: string; ymId?: string; source?: string }, playlistName = '') {
   await hubCall('/catalog-playlists/' + encodeURIComponent(playlistId) + '/tracks', JSON.stringify({ track, name: playlistName }))
 }
 

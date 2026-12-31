@@ -64,13 +64,18 @@ export function isOfficialYoutube(row: HubMedia) {
   return credit.every((w) => channel.includes(w)) || channel.every((w) => credit.includes(w))
 }
 
-export function songsOnly(rows:HubMedia[]) {
+export function songsOnly(rows:HubMedia[], q='') {
   const seen=new Map<string,number>()
   const out:HubMedia[]=[]
   const full=(row:HubMedia)=>row.id.startsWith('ym:')||row.source==='yandex'||row.id.startsWith('sc:')||!!row.url||row.id.startsWith('yt:')
+  const own=normWords(q)
   for(const row of rows){
     const youtube=row.id.startsWith('yt:') || /^(yt|youtube)$/i.test(row.source||'')
-    if(youtube && !isOfficialYoutube(row))continue
+    // Официальный канал артиста может называться просто «nashi» без «- Topic»
+    // и без «Исполнитель - Трек» в названии. Если имя канала точно совпадает
+    // с исходным запросом, это его ролик, а не фанатская заливка.
+    const ownChannel = own && normWords(row.artist) === own
+    if(youtube && !isOfficialYoutube(row) && !ownChannel)continue
     const artist=normWords((row.artist||'').replace(/\s[-–—]\sTopic\s*$/i,''))
     const key=artist && row.title ? artist+'|'+normWords(row.title) : row.id
     if(!seen.has(key)){seen.set(key,out.length);out.push(row);continue}
@@ -89,27 +94,38 @@ export function rankSearch(q: string, rows: HubMedia[]) {
     const score = Math.max(...variants.map((words, index) => {
       const matches = words.map(w => Math.max(strength(w, t), strength(w, a)))
       const full = matches.every(Boolean)
-      const exact = title === words.join(' ') || artist === words.join(' ')
-      const byArtist = words.every(w => a.includes(w)) && (words.join(' ') === artist || (words.length === 1 && words[0].length >= 3 && a.at(-1) === words[0]))
-      const extraVersion = t.some(w => versions.test(w) && !words.includes(w))
+      const query = words.join(' ')
+      const exact = title === query || artist === query
+      const artistWord = words.length === 1 ? words[0] : ''
+      const byArtist = words.every(w => a.includes(w)) && (query === artist || (artistWord.length >= 3 && (a[0] === artistWord || a.at(-1) === artistWord)))
+      // Поиск по исполнителю («nashi») не должен штрафоваться за версии его песен
+      // (slowed/sped up): человек ищет артиста, а не конкретное название.
+      const exactArtistQuery = artistWord.length >= 3 && artist === artistWord
+      const extraVersion = !exactArtistQuery && t.some(w => versions.test(w) && !words.includes(w))
       const both = words.some(w => a.includes(w) && !t.includes(w)) && words.some(w => t.includes(w))
-      return (full ? 100 : 0) + matches.reduce((n, m) => n + m, 0) * 4 / words.length
-        + (byArtist ? 28 : exact ? 14 : 0) + (both && full ? 18 : 0) - (extraVersion ? 22 : 0) - (index ? 5 : 0)
+      let score = (full ? 100 : 0) + matches.reduce((n, m) => n + m, 0) * 4 / words.length
+        + (byArtist ? 28 : exact ? 14 : 0) + (both && full ? 18 : 0) - (extraVersion ? 22 : 0)
+      // Транслитерация — запасной путь. Если артист есть в исходной раскладке
+      // («nashi»), его треки должны быть выше «Наши», найденных через «наши».
+      if (index) score -= 90
+      else if (artist === query) score += 80
+      return score
     }))
     return { row, score: score + Math.min(12, Math.max(0, row.popularity || 0) / 80000) }
   })
   const words = queries(q)[0] || []
+  const variantsAll = queries(q)
   const relevant = scored
     .filter(({ row, score }) => {
       const external = row.id.startsWith('yt:') || row.id.startsWith('sc:') || /^(yt|youtube|soundcloud)$/i.test(row.source || '')
       if (!external || !words.length) return !external
       const hay = normWords(row.artist + ' ' + row.title).split(' ')
-      const hits = words.filter(w => strength(w, hay) > 0).length
+      const hits = Math.max(...variantsAll.map(v => v.filter(w => strength(w, hay) > 0).length))
       // Мусорные ролики и SC-треки, где совпало одно случайное слово, не показываем.
       return score >= 35 && hits / words.length >= 0.5 && hits >= Math.min(2, words.length)
     })
     .sort((a, b) => b.score - a.score)
-  return songsOnly(relevant.map(x => x.row))
+  return songsOnly(relevant.map(x => x.row), q)
 }
 
 export function matchingArtists(q: string, rows: HubMedia[], split: (s: string) => string[]) {
@@ -118,10 +134,13 @@ export function matchingArtists(q: string, rows: HubMedia[], split: (s: string) 
   for (const row of rows) {
     for (const [i, name] of split(row.artist || '').entries()) {
       const key = normWords(name), parts = key.split(' ')
-      const score = Math.max(...variants.map(words => {
-        if (words.join(' ') === key) return 3
-        if (words.every(w => strength(w, parts))) return 2
-        return words.some(w => w.length >= 3 && parts.includes(w)) && words.every(w => strength(w, parts) || strength(w, normWords(row.title).split(' '))) ? 1 : 0
+      const score = Math.max(...variants.map((words, index) => {
+        let s = 0
+        if (words.join(' ') === key) s = 3
+        else if (words.every(w => strength(w, parts))) s = 2
+        else if (words.some(w => w.length >= 3 && parts.includes(w)) && words.every(w => strength(w, parts) || strength(w, normWords(row.title).split(' ')))) s = 1
+        // Точное имя в исходной раскладке выше транслитерированного.
+        return s ? s + (index === 0 ? 0.5 : 0) : 0
       }))
       if (!score || !key) continue
       const prev = artists.get(key)

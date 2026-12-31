@@ -104,6 +104,9 @@ export function addTrack(id, track, file, name) {
     cover: track.cover || track.cover_url || '',
     preview: track.preview || track.preview_url || '',
     duration: Number(track.duration) || 0,
+    ...(track.scUrl || track.url ? { scUrl: String(track.scUrl || track.url) } : {}),
+    ...(track.ymId ? { ymId: String(track.ymId) } : {}),
+    ...(track.source ? { source: String(track.source) } : {}),
   }
   const idx = pl.tracks.findIndex((t) => t.id === clean.id)
   if (idx >= 0) pl.tracks[idx] = clean

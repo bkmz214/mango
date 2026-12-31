@@ -62,3 +62,15 @@ test('summary не тащит порядок в список плейлисто�
   const s = summary(getPlaylist('nd-6', file))
   assert.equal('order' in s, false)
 })
+
+test('addTrack сохраняет ссылку SoundCloud для онлайн-трека без скачивания', () => {
+  const file = tmpStore()
+  const pl = addTrack('nd-8', {
+    id: 'sc:42', artist: 'nashi', title: 'SARRA', duration: 120,
+    scUrl: 'https://soundcloud.com/nashi/sarra',
+  }, file)
+  assert.equal(pl.tracks[0].id, 'sc:42')
+  assert.equal(pl.tracks[0].scUrl, 'https://soundcloud.com/nashi/sarra')
+  const plain = addTrack('nd-9', { id: '77', artist: 'A', title: 'Cat' }, file)
+  assert.equal('scUrl' in plain.tracks[0], false)
+})
