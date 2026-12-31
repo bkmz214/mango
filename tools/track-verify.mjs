@@ -20,6 +20,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { compareFiles, MATCH_MIN } from './track-match.mjs'
+import { normArtist, translitRu } from './grow-sources.mjs'
 
 const YM_API = 'https://api.music.yandex.net'
 
@@ -85,6 +86,33 @@ export function titleOverlap(a, b) {
 
 /** Ниже этого названия считаются разными треками, и звук сверять не с чем. */
 export const TITLE_MATCH_MIN = 0.5
+
+/**
+ * Подходит ли эталон из Яндекса под исполнителя скачиваемого трека.
+ *
+ * Раньше ymFindAll не сохранял артистов, и verifyBySound сравнивал файл со
+ * всеми «Лиза» из выдачи — включая Андрея Губина. Официальный Face — Лиза
+ * (которого в Яндексе нет) получал «звук не совпал 0.623» и выбрасывался.
+ * Сравниваем в обе стороны: «Face Music» (канал YouTube) и «Face» — один
+ * артист; «Face» и «Андрей Губин» — разные.
+ */
+export function referenceArtistMatches(requested, artists) {
+  const clean = (s) => normArtist(s).replace(/\b(?:music|official|tv|vevo|topic)\b/g, '').replace(/\s+/g, ' ').trim()
+  const req = clean(requested)
+  if (!req) return false
+  // «A, B» и «A & B» — составной кредит; сверяем и целиком, и по участникам.
+  const reqParts = String(requested || '')
+    .split(/\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\band\b)\s*/i)
+    .map(clean)
+    .filter(Boolean)
+  const list = Array.isArray(artists) ? artists : [artists]
+  return list.some((name) => {
+    const ref = clean(name)
+    if (!ref) return false
+    if (req === ref || translitRu(req) === translitRu(ref)) return true
+    return reqParts.some((part) => part === ref || translitRu(part) === translitRu(ref))
+  })
+}
 
 /**
  * Какая версия трека названа в строке: slowed, sped up, nightcore, оригинал.
@@ -156,6 +184,7 @@ export async function ymFindAll(token, artist, title, limit = 5) {
             albumId: String(t.albums?.[0]?.id || ''),
             duration: Math.round((t.durationMs || 0) / 1000),
             title: String(t.title || ''),
+            artists: (t.artists || []).map((a) => String(a?.name || '')).filter(Boolean),
           })
         }
         if (seen.size >= limit) break
@@ -239,7 +268,9 @@ export async function verifyBySound({ file, artist, title, token, ffmpeg, workDi
 
   let tracks = []
   try {
-    tracks = await ymFindAll(token, artist, title, 5)
+    // Берём шире, чем 5: поиск по «Face Лиза» верхними строками отдаёт чужих
+    // «Лиза», и нужный исполнитель может оказаться ниже.
+    tracks = await ymFindAll(token, artist, title, 12)
   } catch (e) {
     return { verdict: 'unchecked', score: 0, reason: 'поиск: ' + String((e && e.message) || e).slice(0, 100) }
   }
@@ -261,12 +292,29 @@ export async function verifyBySound({ file, artist, title, token, ffmpeg, workDi
     }
   }
 
+  // Сравнивать можно только с эталоном того же артиста и того же названия.
+  // Иначе «в источнике нет такого трека» превращалось в приговор «звук не
+  // совпал» из-за чужих одноимённых песен.
+  const comparable = sameKind.filter((t) =>
+    referenceArtistMatches(artist, t.artists) &&
+    (titleOverlap(title, t.title) >= TITLE_MATCH_MIN || titleOverlap(t.title, title) >= TITLE_MATCH_MIN)
+  )
+  if (!comparable.length) {
+    return {
+      verdict: 'unchecked',
+      score: 0,
+      reason: 'в источнике нет трека этого исполнителя',
+      refs: 0,
+      refTitle: '',
+    }
+  }
+
   fs.mkdirSync(workDir, { recursive: true })
   let best = { score: -1, same: false, title: '' }
   let lastErr = null
   let checked = 0
 
-  for (const track of sameKind) {
+  for (const track of comparable) {
     const ref = path.join(workDir, 'ref-' + track.id + '.mp3')
     try {
       if (!fs.existsSync(ref)) await ymFetchReference(token, track, ref)
