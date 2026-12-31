@@ -611,7 +611,7 @@ const server = http.createServer({ keepAliveTimeoutBuffer: 15000 }, (req, res) =
     const clip = testListen.realAudioRoute && req.url.startsWith('/sc-clip?')
     const labGet = testListen.realWaveRoute && req.method === 'GET' && ['/shelves', '/external-sources', '/snoozes', '/wave/tune', '/wave/skip-report', '/wave/alchemy', '/wave/path'].some((p) => req.url === p || req.url.startsWith(p + '?'))
     const labWrite = testListen.realWaveRoute && (req.method === 'POST' || req.method === 'DELETE') && ['/snoozes', '/wave/tune', '/external-sources', '/listen'].some((p) => req.url === p)
-    const onboarding = testListen.realOnboardingRoute && ((req.method === 'POST' && req.url === '/onboarding/choice') ||
+    const onboarding = testListen.realOnboardingRoute && ((req.method === 'POST' && ['/onboarding/choice', '/onboarding/collections'].includes(req.url)) ||
       (req.method === 'GET' && ['/onboarding/clusters', '/onboarding/progress', '/onboarding/status'].includes(req.url)))
     if (!profile && !onboarding && !labWrite && (req.method !== 'GET' || (req.url !== '/health' && !req.url.startsWith('/yt-audio?') && !gain && !wave && !playlist && !stations && !clip && !labGet))) return json(res, 404, {})
   }
@@ -679,6 +679,16 @@ async function embedTrackUrl(srcUrl, background = false) {
 
 // Внутренний вызов планировщика: HTTP-запрос не может совпасть по ссылке.
 const catalogTickRequest = Object.assign(new http.IncomingMessage(null), { method: 'GET', url: '/grow' })
+// Состояние пула плейлистов Яндекса — на уровне модуля: handle() вызывается на
+// каждый запрос и доходит до объявлений в теле функции только после ранних
+// маршрутов. Раньше const'ы стояли внутри handle(), и /onboarding/collections
+// ловил TDZ (Cannot access 'ymPoolFlight' before initialization).
+const YM_POOL_FILE = path.join(DATA_DIR, 'ym-station-pool.json')
+const YM_POOL_TTL = 30 * 60 * 1000
+const YM_POOL_V = 2
+const ymPoolMemory = (globalThis.__ymPoolMemory ||= { at: 0, tracks: null, diskTried: false })
+const ymPoolFlight = (globalThis.__ymPoolFlight ||= { current: null })
+const ymPoolWarm = (globalThis.__ymPoolWarm ||= { timer: null, at: 0 })
 async function handle(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1:' + PORT)
   const ytId = url.searchParams.get('ytId')
@@ -2211,7 +2221,10 @@ if (url.pathname === '/onboarding/collections' && req.method === 'POST') {
     ]).finally(() => clearTimeout(timer))
     return json(res, 200, { lists, playlistSync: globalThis.__ymPlaylistSync || null })
   }
-  catch { return json(res, 200, { error: 'Коллекция недоступна' }) }
+  catch (e) {
+    console.error('onboarding collections:', String((e && e.stack) || e).slice(0, 500))
+    return json(res, 200, { error: 'Коллекция недоступна' })
+  }
 }
 
 if (url.pathname === '/ym-status') {
@@ -5724,11 +5737,6 @@ function catalogItem(row) {
 }
 
 // ── Свои треки для станций из плейлистов Яндекса слушателя ──────────────────
-const YM_POOL_FILE = path.join(DATA_DIR, 'ym-station-pool.json')
-const YM_POOL_TTL = 30 * 60 * 1000
-const YM_POOL_V = 2
-const ymPoolMemory = (globalThis.__ymPoolMemory ||= { at: 0, tracks: null, diskTried: false })
-const ymPoolFlight = (globalThis.__ymPoolFlight ||= { current: null })
 
 function readYmPoolDisk() {
   if (ymPoolMemory.diskTried) return
@@ -5827,7 +5835,6 @@ async function getYmPool(maxWaitMs = 3500) {
   } catch { return ymPoolMemory.tracks || [] }
 }
 
-const ymPoolWarm = (globalThis.__ymPoolWarm ||= { timer: null, at: 0 })
 // Дешёвые guard'ы до ymToken(): он читает и парсит файл токена синхронно.
 function scheduleYmPoolWarm(delay = 8000) {
   if (testListen || ymPoolWarm.timer) return
