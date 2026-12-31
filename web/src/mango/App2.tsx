@@ -331,9 +331,24 @@ export function LyricReader({audio,artist,title,duration,lookup}:{audio:AudioRef
     }
   },[audio,duration])
   const lines = useMemo(()=>{
-    if (timed.length || !length || !song?.plain || song.untimed) return timed
+    // Обычный текст (без LRC) и неоднозначные версии тоже ведём как караоке:
+    // строки получают примерные таймкоды, а слова — доли внутри строки.
+    if (timed.length || !length || !song?.plain) return timed
     const rows = song.plain.split(/\r?\n/).map(row=>row.trim()).filter(Boolean)
-    return rows.map((text,i)=>({text,t:i*length/rows.length,words:[]}))
+    const step = length / rows.length
+    return rows.map((text,i)=>{
+      const t = i * step
+      const parts = text.match(/\S+\s*/g) || [text]
+      const weights = parts.map(p=>[...p.trim()].length || 1)
+      const total = weights.reduce((a,b)=>a+b,0) || 1
+      let acc = 0
+      const words = parts.map((w,j)=>{
+        const at = t + step * (acc / total)
+        acc += weights[j]
+        return { t: at, w }
+      })
+      return { text, t, words }
+    })
   },[timed,song,length])
   const approximate = !timed.length && lines.length > 0
   const hasWords = lines.length > 0 && lines.every(l=>l.words.length > 0)
@@ -377,7 +392,7 @@ export function LyricReader({audio,artist,title,duration,lookup}:{audio:AudioRef
     <div className="reader-tabs">{hasWords ? <>
       <button aria-pressed={!byWord} onClick={()=>setKaraoke(false)}>Текст</button>
       <button aria-pressed={byWord} onClick={()=>setKaraoke(true)}>Караоке</button>
-    </> : <strong>Текст</strong>}{song?.untimed ? <small>Версия записи не определена</small> : approximate ? <small>Примерная синхронизация</small> : song?.original && timed.length > 0 && <small>По таймкодам оригинала</small>}</div>
+    </> : <strong>Текст</strong>}{song?.untimed && <small>Версия записи не определена</small>}{approximate && <small>Примерная синхронизация</small>}{!approximate && !song?.untimed && song?.original && timed.length > 0 && <small>По таймкодам оригинала</small>}</div>
     <div className="verse-box" ref={view} onWheel={()=>{manualUntil.current=performance.now()+4000}} onTouchMove={()=>{manualUntil.current=performance.now()+4000}} onPointerDown={()=>{manualUntil.current=performance.now()+4000}}>
       {lines.length ? lines.map((l,i)=>(
         <button className="verse" key={i} aria-current={i===active} onClick={()=>{if(audio.current)audio.current.currentTime=Math.max(0,l.t)}}>
@@ -599,7 +614,7 @@ export function insertNext(queue: Item[], idx: number, items: Item[]) {
   return { queue: [...before, current, ...incoming, ...after], idx: before.length }
 }
 
-type Dl = { id: string; title: string; artist: string; pct: number; status: string }
+type Dl = { id: string; title: string; artist: string; pct: number; status: string; error?: string; item?: HubMedia }
 type MixTrack = { id?: string; duration?: number; artist: string; title: string; songId?: string; cover?: string; score: number; reason: string; why?: Why }
 type MixState = { ready: boolean; evidence: number; results: MixTrack[] }
 type PickItem = { key?: string; title: string; artist: string; album?: string; duration?: number; songId?: string; mediaId?: string; ymId?: string; ytId?: string; url?: string; cover?: string; preview?: string; scUrl?: string; source?: string }
@@ -4108,7 +4123,7 @@ export default function App2() {
     const already = downloadedForItem(lib, { title: h.title || '', artist: h.artist || '', key: String(h.id || ''), mediaId: String(h.id || ''), songId: h.songId })
     if (already) { setNote('«' + (h.title || '') + '» уже в библиотеке — скачано'); return }
     const id = String(h.id)
-    setDl((d) => [...d.filter((x) => x.id !== id), { id, title: h.title || '', artist: h.artist || '', pct: 0, status: 'running' }])
+    setDl((d) => [...d.filter((x) => x.id !== id), { id, title: h.title || '', artist: h.artist || '', pct: 0, status: 'running', item: h }])
     setDlOpen(true)
     try {
       const jobId = await hubDownload(h)
@@ -4119,15 +4134,28 @@ export default function App2() {
         const j = (await hubJobs()).find((x) => x.id === jobId)
         if (!j) { miss += 1; if (miss >= 5) clearInterval(timer); return }
         miss = 0
-        setDl((d) => d.map((x) => (x.id === id ? { ...x, pct: j.progress ?? (j.status === 'done' ? 100 : x.pct), status: j.status } : x)))
+        setDl((d) => d.map((x) => (x.id === id ? { ...x, pct: j.progress ?? (j.status === 'done' ? 100 : x.pct), status: j.status, error: j.status === 'error' ? (j.log || 'не удалось скачать') : undefined } : x)))
         if (j.status === 'done' || j.status === 'error') {
           clearInterval(timer)
-          if (j.status === 'done') { getAllSongs().then(setLib).catch(() => {}); setNote('Скачано: ' + h.artist + ' — ' + h.title) }
+          if (j.status === 'done') {
+            setNote('Скачано: ' + h.artist + ' — ' + h.title)
+            // Navidrome сканирует папку асинхронно: один немедленный getAllSongs
+            // часто возвращает старый список, и трек «не появляется» в библиотеке.
+            // Ждём, пока он реально попадёт в индекс, и обновляем lib на каждом шаге.
+            let all = await getAllSongs().catch(() => null)
+            if (all) setLib(all)
+            for (let i = 0; i < 15 && !(all && downloadedForItem(all, { title: h.title || '', artist: h.artist || '', key: id, mediaId: id })); i++) {
+              await new Promise(r => window.setTimeout(r, 800))
+              all = await getAllSongs().catch(() => null)
+              if (all) setLib(all)
+            }
+          }
           else setNote(j.log)
         }
       }, 1200)
     } catch (e) {
-      setDl((d) => d.map((x) => (x.id === id ? { ...x, status: 'error' } : x)))
+      const msg = String((e as Error)?.message || e)
+      setDl((d) => d.map((x) => (x.id === id ? { ...x, status: 'error', error: msg } : x)))
       setNote(String(e))
     }
   }
@@ -5520,7 +5548,6 @@ export default function App2() {
                     <div className="track-title">{it.title}</div>
                     <div className="track-sub">{it.artist}{chart?.results[i]?.genre ? ' · ' + chart.results[i].genre : ''}</div>
                   </div>
-                  <button className="ghost-btn icon-btn" data-tip="В плейлист" aria-label="В плейлист" onClick={(e) => { e.stopPropagation(); openPick({ key: it.key, title: it.title, artist: it.artist, cover: it.cover, duration: it.duration }, e.clientX, e.clientY) }}><Plus size={16} strokeWidth={STROKE} /></button>
                 </div>
               ))}
             </>
@@ -5532,6 +5559,7 @@ export default function App2() {
               {!offline && <SearchLists key={submitted} query={submitted} catalog={nativeCatalog} art={artUrl}
                 personal={mixItems} visible={(a,t)=>!hideAi || !isAiItem({ artist: a, title: t })}
                 play={(rows,i,name)=>playOrdered(rows.map(searchItem),i,'Плейлист · '+name)}
+                onTrackMenu={(e, row) => openCtx(e, searchItem(row))}
                 saved={pls.map(p=>p.name)} refresh={async()=>setPls(await playlists())} pinned={pinnedCollections} togglePin={toggleCollectionPin} requested={requestedCollection}
                 reset={()=>{searchReqRef.current++;setSubmitted('');setQuery('');setResults([]);setSearched(false);setSearchBusy(false);setSearchErr('');setNote('')}} />}
               {submitted && <>
@@ -5539,7 +5567,6 @@ export default function App2() {
               <div className="rail-head"><div className="rail-title">Результаты</div><div className="rail-more">{visibleSearchResults.length}</div></div>
               {visibleSearchResults.map(h => {
                 const it = searchItem(h)
-                const loading = dl.some(x => x.id === it.key && x.status === 'running')
                 return <div key={h.id} className={'track search-result' + (current?.key === it.key ? ' current' : '')} onContextMenu={e => openCtx(e, it)}>
                   <button className="search-listen" onClick={() => { rememberSearch(submitted); playTrackWithWave(it) }}>
                     <span className="cover"><Cover src={it.cover} /></span>
@@ -5552,10 +5579,6 @@ export default function App2() {
                     ? <span className="src-badge src-downloaded" title="Файл уже в библиотеке">Скачано</span>
                     : (!it.songId && sourceOf(it).id !== 'catalog' && <SourceBadge item={it} />)}
                   <div className="track-dur">{h.duration ? fmt(h.duration) : '—:—'}</div>
-                  <button className="ghost-btn icon-btn" data-tip={it.songId ? 'В плейлист' : 'В плейлист (скачает и добавит)'} aria-label="Добавить в плейлист" onClick={e => openPick(it, e.clientX, e.clientY)}><Plus size={16} strokeWidth={STROKE} /></button>
-                  {!offline && (downloadedForItem(lib, it)
-                    ? <button className="ghost-btn icon-btn" data-tip="Удалить скачанное" aria-label={'Удалить скачанное: ' + it.title} onClick={e => { e.stopPropagation(); const d = downloadedForItem(lib, it); if (d) askDeleteDownloaded(d.id, it.title) }}><Trash2 size={15} strokeWidth={STROKE} /></button>
-                    : !it.songId && <button className="btn" data-tip="Скачать в библиотеку" disabled={loading} onClick={() => download(h)}>{loading ? 'качаю…' : 'Скачать'}</button>)}
                   <button className="ghost-btn icon-btn" aria-label={'Действия: ' + it.title} aria-haspopup="menu" onClick={e => openCtxAt(e.currentTarget, it)}><MoreHorizontal size={16} /></button>
                 </div>
               })}
@@ -5642,7 +5665,7 @@ export default function App2() {
                     const si = candidates.find((i) => artistTags(libItems[i].artist).some((x) => tags.includes(x))) ?? -1
                     const ri = si >= 0 ? si : (candidates[0] ?? -1)
                     return (
-                      <div key={'sim:' + s.artist + '|' + s.title} className="track" {...rowKeys(() => { if (ri >= 0) playItem(libItems, ri) })} onClick={() => { if (ri >= 0) playItem(libItems, ri) }} style={{ cursor: ri >= 0 ? 'pointer' : 'default', opacity: ri >= 0 ? 1 : 0.6 }}>
+                      <div key={'sim:' + s.artist + '|' + s.title} className="track" {...rowKeys(() => { if (ri >= 0) playItem(libItems, ri) })} onClick={() => { if (ri >= 0) playItem(libItems, ri) }} onContextMenu={(e) => { if (ri >= 0) openCtx(e, libItems[ri]) }} style={{ cursor: ri >= 0 ? 'pointer' : 'default', opacity: ri >= 0 ? 1 : 0.6 }}>
                         <div className="track-num">{Math.round(s.score * 100)}%</div>
                         <div className="cover"><Cover src={libItems[ri]?.cover} /></div>
                         <div className="track-main">
@@ -5672,12 +5695,6 @@ export default function App2() {
                   >
                     <Heart size={16} strokeWidth={STROKE} />
                   </button>
-                  <button
-                    className="ghost-btn icon-btn"
-                    data-tip="Добавить в плейлист"
-                    aria-label="Добавить в плейлист"
-                    onClick={(e) => { e.stopPropagation(); openPick({ key: it.key, ymId: it.ymId, scUrl: it.scUrl, title: it.title, artist: it.artist, songId: it.songId, cover: it.cover, duration: it.duration }, e.clientX, e.clientY) }}
-                  ><Plus size={16} strokeWidth={STROKE} /></button>
                   <div className="track-dur">{fmt(it.duration)}</div>
                 </div>
               ))}
@@ -6631,8 +6648,10 @@ export default function App2() {
               <div className="dl-main">
                 <div className="dl-title">{d.title}</div>
                 <div className="dl-sub">{d.artist} · {d.status === 'done' ? 'готово' : d.status === 'error' ? 'ошибка' : d.pct + '%'}</div>
+                {d.status === 'error' && d.error && <div className="dl-sub dl-error" title={d.error}>{d.error}</div>}
                 <div className="dl-bar"><i style={{ width: (d.status === 'done' ? 100 : d.pct) + '%' }} /></div>
               </div>
+              {d.status === 'error' && d.item && <button type="button" className="dl-icon-btn dl-retry-btn" data-tip="Повторить" aria-label={'Повторить ' + d.title} onClick={() => { const item = d.item; if (item) void download(item) }}><RotateCcw size={14} strokeWidth={STROKE} /></button>}
               <button type="button" className="dl-icon-btn dl-row-close" aria-label={'Убрать ' + d.title} data-tip={d.status === 'running' ? 'Скрыть из списка (скачивание продолжится)' : 'Убрать из списка'} onClick={() => setDl(list => list.filter(x => x.id !== d.id))}><X size={14} strokeWidth={STROKE} /></button>
             </div>
           ))}

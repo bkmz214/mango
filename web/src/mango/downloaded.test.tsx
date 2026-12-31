@@ -121,7 +121,7 @@ it('история: у нескачанного трека «Скачано» н
   expect(within(menu).getByRole('menuitem', { name: /Скачать в библиотеку/ })).toBeTruthy()
 })
 
-it('поиск: для уже скачанного cat:-трека вместо кнопки «Скачать» показаны «Скачано» и удаление', async () => {
+it('поиск: для уже скачанного cat:-трека показан бейдж «Скачано», а скачивание и удаление — в контекстном меню', async () => {
   const { dlSpy } = setupBase({
     lib: [{ id: 's-local-1', title: 'Hardstyle', artist: 'Axeldbp', path: 'Axeldbp - Hardstyle [ym-555].mp3', duration: 180 }],
     hist: [],
@@ -141,8 +141,14 @@ it('поиск: для уже скачанного cat:-трека вместо 
   expect(row).toBeTruthy()
   expect(within(row).getByText('Скачано')).toBeTruthy()
   expect(within(row).queryByRole('button', { name: 'Скачать' })).toBeNull()
-  const delBtn = within(row).getByLabelText('Удалить скачанное: Hardstyle')
-  fireEvent.click(delBtn)
+  expect(within(row).queryByLabelText('Удалить скачанное: Hardstyle')).toBeNull()
+  await act(async () => { fireEvent.contextMenu(within(row).getByText('Hardstyle', { selector: '.track-title' })) })
+  expect(screen.getByRole('menu')).toBeTruthy()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  await act(async () => { fireEvent.click(within(row).getByRole('button', { name: 'Действия: Hardstyle' })) })
+  const menu = screen.getByRole('menu')
+  expect(within(menu).getByRole('button', { name: 'Скачано' })).toBeDisabled()
+  await act(async () => { fireEvent.click(within(menu).getByRole('menuitem', { name: /Удалить с диска/ })) })
   expect(dlSpy).not.toHaveBeenCalled()
   expect(screen.getByRole('alertdialog')).toBeTruthy()
 })

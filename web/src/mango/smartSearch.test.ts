@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest'
+import { isOfficialYoutube, songsOnly } from './smartSearch'
+
+const yt = (artist: string, title: string, id = 'yt:1') => ({ id, artist, title, source: 'youtube', duration: 180 })
+
+describe('songsOnly: официальный YouTube без суффикса Topic', () => {
+  it('оставляет официальный ролик артиста на его канале', () => {
+    const face = yt('Face Music', 'FACE – Лиза (prod. by NVSTY BEAST)', 'yt:XBayAWPvqPc')
+    expect(isOfficialYoutube(face)).toBe(true)
+    expect(songsOnly([face])).toHaveLength(1)
+  })
+
+  it('отсекает lyric/slowed-ролики чужих каналов и оставляет Topic', () => {
+    const rows = [
+      yt('reserviwe', 'FACE - ЛИЗА (текст песни)', 'yt:b1'),
+      yt('Anateru', 'FACE – Лиза (slowed + reverb)', 'yt:b2'),
+      yt('DJ - Topic', 'FACE – Лиза', 'yt:b3'),
+    ]
+    expect(songsOnly(rows).map(r => r.id)).toEqual(['yt:b3'])
+  })
+
+  it('не трогает обычные результаты каталога', () => {
+    expect(songsOnly([{ id: 'ym:1', artist: 'Another', title: 'FACE', source: 'yandex' }])).toHaveLength(1)
+  })
+})

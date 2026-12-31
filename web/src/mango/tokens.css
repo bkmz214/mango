@@ -793,6 +793,8 @@ button:focus:not(:focus-visible) { outline: none; }
 .slow-start-note { margin-top: 10px; padding: 8px 12px; border-radius: 10px; background: rgba(var(--wl,255,255,255),.06); border: 1px solid var(--line-2); color: var(--txt-2); font-size: 12.5px; line-height: 1.4; }
 .dl-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dl-sub { font-size: 11.5px; color: var(--txt-3); }
+.dl-error { margin-top: 3px; color: #e5726d; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.dl-retry-btn { flex: none; }
 .dl-bar { height: 4px; border-radius: 4px; background: rgba(var(--wl,255,255,255),.1); overflow: hidden; margin-top: 5px; }
 .dl-bar i { display: block; height: 100%; background: var(--accent); transition: width var(--dur-3) var(--ease); }
 .dl-count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--mango); color: #1a0c05; font-size: 11.5px; font-weight: 800; display: grid; place-items: center; }

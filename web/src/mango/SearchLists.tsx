@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type MouseEvent } from 'react'
 import { addCatalogToPlaylist, addToPlaylist, createPlaylist, setPlaylistOrder, type HubMedia } from '../api'
 import { Cover } from './Cover'
 import { CollectionMosaic } from './CollectionMosaic'
@@ -22,7 +22,8 @@ type List={name:string; source:string; covers:string[]; rows?:HubMedia[]; id?:nu
 type Props={query:string; catalog:(args:object)=>Promise<any>; art:(s?:string)=>string
   personal:{key:string;title:string;artist:string;songId?:string;cover?:string;duration?:number}[]
   visible:(artist:string,title:string)=>boolean; play:(rows:HubMedia[],index:number,name:string)=>void
-  saved:string[]; refresh:()=>Promise<void>; reset:()=>void; pinned:string[]; togglePin:(name:string)=>void; requested:string}
+  saved:string[]; refresh:()=>Promise<void>; reset:()=>void; pinned:string[]; togglePin:(name:string)=>void; requested:string
+  onTrackMenu?:(e:MouseEvent, track:HubMedia)=>void}
 type Track={id:number; title:string; artist:{name:string}; album?:{cover_medium:string};duration:number;preview?:string;rank?:number}
 type Remote={id:number;title:string;picture_medium:string;nb_tracks:number}
 
@@ -99,7 +100,7 @@ export async function recentReleases(names:string[],catalog:Props['catalog'],now
   return result
 }
 
-export function SearchLists({query,catalog,art,personal,visible,play,saved,refresh,reset,pinned,togglePin,requested}:Props){
+export function SearchLists({query,catalog,art,personal,visible,play,saved,refresh,reset,pinned,togglePin,requested,onTrackMenu}:Props){
   const [online,setOnline]=useState<List[]>([])
   const [open,setOpen]=useState<List>()
   const [error,setError]=useState(false)
@@ -216,7 +217,7 @@ export function SearchLists({query,catalog,art,personal,visible,play,saved,refre
           <span role="status">{message}</span>
         </div>}
       </div></div>
-      {rows.map((r,i)=><div key={r.id+':'+i} className="track"><button className="search-listen" onClick={()=>play(rows,i,open.name)}><span className="cover"><Cover src={art(r.cover)}/></span><span className="track-main"><span className="track-title">{r.title}</span><span className="track-sub">{r.artist}</span></span></button></div>)}
+      {rows.map((r,i)=><div key={r.id+':'+i} className="track" onContextMenu={e=>onTrackMenu?.(e,r)}><button className="search-listen" onClick={()=>play(rows,i,open.name)}><span className="cover"><Cover src={art(r.cover)}/></span><span className="track-main"><span className="track-title">{r.title}</span><span className="track-sub">{r.artist}</span></span></button></div>)}
     </>}
     {menu && <><button className="collection-menu-shield" aria-label="Закрыть меню подборки" onClick={()=>setMenu(undefined)}/><div className="collection-menu" role="menu" style={{left:Math.min(menu.x,window.innerWidth-235),top:Math.min(menu.y,window.innerHeight-200)}}>
       <button role="menuitem" onClick={()=>{const l=menu.list;setMenu(undefined);setOpen(l)}}>Открыть подборку</button>

@@ -46,11 +46,29 @@ export function matchesQuery(q: string, row: HubMedia) {
   return words.length > 0 && words.every(w => strength(w, terms) > 0)
 }
 
+/**
+ * Официальный ролик артиста на YouTube. Topic-каналы — очевидно да. Но у
+ * артистов вроде FACE официальный канал называется «Face Music» и не имеет
+ * суффикса Topic; такие ролики узнаём по названию «Исполнитель – Трек» и
+ * названию канала, содержащему исполнителя. Остальные lyrical/slowed-ролики
+ * по-прежнему отсекаются.
+ */
+export function isOfficialYoutube(row: HubMedia) {
+  const artist = String(row.artist || '')
+  if (/\s[-–—]\sTopic\s*$/i.test(artist)) return true
+  const m = String(row.title || '').match(/^(.{2,60}?)\s+[-–—]\s+(.+)$/)
+  if (!m) return false
+  const credit = normWords(m[1]).split(' ').filter(Boolean)
+  const channel = normWords(artist).split(' ').filter(Boolean)
+  if (!credit.length || !channel.length) return false
+  return credit.every((w) => channel.includes(w)) || channel.every((w) => credit.includes(w))
+}
+
 export function songsOnly(rows:HubMedia[]) {
   const seen=new Set<string>()
   return rows.filter(row=>{
     const youtube=row.id.startsWith('yt:') || /^(yt|youtube)$/i.test(row.source||'')
-    if(youtube && !/\s[-–—]\sTopic\s*$/i.test(row.artist||''))return false
+    if(youtube && !isOfficialYoutube(row))return false
     const artist=normWords((row.artist||'').replace(/\s[-–—]\sTopic\s*$/i,''))
     const key=artist && row.title ? artist+'|'+normWords(row.title) : row.id
     if(seen.has(key))return false

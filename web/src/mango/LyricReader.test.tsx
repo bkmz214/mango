@@ -2,14 +2,16 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { LyricReader } from './App2'
 
-it('shows static lyrics when two plausible recordings disagree on timestamps', async () => {
+it('keeps approximate karaoke when two plausible recordings disagree on timestamps', async () => {
   const first={artistName:'Version Fixture',trackName:'Same Title',duration:113,plainLyrics:'Same words',syncedLyrics:'[00:01]Same words'}
   const second={...first,duration:114,syncedLyrics:'[00:08]Same words'}
   vi.stubGlobal('fetch',vi.fn(async()=>({ok:true,json:async()=>[first,second]})))
-  render(<LyricReader audio={{current:document.createElement('audio')}} artist={first.artistName} title={first.trackName} duration={113} lookup={async()=>({synced:first.syncedLyrics})}/>)
+  const {container}=render(<LyricReader audio={{current:document.createElement('audio')}} artist={first.artistName} title={first.trackName} duration={113} lookup={async()=>({synced:first.syncedLyrics})}/>)
   expect(await screen.findByText('Версия записи не определена')).toBeTruthy()
-  expect(screen.getByText('Same words')).toBeTruthy()
-  expect(screen.queryByRole('button',{name:'Same words'})).toBeNull()
+  expect(screen.getByText('Примерная синхронизация')).toBeTruthy()
+  expect(screen.getByRole('button',{name:'Same words'}).getAttribute('aria-current')).toBe('true')
+  fireEvent.click(screen.getByRole('button',{name:'Караоке'}))
+  expect(container.querySelector('.verse .sung')?.textContent?.trim()).toBe('Same')
 })
 
 it('pauses lyric polling in a hidden window and resyncs immediately on return', async () => {
