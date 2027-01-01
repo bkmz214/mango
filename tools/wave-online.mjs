@@ -606,7 +606,7 @@ export function orderCatalogByReadiness(list, levelOf) {
 
 /** Каталожный ли это слот (не локальный файл и не онлайн). */
 export function isCatalogWaveRow(it) {
-  return Boolean(it && !it.songId && (it.source === 'catalog' || /^cat:\d+$/.test(String(it.id || ''))))
+  return Boolean(it && !it.personal && !it.songId && (it.source === 'catalog' || /^cat:\d+$/.test(String(it.id || ''))))
 }
 
 /**

@@ -69,6 +69,7 @@ import { dropExcluded, excludeSetOfParams, waveWant, waveKeyOf, heardIdsFromEven
 import { createUnplayableStore } from './unplayable-wave.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto, deferSkipped } from './wave-local.mjs'
+import { pickPersonalTracks, mergePersonalIntoWave, orderPersonal, PERSONAL_SHARE } from './wave-personal.mjs'
 import { backfillGenreTags, styleAnchors, styleTagForGenre } from './genre-styles.mjs'
 import { buildTasteSeeds, canonicalArtist, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare, isHolidayTitle, yandexArtistMatches, orderCatalogByReadiness, spreadCatalogInWave, relaxCooledOnline, scArtistMatches, soundcloudOnlineWaveItem, interleaveOnlineSources, mergeDiscoveryIntoOnline } from './wave-online.mjs'
 import { itunesTracksFor, normArtist } from './grow-sources.mjs'
@@ -4499,6 +4500,132 @@ function localItem(row, map) {
   return item
 }
 
+function catalogWaveRow(catalog, id, reason, kind) {
+  const n = Number(id)
+  if (!catalog || !Number.isFinite(n)) return null
+  try {
+    const row = catalog.prepare('SELECT id, artist, title, album, cover_url, duration, preview_url, genre FROM tracks WHERE id = ?').get(n)
+    if (!row || !row.artist || !row.title) return null
+    return {
+      id: 'cat:' + row.id,
+      title: row.title,
+      artist: row.artist,
+      album: row.album || '',
+      cover: row.cover_url || '',
+      preview: row.preview_url || '',
+      duration: Number(row.duration) || 0,
+      genre: row.genre || '',
+      source: 'catalog',
+      reason,
+      personal: true,
+      personalKind: kind,
+    }
+  } catch { return null }
+}
+
+/**
+ * Личные треки для волны: скачанное (локальные файлы), лайкнутое и всё,
+ * что лежит в плейлистах человека. Это не затравки «похожих», а сами записи,
+ * которые должны возвращаться в очередь.
+ */
+function personalWaveCandidates({ navMap = null, catalog = null, events = [], salt = 0 } = {}) {
+  const historyByKey = new Map()
+  for (const h of readHistory()) {
+    if (!h || !h.artist || !h.title) continue
+    const k = trackKey(h.artist, h.title)
+    const prev = historyByKey.get(k)
+    if (!prev || (Number(h.at) || 0) >= (Number(prev.at) || 0)) historyByKey.set(k, h)
+  }
+  const localFor = (artist, title, meta) => {
+    if (!navMap || !navMap.size) return null
+    const item = localItem({ artist, title }, navMap)
+    if (!item || !item.songId) return null
+    return { ...item, ...meta, personal: true, source: 'local' }
+  }
+  const meta = { reason: 'ты скачал', personalKind: 'download' }
+  const downloads = []
+  const seenDl = new Set()
+  for (const d of [...readDownloads()].sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0))) {
+    const k = trackKey(d.artist, d.title)
+    if (seenDl.has(k)) continue
+    seenDl.add(k)
+    const item = localFor(d.artist, d.title, meta)
+    if (item) downloads.push(item)
+  }
+
+  const likes = []
+  const seenLikes = new Set()
+  const likeEvents = (events || [])
+    .filter((e) => e && e.type === 'like' && !e.preview && !e.technical && e.artist && e.title)
+    .sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0))
+  for (const e of likeEvents) {
+    const k = trackKey(e.artist, e.title)
+    if (seenLikes.has(k)) continue
+    seenLikes.add(k)
+    const likeMeta = { reason: 'ты лайкнул', personalKind: 'like' }
+    const local = localFor(e.artist, e.title, likeMeta)
+    if (local) { likes.push(local); continue }
+    const h = historyByKey.get(k)
+    if (h && h.scUrl) {
+      const rawKey = String(e.key || '')
+      const id = /^sc:\d+$/.test(rawKey) ? rawKey : ('sc:like:' + encodeURIComponent(k).slice(0, 80))
+      likes.push({
+        id, url: String(h.scUrl), title: e.title || h.title, artist: e.artist || h.artist,
+        album: h.album || '', cover: h.cover || '', duration: Number(h.duration) || Number(e.dur) || 0,
+        source: 'soundcloud', online: true, personal: true, personalKind: 'like', reason: 'ты лайкнул',
+      })
+      continue
+    }
+    const ymMatch = String(e.key || '').match(/^ym:(\d+)(?::(\d+))?$/)
+    const ymId = ymMatch ? ymMatch[1] : (/^\d+$/.test(String(h && h.ymId || '')) ? String(h.ymId) : (/^\d+$/.test(String(e.ymId || '')) ? String(e.ymId) : ''))
+    if (ymId) {
+      likes.push({
+        id: 'ym:' + ymId + ':' + (ymMatch && ymMatch[2] ? ymMatch[2] : ''),
+        title: e.title || (h && h.title) || '', artist: e.artist || (h && h.artist) || '',
+        album: (h && h.album) || '', cover: (h && h.cover) || '',
+        duration: Number(h && h.duration) || Number(e.dur) || 0,
+        source: 'yandex', online: true, personal: true, personalKind: 'like', reason: 'ты лайкнул',
+      })
+      continue
+    }
+    const catId = e.catalogId || (/^cat:\d+$/.test(String(e.key || '')) ? String(e.key).slice(4) : null)
+    const catItem = catalogWaveRow(catalog, catId, 'ты лайкнул', 'like')
+    if (catItem) likes.push(catItem)
+  }
+
+  // Плейлисты: по одному треку из каждого по кругу, чтобы длинный «муз»
+  // не вытеснял остальные добавленные. Берём только плейлисты, которые
+  // пользователь сам добавил в приложении (`auto` — скрытые авто-плейлисты
+  // Яндекса для вкуса, их содержимое в личную волну не тащим). Внутри
+  // плейлиста порядок вращается от соли запроса.
+  const perPlaylist = []
+  for (const pl of listCatalogPlaylists()) {
+    if (!pl || pl.auto) continue
+    const rows = []
+    const playlistName = String(pl && (pl.name || pl.title) || 'Яндекс')
+    for (const t of (pl && pl.tracks) || []) {
+      if (!t || !t.artist || !t.title) continue
+      const reason = 'из плейлиста «' + playlistName + '»'
+      const local = localFor(t.artist, t.title, { reason, personalKind: 'playlist' })
+      if (local) { rows.push(local); continue }
+      const m = String(t.id || '').match(/^ym:(\d+)(?::\d*)?$/)
+      if (!m) continue
+      rows.push({
+        id: 'ym:' + m[1] + ':', title: t.title, artist: t.artist, album: t.album || '',
+        cover: t.cover || '', duration: Number(t.duration) || 0,
+        source: 'yandex', online: true, personal: true, personalKind: 'playlist', reason,
+      })
+    }
+    if (rows.length) perPlaylist.push(orderPersonal(rows, salt))
+  }
+  const playlists = []
+  const maxLen = perPlaylist.reduce((m, a) => Math.max(m, a.length), 0)
+  for (let i = 0; i < maxLen; i += 1) {
+    for (const rows of perPlaylist) if (rows[i]) playlists.push(rows[i])
+  }
+  return { downloads: orderPersonal(downloads, salt), likes: orderPersonal(likes, salt), playlists }
+}
+
 // строки features без дублей и в стабильном порядке: k-means не зависит от порядка файла
 function featureRows() {
   const all = readFeatures()
@@ -8054,11 +8181,11 @@ if (url.pathname === '/wave') {
     const pruneGuarded = (list) => {
       let out = list
       if (skipGuard.size) {
-        const ok = out.filter((it) => !isRecentSkip(it))
+        const ok = out.filter((it) => it.personal || !isRecentSkip(it))
         if (ok.length >= Math.min(limit, 6)) out = ok
       }
       if (waveFilter) {
-        const ok = out.filter((it) => !tasteFilterBlocks(waveFilter, it))
+        const ok = out.filter((it) => it.personal || !tasteFilterBlocks(waveFilter, it))
         if (ok.length >= Math.min(limit, 6)) out = ok
       }
       if (cooldown.size) {
@@ -8066,12 +8193,40 @@ if (url.pathname === '/wave') {
         // relaxCooledOnline; повторно выкидывать его здесь нельзя — иначе
         // после бленда охлаждённые любимые артисты (весь Яндекс/SC) исчезали
         // из волны, а оставался один каталог.
-        const ok = out.filter((it) => (it && it.online === true) || !isCooledArtist(cooldown, it))
+        const ok = out.filter((it) => (it && (it.online === true || it.personal === true)) || !isCooledArtist(cooldown, it))
         if (ok.length >= Math.min(limit, 6)) out = ok
       }
       return out
     }
     waveList = pruneGuarded(waveList)
+    // Личные треки в волне: скачанное, лайкнутое и из плейлистов. Вставляем
+    // после онлайна, но с приоритетом над каталогом: каталог — только
+    // последний запас, если личных и онлайн-треков не хватило на limit.
+    let personalAdded = 0
+    if (personal && !onboarding) {
+      try {
+        const personalShare = Number(process.env.WAVE_PERSONAL_SHARE) || PERSONAL_SHARE
+        const pool = personalWaveCandidates({ navMap, catalog: getCatalog(), events, salt })
+        const cleanPool = cleanOnlineBase(pool.downloads.concat(pool.likes, pool.playlists)).filter((it) => !isRecentSkip(it))
+        const groups = { downloads: [], likes: [], playlists: [] }
+        const groupOf = { download: 'downloads', like: 'likes', playlist: 'playlists' }
+        for (const it of cleanPool) {
+          const g = groupOf[it.personalKind]
+          if (g) groups[g].push(it)
+        }
+        const taken = new Set(waveList.slice(0, limit).map((r) => trackKey(r.artist, r.title)))
+        const perArtist = new Map()
+        for (const r of waveList.slice(0, limit)) {
+          const a = normStr(String(r.artist || '').split(',')[0] || '')
+          if (a) perArtist.set(a, (perArtist.get(a) || 0) + 1)
+        }
+        const avoidArtists = new Set([...perArtist.entries()].filter(([, n]) => n >= MAX_PER_ARTIST).map(([a]) => a))
+        const picked = pickPersonalTracks(groups, { limit, share: personalShare, taken, avoidArtists })
+        const merged = mergePersonalIntoWave(waveList, picked, { limit, start: 3 })
+        waveList = merged.results
+        personalAdded = merged.added
+      } catch (e) { console.error('[wave-personal]', String((e && e.stack) || e).slice(0, 300)) }
+    }
     // Добор после всех фильтров: clean/cap/локальная подмешка могли урезать
     // очередь ниже limit. Просим ещё каталог с другой солью и доклеиваем
     // только то, что прошло те же фильтры и ещё не стоит в очереди.
@@ -8166,6 +8321,9 @@ if (url.pathname === '/wave') {
           : { clusterId: 'other', bucket: 'fallback', source: 'catalog', explore: true, armKey: 'catalog:fallback:other' }))
       return { ...it, waveId, slot, arm }
     })
+    // Личные треки занимают свои слоты поверх онлайна, поэтому итоговый
+    // счётчик онлайна считаем по фактическому составу очереди.
+    const finalOnlineCount = results.filter((it) => !it.personal && it.source && it.source !== 'local' && it.source !== 'catalog').length
     try { waveStore.recordWave({ waveId, results, now: Date.now() }) } catch (e) { console.error('wave-policy:', String((e && e.message) || e)) }
     for (const t of results.slice(0, 8)) if (t.cover) warmImage(t.cover).catch(() => {})
     // Ссылки на первые треки резолвим заранее: иначе каждый новый трек —
@@ -8197,7 +8355,9 @@ if (url.pathname === '/wave') {
       // Сколько треков в выдаче пришло из библиотеки, а не из каталога.
       localCount: localAdded,
       // Сколько — из онлайн-радио по вкусу (iTunes → полный звук через YouTube).
-      onlineCount: onlineAdded,
+      onlineCount: finalOnlineCount,
+      // Сколько — личных треков (скачанные, лайкнутые, из плейлистов).
+      personalCount: personalAdded,
     })
   } catch (e) {
     return json(res, 500, { error: e.message })

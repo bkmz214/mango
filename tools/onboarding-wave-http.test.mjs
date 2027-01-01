@@ -177,7 +177,10 @@ test('first 20 use the imported taste even after a different listening history',
     assert.equal(ordinary.status, 200)
     const next = (await ordinary.json()).results
     assert.equal(next.length, 20)
-    const fromOldTaste = next.filter(track => !tasteGroups.some(group => group.has(track.id))).length
+    // 2.3.23: старые лайки намеренно возвращаются в обычную волну как личные
+    // треки, но рекомендации (не personal) по-прежнему должны следовать
+    // сохранённому уточнению вкуса, а не старой истории.
+    const fromOldTaste = next.filter(track => !track.personal && !tasteGroups.some(group => group.has(track.id))).length
     assert.equal(fromOldTaste, 0, 'old listening history must not override the saved refinement on the next launch')
     // Keep the new likes outside the recent-play exclusion window so the test
     // measures learning, not the deliberate suppression of just-heard tracks.
@@ -186,7 +189,7 @@ test('first 20 use the imported taste even after a different listening history',
     fs.writeFileSync(profileFile, JSON.stringify({ ...saved, ts: Math.floor((Date.now() - 30 * 86400000) / 1000) }))
     const learned = await fetch(`http://127.0.0.1:${port}/wave?online=0&limit=20&novelty=0&salt=42&local=0`, { signal: AbortSignal.timeout(6000) })
     assert.equal(learned.status, 200)
-    assert.ok((await learned.json()).results.some(track => !tasteGroups.some(group => group.has(track.id))), 'new listening must still influence the wave')
+    assert.ok((await learned.json()).results.some(track => !track.personal && !tasteGroups.some(group => group.has(track.id))), 'new listening must still influence the wave')
     // A weak artist-only profile points the wrong way; the imported collection
     // supplies several confirmed recordings, while the recommendations stay new.
     const known = ids[0].slice(0, 8)
@@ -229,16 +232,19 @@ test('first 20 use the imported taste even after a different listening history',
     assert.ok(new Set(tails).size > 1, 'the rest of the batch should still vary')
     fs.writeFileSync(path.join(data, 'listen.json'), JSON.stringify({ v: 2, events: [] }))
     const fromPlaylist = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&limit=20&novelty=1&salt=42&local=0`, { signal: AbortSignal.timeout(6000) })).json()
-    const ordinaryHead = fromPlaylist.results.slice(0,3)
+    // Личные треки (лайки/плейлисты) в обычной волне могут стоять и в начале;
+    // вкусовые рекомендации проверяем по не-personal части очереди.
+    const ordinaryRecommendations = fromPlaylist.results.filter(t=>!t.personal)
+    const ordinaryHead = ordinaryRecommendations.slice(0,3)
     assert.equal(ordinaryHead.length,3)
     assert.ok(ordinaryHead.every(t=>!savedNames.has(t.title) && tasteGroups.some(group=>group.has(t.id))),
       'a cold ordinary start should use the current collection rather than the weak saved artist profile')
     assert.ok(tasteGroups.every(group=>ordinaryHead.some(t=>group.has(t.id))))
     assert.equal(fromPlaylist.results.length,20)
-    assert.ok(fromPlaylist.results.every(t=>!savedNames.has(t.title) && tasteGroups.some(group=>group.has(t.id))),
+    assert.ok(fromPlaylist.results.filter(t=>!t.personal).every(t=>!savedNames.has(t.title) && tasteGroups.some(group=>group.has(t.id))),
       'the ordinary queue must still use the same taste after the opening')
     const withLocal = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&limit=20&novelty=1&salt=42&local=0.25`, { signal: AbortSignal.timeout(6000) })).json()
-    assert.deepEqual(withLocal.results.filter(t=>t.source==='local').map(t=>t.songId),['LibraryFixture_near'],
+    assert.deepEqual(withLocal.results.filter(t=>!t.personal && t.source==='local').map(t=>t.songId),['LibraryFixture_near'],
       'allow sound-checked local discoveries but reject a local recording outside the same taste')
     const more = new URLSearchParams({limit:'12',novelty:'1',salt:'99',local:'0',online:'0',previous:JSON.stringify(['Fixture 1-8','Song 1-8'])})
     // Exhaust one direction entirely, but leave enough neighbours in the other.
@@ -248,7 +254,11 @@ test('first 20 use the imported taste even after a different listening history',
     const unavailable = new Set([...savedNames,...fromPlaylist.results.map(t=>t.title)])
     const available = ids[1].slice(8).filter((_,i)=>!unavailable.has(`Song 1-${i+8}`))
     assert.equal(nextBatch.results.length,Math.min(12,available.length))
-    assert.ok(nextBatch.results.every(t=>tasteGroups[1].has(t.id) && !unavailable.has(t.title)),
+    // Личные треки из плейлиста возвращаются в обычную волну отдельно;
+    // вкусовой добор проверяем по рекомендациям.
+    const nextRecommendations = nextBatch.results.filter(t=>!t.personal)
+    assert.ok(nextRecommendations.length > 0)
+    assert.ok(nextRecommendations.every(t=>tasteGroups[1].has(t.id) && !unavailable.has(t.title)),
       'top-up must use the remaining taste direction, not unrelated groups, saved tracks or queued tracks')
     for (let i=0;i<28;i++) more.append('exclude',`Fixture 1-${i}|Song 1-${i}`)
     const exhausted = await (await fetch(`http://127.0.0.1:${port}/wave?online=0&${more}`, { signal: AbortSignal.timeout(6000) })).json()
