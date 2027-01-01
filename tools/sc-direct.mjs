@@ -84,6 +84,20 @@ export function getScClientId({ fetchImpl = globalThis.fetch, timeoutMs = 8000, 
   return inflight
 }
 
+/**
+ * Обложка SoundCloud из API приходит как `…-large.jpg` — это 100×100 px.
+ * В плеере она растягивается на ~400 px и мылится, поэтому просим у CDN
+ * `t500x500`. Ссылки без известного размера оставляем как есть.
+ */
+export function scArtworkUrl(raw) {
+  const u = String(raw || '').trim()
+  if (!/^https?:\/\//i.test(u)) return ''
+  return u.replace(
+    /^(https?:\/\/[^/]+\/artworks-.+)-(?:large|badge|tiny|small|crop|mini|original|t\d+x\d+)(\.(?:jpe?g|png|webp))(\?.*)?$/i,
+    '$1-t500x500$2$3',
+  )
+}
+
 export function mapScCollection(collection, { splitScTitle } = {}) {
   const rows = []
   for (const t of Array.isArray(collection) ? collection : []) {
@@ -101,7 +115,9 @@ export function mapScCollection(collection, { splitScTitle } = {}) {
       // Исходный uploader: splitScTitle мог забрать имя артиста из названия,
       // и тогда канал — единственное место, где виден второй соавтор.
       uploader,
-      cover: String(t.artwork_url || t.user?.avatar_url || ''),
+      // Только обложка трека. Аватар загрузчика (user.avatar_url) — не обложка:
+      // при artwork_url=null он показывал в плеере случайное лицо с канала.
+      cover: scArtworkUrl(t.artwork_url),
       duration: Math.max(0, Math.round(Number(t.duration || 0) / 1000)),
       policy: String(t.policy || ''),
       explicit: 0,

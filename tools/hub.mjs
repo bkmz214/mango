@@ -8,7 +8,7 @@ import { cfg, DATA_DIR } from './config.mjs'
 import { ensureNavidromeLibrary } from './navidrome-library.mjs'
 import { readYmToken, verifyBySound } from './track-verify.mjs'
 import { checkDownloaded } from './import-gate.mjs'
-import { scSearchDirect, getScClientId } from './sc-direct.mjs'
+import { scSearchDirect, getScClientId, scArtworkUrl } from './sc-direct.mjs'
 import { nodeJsRuntimeArgs } from './node-runtime.mjs'
 import { publishTagged } from './import-art.mjs'
 import { startAndWaitScan } from './library-scan.mjs'
@@ -602,7 +602,7 @@ export async function scSearch(q, limit = 6, timeout = 45000) {
     url: j.url || '',
     title: parsed.title || rawTitle,
     artist: parsed.artist || uploader,
-    cover: (j.thumbnails && j.thumbnails.length ? j.thumbnails[j.thumbnails.length - 1].url : '') || '',
+    cover: scArtworkUrl(j.thumbnails && j.thumbnails.length ? j.thumbnails[j.thumbnails.length - 1].url : ''),
     duration: Math.round(j.duration || 0),
     explicit: 0,
     source: 'soundcloud',

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { resolveNodeExe, nodeJsRuntimeArgs } from './node-runtime.mjs'
-import { findScClientId, mapScCollection, getScClientId, scSearchDirect, resetScClientCache, scMatchTrack, scMatchSeed } from './sc-direct.mjs'
+import { findScClientId, mapScCollection, getScClientId, scSearchDirect, resetScClientCache, scMatchTrack, scMatchSeed, scArtworkUrl } from './sc-direct.mjs'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -26,6 +26,30 @@ test('resolveNodeExe: когда процесс и есть node — испол�
 test('findScClientId: находит 32-символьный client_id в JS-бандле SoundCloud', () => {
   assert.equal(findScClientId('x={client_id:"AbCdEfGhIjKlMnOpQrStUvWxYz012345",rest:1}'), 'AbCdEfGhIjKlMnOpQrStUvWxYz012345')
   assert.equal(findScClientId('no id here'), '')
+})
+
+test('scArtworkUrl: SoundCloud large (100×100) меняется на t500x500, чужие ссылки не трогаются', () => {
+  assert.equal(scArtworkUrl('https://i1.sndcdn.com/artworks-yo4V5y4rwz9x6nYr-zC0dcQ-large.jpg'),
+    'https://i1.sndcdn.com/artworks-yo4V5y4rwz9x6nYr-zC0dcQ-t500x500.jpg')
+  assert.equal(scArtworkUrl('https://i2.sndcdn.com/artworks-abc-badge.png?v=2'),
+    'https://i2.sndcdn.com/artworks-abc-t500x500.png?v=2')
+  assert.equal(scArtworkUrl('https://i1.sndcdn.com/artworks-abc-t500x500.jpg'),
+    'https://i1.sndcdn.com/artworks-abc-t500x500.jpg')
+  assert.equal(scArtworkUrl('https://i1.sndcdn.com/art.jpg'), 'https://i1.sndcdn.com/art.jpg')
+  assert.equal(scArtworkUrl(''), '')
+  assert.equal(scArtworkUrl(null), '')
+})
+
+test('mapScCollection: обложка трека апгрейдится, аватар загрузчика вместо обложки не подставляется', () => {
+  const rows = mapScCollection([
+    { id: 1, title: 'С обложкой', duration: 1000, permalink_url: 'https://soundcloud.com/a/1',
+      artwork_url: 'https://i1.sndcdn.com/artworks-AAA-large.jpg', user: { username: 'A', avatar_url: 'https://i1.sndcdn.com/avatars-A-large.jpg' } },
+    { id: 2, title: 'Без обложки', duration: 1000, permalink_url: 'https://soundcloud.com/a/2',
+      artwork_url: null, user: { username: 'A', avatar_url: 'https://i1.sndcdn.com/avatars-A-large.jpg' } },
+  ])
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].cover, 'https://i1.sndcdn.com/artworks-AAA-t500x500.jpg')
+  assert.equal(rows[1].cover, '', 'при null artwork_url не должен подставляться аватар')
 })
 
 test('scSearchDirect: прямой поиск через api-v2 без Python, с кэшем client_id и повтором при 401', async () => {
