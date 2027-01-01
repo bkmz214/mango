@@ -331,6 +331,47 @@ export function yandexOnlineWaveItem(track, seed, score) {
 }
 
 /**
+ * Сверка артиста SoundCloud с затравкой: имя должно быть в кредите
+ * (artist/uploader) или в фичеринге названия («Track (feat. X)»,
+ * «при уч. X»). Иначе поиск по «TommyMuzzic» приносит чужие ремиксы,
+ * где затравка лишь похожа по названию.
+ */
+export function scArtistMatches(seedName, track) {
+  const q = String(seedName || '').trim()
+  if (!q) return false
+  for (const a of [track && track.artist, track && track.uploader].filter(Boolean)) {
+    if (creditArtistMatches(q, a)) return true
+  }
+  const title = String((track && track.title) || '')
+  for (const m of title.matchAll(/[(\[]\s*(?:feat\.?|ft\.?|with|при\s+уч\.?)\s*([^)\]]+)[)\]]/gi)) {
+    if (creditArtistMatches(q, m[1])) return true
+  }
+  return false
+}
+
+/** Кандидат из SoundCloud: полный трек по permalink, играет через /sc-audio. */
+export function soundcloudOnlineWaveItem(track, seed, score) {
+  const id = String(track && track.id || '')
+  const url = String(track && track.url || '')
+  if (!/^sc:\d+$/.test(id) || !/^https?:\/\//i.test(url) || !track.title || !track.artist) return null
+  return {
+    id,
+    url,
+    title: track.title,
+    artist: track.artist,
+    album: '',
+    cover: track.cover || '',
+    duration: Number(track.duration) || 0,
+    source: 'soundcloud',
+    online: true,
+    via: seed.style ? 'style' : 'artist',
+    reason: seed.style ? 'стиль: ' + (seed.label || seed.value) : 'твой артист',
+    onlineScore: Math.round(score * 1000) / 1000,
+    seed: String(seed.value || ''),
+  }
+}
+
+/**
  * Отобрать онлайн-кандидатов из пула: без недавно слышанного, по одному треку
  * на точного артиста, не больше двух треков на ЛЮБОГО участника кредита
  * (включая соавторов: BNYX®, Billy Marchiafava, Sadfriendd больше двух раз
@@ -423,10 +464,53 @@ export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), h
 }
 
 /**
- * Каталожные треки — по готовности: уже закэшированные (0) впереди,
- * непроверенные (1) следом, треки с провалившимся прогревом (2) в конце.
- * Онлайн и локальные слоты остаются на местах; порядок внутри групп
- * сохраняется (стабильная сортировка).
+ * Размешать SoundCloud в первые target онлайн-слотов: первые `head` треков
+ * (быстрый Яндекс) не трогаем, дальше облако равномерно встаёт среди
+ * остальных, чтобы оно реально попадало в волну, а не оставалось в хвосте
+ * выдачи selectOnline (первые 18 слотов берутся с начала). Порядок внутри
+ * источников сохраняется; лишние треки дописываются в конец.
+ */
+export function interleaveOnlineSources(list, { head = 3, target = null, cloudShare = 0.3, cloudSource = 'soundcloud' } = {}) {
+  const rows = Array.isArray(list) ? list.slice() : []
+  if (rows.length < 2) return rows
+  const tgt = Math.max(1, Math.min(rows.length, Math.floor(Number(target) || rows.length)))
+  const h = Math.max(0, Math.min(tgt, Math.floor(Number(head) || 0)))
+  const headRows = []
+  const rest = []
+  for (const it of rows) {
+    if (headRows.length < h && !(it && it.source === cloudSource)) headRows.push(it)
+    else rest.push(it)
+  }
+  const cloud = rest.filter((it) => it && it.source === cloudSource)
+  if (!cloud.length) return rows
+  const main = rest.filter((it) => !(it && it.source === cloudSource))
+  if (!main.length) return rows
+  const slots = Math.max(0, tgt - h)
+  if (slots < 2) return rows
+  const wantCloud = Math.min(cloud.length, Math.max(1, Math.round(slots * Math.max(0, Math.min(1, Number(cloudShare) || 0)))))
+  let takeCloud = Math.min(wantCloud, slots)
+  let takeMain = Math.min(main.length, slots - takeCloud)
+  if (takeMain + takeCloud < slots) takeCloud = Math.min(cloud.length, slots - takeMain)
+  const n = takeMain + takeCloud
+  if (takeCloud < 1 || n < 2) return rows
+  if (n === takeCloud) return headRows.concat(cloud.slice(0, takeCloud), main.concat(cloud.slice(takeCloud)))
+  const cloudPos = new Set()
+  for (let i = 0; i < takeCloud; i += 1) cloudPos.add(Math.min(n - 1, Math.floor(((i + 0.5) * n) / takeCloud)))
+  if (cloudPos.size !== takeCloud) return rows
+  const bodyCloud = cloud.slice(0, takeCloud)
+  const bodyMain = main.slice(0, takeMain)
+  const body = []
+  let ci = 0, mi = 0
+  for (let pos = 0; pos < n; pos += 1) body.push(cloudPos.has(pos) ? bodyCloud[ci++] : bodyMain[mi++])
+  return headRows.concat(body, main.slice(takeMain), cloud.slice(takeCloud))
+}
+
+/**
+ * Cooldown артиста — мягкое правило «отдохнуть», а не запрет: после
+ * активного вечера под него попадают почти все любимые артисты, и онлайн-
+ * радио оставалось без единой песни. Если свежих кандидатов меньше minFresh,
+ * добиваем пул охлаждёнными (незнакомые треки тех же артистов — всё ещё новое;
+ * прослушанное за 14 дней отсеивает selectOnline).
  */
 /**
  * Cooldown артиста — мягкое правило «отдохнуть», а не запрет: после
@@ -445,6 +529,12 @@ export function relaxCooledOnline(list, isCooled, { minFresh = 16 } = {}) {
   return fresh.concat(cooled)
 }
 
+/**
+ * Каталожные треки — по готовности: уже закэшированные (0) впереди,
+ * непроверенные (1) следом, треки с провалившимся прогревом (2) в конце.
+ * Онлайн и локальные слоты остаются на местах; порядок внутри групп
+ * сохраняется (стабильная сортировка).
+ */
 export function orderCatalogByReadiness(list, levelOf) {
   const rows = Array.isArray(list) ? list.slice() : []
   if (typeof levelOf !== 'function') return rows

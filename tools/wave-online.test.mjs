@@ -4,6 +4,7 @@ import {
   buildTasteSeeds, onlineSignature, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem,
   yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineSlotPositions, onlineShare, splitArtistName, isHolidayTitle, canonicalArtist, yandexArtistMatches, creditArtistMatches,
   orderCatalogByReadiness, spreadCatalogInWave, isCatalogWaveRow, relaxCooledOnline,
+  scArtistMatches, soundcloudOnlineWaveItem, interleaveOnlineSources,
 } from './wave-online.mjs'
 
 const track = (id, artist, title, extra = {}) => ({
@@ -466,4 +467,44 @@ test('relaxCooledOnline: при нехватке свежих добирает �
   const onlyFresh = relaxCooledOnline(many, isCooled)
   assert.equal(onlyFresh.length, 17)
   assert.ok(onlyFresh.every((it) => !isCooled(it)), 'когда свежих достаточно, охлаждённые не нужны')
+})
+
+test('scArtistMatches: SoundCloud-трек проходит только если затравка в кредите или фичеринге', () => {
+  assert.equal(scArtistMatches('TommyMuzzic', { artist: 'TommyMuzzic', title: 'Starboy (TikTok Remix)' }), true)
+  assert.equal(scArtistMatches('Hardx', { artist: 'HARDX', title: 'ELECTROSOULS' }), true, 'регистр не важен')
+  assert.equal(scArtistMatches('Eightsight', { artist: 'DISIK', title: 'Общий карман (feat. BORODAAA, Rellikt & Eightsight)' }), true, 'фичеринг в названии')
+  assert.equal(scArtistMatches('Илья Содеролов', { artist: 'eightsight', title: 'Забытые Ключи (при Уч. Илья Содеролов)' }), true, '«при уч.» в названии')
+  assert.equal(scArtistMatches('TommyMuzzic', { artist: 'nisasydi', title: 'Animals X Starboy (Slowed to Perfection)' }), false, 'чужой ремикс без затравки в кредите')
+  assert.equal(scArtistMatches('TommyMuzzic', { artist: 'Someone', title: 'TommyMuzzic type beat' }), false, 'имя в названии без feat — не кредит')
+  assert.equal(scArtistMatches('', { artist: 'A', title: 'B' }), false)
+})
+
+test('soundcloudOnlineWaveItem: полный трек с url, id sc:…, длительностью и seed', () => {
+  const seed = { value: 'akkiemi', weight: 2, style: null }
+  const it = soundcloudOnlineWaveItem({ id: 'sc:2437061700', url: 'https://soundcloud.com/akkiemi/xyz', title: 'батальон эмо (slowed)', artist: 'akkiemi', cover: 'https://i1.sndcdn.com/a.jpg', duration: 118 }, seed, 1.8)
+  assert.deepEqual({ id: it.id, url: it.url, source: it.source, online: it.online, seed: it.seed, duration: it.duration, onlineScore: it.onlineScore }, {
+    id: 'sc:2437061700', url: 'https://soundcloud.com/akkiemi/xyz', source: 'soundcloud', online: true, seed: 'akkiemi', duration: 118, onlineScore: 1.8,
+  })
+  assert.equal(it.reason, 'твой артист')
+  assert.equal(soundcloudOnlineWaveItem({ id: 'sc:1', url: '' }, seed, 1), null)
+  assert.equal(soundcloudOnlineWaveItem({ id: 'yt:abc', url: 'https://x' }, seed, 1), null)
+})
+
+test('interleaveOnlineSources: SoundCloud равномерно попадает в первые слоты после Яндекса', () => {
+  const y = (i) => ({ id: 'ym:' + i + ':' + i, artist: 'Y' + i, title: 'T' + i, source: 'yandex' })
+  const s = (i) => ({ id: 'sc:' + i, artist: 'S' + i, title: 'C' + i, source: 'soundcloud' })
+  const list = [...Array.from({ length: 17 }, (_, i) => y(i)), ...Array.from({ length: 5 }, (_, i) => s(i))]
+  const out = interleaveOnlineSources(list, { head: 3, target: 18 })
+  assert.equal(out.length, 22, 'ничего не потеряно')
+  assert.deepEqual(out.slice(0, 3).map((x) => x.source), ['yandex', 'yandex', 'yandex'], 'первые три слота — быстрый Яндекс')
+  const first = out.slice(0, 18)
+  assert.equal(first.filter((x) => x.source === 'soundcloud').length, 5, 'весь SoundCloud внутри первых 18 онлайн-слотов')
+  assert.deepEqual(first.filter((x) => x.source === 'yandex').map((x) => x.id), list.slice(0, 13).map((x) => x.id), 'порядок Яндекса сохранён')
+  assert.deepEqual(first.filter((x) => x.source === 'soundcloud').map((x) => x.id), ['sc:0', 'sc:1', 'sc:2', 'sc:3', 'sc:4'], 'порядок SoundCloud сохранён')
+  assert.deepEqual(out.slice(18).map((x) => x.id), ['ym:13:13', 'ym:14:14', 'ym:15:15', 'ym:16:16'], 'лишние Яндекс-треки остались в хвосте')
+  assert.deepEqual(interleaveOnlineSources(list.filter((x) => x.source === 'yandex'), { head: 3, target: 18 }).map((x) => x.id), list.slice(0, 17).map((x) => x.id), 'без SoundCloud порядок не меняется')
+  // Если selectOnline поставил SoundCloud выше Яндекса, первые слоты всё равно занимает быстрый Яндекс.
+  const scFirst = interleaveOnlineSources([s(0), y(1), s(1), y(2), y(3), y(4), y(5)], { head: 2, target: 6 })
+  assert.deepEqual(scFirst.slice(0, 2).map((x) => x.source), ['yandex', 'yandex'])
+  assert.ok(scFirst.slice(2, 6).some((x) => x.source === 'soundcloud'), 'SoundCloud остаётся внутри целей')
 })

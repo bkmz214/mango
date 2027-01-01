@@ -1,4 +1,4 @@
-# Mango Music 2.3.19 — быстрый старт каталога и онлайн снова в начале волны
+# Mango Music 2.3.19 — SoundCloud в волне, онлайн вместо каталога, быстрый каталог
 
 Дата: 01.01.2027.
 
@@ -40,6 +40,10 @@
    месте панели (вокруг кнопок, прогресса, громкости) контекстное меню трека
    не открывалось: обработчик `onContextMenu` висел только на `.now`.
 
+5. **Волна держала каталог фоном и знала только Яндекс.** Даже когда онлайн-пул
+   полон, четверть очереди (6 из 24) занимали каталожные треки; SoundCloud в
+   проекте был только поиском и фолбэком `/yt-audio`, а не источником радио.
+
 ## Что изменено
 
 `tools/taste-guards.mjs`:
@@ -63,6 +67,19 @@
   если свежих (неохлаждённых) кандидатов меньше 16, пул добирается
   охлаждёнными (свежие идут первыми). Незнакомые треки любимых артистов —
   всё ещё новое, а прослушанное за 14 дней отсекает `selectOnline`.
+- **`scArtistMatches(seedName, track)`** — SoundCloud-выдача шумная, поэтому
+  трек берётся только если затравка реально в кредите (`artist`/`uploader`)
+  или в фичеринге названия (`feat.`, `ft.`, `with`, `при уч.`).
+- **`soundcloudOnlineWaveItem(track, seedInfo, score)`** — элемент волны
+  SoundCloud: `id:'sc:…'`, `url` (permalink, нужен фронту для `/sc-audio`),
+  `source:'soundcloud'`, `online:true`, `duration`, `cover`, `seed`,
+  `onlineScore`.
+- **`interleaveOnlineSources(list, { head: 3, target, cloudShare: 0.3 })`** —
+  первые `head` слотов занимает только Яндекс (быстрый поток), дальше
+  SoundCloud равномерно встраивается в первые `target` онлайн-слотов;
+  порядок внутри источников сохраняется, лишние треки уходят в хвост.
+  Если `selectOnline` поставил SC выше Яндекса, первые слоты всё равно
+  достаются Яндексу.
 
 `tools/hub-server.mjs`:
 - `isCooledArtist(cooldowns, item)` переведён на `isCooledArtistName` —
@@ -88,11 +105,45 @@
   `autoLangOk` + `!isRecentSkip` + `!tasteFilterBlocks` + `!isCooledArtist`
   использует `relaxCooledOnline(base, …)`: сначала свежие, при нехватке —
   охлаждённые.
+- **SoundCloud в волне.** `startOnlineRefresh` параллельно с Яндексом запускает
+  `scSearch(seed, 10, 5500)`; результат проходит `scSeedTracks` (только
+  `source==='soundcloud'`, id `sc:\d+`, http-url, не `SNIP`, длительность
+  ≥45 с, не праздничный трек, `scArtistMatches`, дедуп, до 10). Оценка
+  `scoreOnlineTrack(...) * 0.99`: при равной позиции Яндекс остаётся ведущим,
+  а SoundCloud во втором проходе обгоняет вторые треки Яндекса. В
+  `artistCache` добавлено поле `scTracks`, попадание в кэш тоже подмешивает SC.
+  iTunes-радио запускается только если не нашлось ни Яндекса, ни SoundCloud.
+- **`onlineWaveCandidates`**: `selectOnline` берёт `ceil(limit*ratio)+10`
+  кандидатов (запас для вторых треков Яндекса), затем
+  `interleaveOnlineSources(picked, { head: 3, target: ceil(limit*ratio) })`.
+- **`/wave` для готовой персональной волны**: `share = 1` (вместо 0.75) —
+  каталог теперь **только запас**, если онлайна (Яндекс + SoundCloud) не
+  хватило на `limit`. `pruneGuarded` не удаляет `online === true` по
+  cooldown: онлайн уже прошёл мягкий `relaxCooledOnline`, иначе после бленда
+  исчезали Яндекс/SoundCloud и оставался каталог.
+- **`scDownloadOnce` + `scDownload`**: один повтор через 250 мс с
+  `resetScClientCache()` (лечит разовый 502/устаревший `client_id`).
+  `scDownloading` вынесен на верхний уровень модуля рядом с `ytDownloading`
+  (раньше `warmScWave`-таймер падал `ReferenceError` и ронял хаб).
+- **`warmScWave(rows, max = 3)`**: после ответа `/wave` в фоне прогревает
+  первые 3 SoundCloud-трека через `ensureScFile` (600 + i*900 мс), чтобы к
+  моменту их включения файл уже лежал в кэше.
+- **`MANGO_SC_WAVE=0`**: отключает SoundCloud в `startOnlineRefresh`
+  (используется офлайн-фикстурами тестов, чтобы не запускался реальный
+  yt-dlp; в приложении флаг не задан).
 
 `tools/wave-online.test.mjs`, `tools/taste-guards.test.mjs`:
 - тесты на `orderCatalogByReadiness`, `spreadCatalogInWave`,
   `relaxCooledOnline`, соавторов в `skippedArtistCooldowns`,
   `artistCreditKeys` / `isCooledArtistName`.
+- тесты на `scArtistMatches`, `soundcloudOnlineWaveItem` и
+  `interleaveOnlineSources` (включая случай, когда `selectOnline` поставил
+  SoundCloud первым — первые слоты всё равно Яндекс).
+
+`tools/wave-seed-http.test.mjs`, `tools/wave-lab-http.test.mjs`:
+- офлайн-хабы фикстур получили `MANGO_SC_WAVE: '0'` — иначе новый
+  SC-поиск в harvest уходил в реальный yt-dlp/лог и тесты падали по
+  `ECONNRESET`/таймауту. Проверки языка/онлайн-добора не ослаблялись.
 
 `web/src/mango/App2.tsx`:
 - `onContextMenu={e => current && openCtx(e, current)}` добавлен на весь
@@ -105,82 +156,98 @@
 
 ## Замеры на изолированной копии живого профиля
 
-Копия `data` + кэш `yt` в `.tmp/live-319-test` (после теста удалена), отдельный
-`hub-server.mjs` на порту 4597, `EMBEDDER_URL=http://127.0.0.1:9`,
+Копия `data` + кэш `yt`/`sc` в `.tmp/live-319-test` (после теста удалена),
+отдельный `hub-server.mjs` на порту 4597, `EMBEDDER_URL=http://127.0.0.1:9`,
 `YT_WARM_MAX=0`, `YT_AUDIO_BUDGET=12000`; живые данные не менялись.
 `limit=24`, `novelty=0.3`.
 
 | Состояние | Состав | Время ответа `/wave` |
 |---|---|---|
-| До исправления (в тестовой копии, с новым cooldown соавторов, без fallback) | 21 каталог + 1 Яндекс, `onlineCount=1`, соседних каталожных пар **19** | 5,17 с (холодный пул), 1,44 с |
-| 2.3.19, первый запрос (пул собирается) | **17 Яндекс + 1 локальный + 5 каталог** (`n=23`), `onlineCount=18`, соседних каталожных пар **0** | 2,71 с |
-| 2.3.19, прогретый пул, `salt=424242` | 24 трека: **18 Яндекс + 5 каталог + 1 локальный**, `onlineCount=18`, соседних пар **0**, первый каталог — слот 4 | 0,60 с |
-| 2.3.19, прогретый пул, `salt=777001` | то же; первый каталог — слот 4 | 0,47 с |
-| 2.3.19, прогретый пул, `salt=99123` | то же; первый каталог — слот 4 | 0,56 с |
+| До правок 2.3.19 (жёсткий cooldown, без мягкого fallback) | 21 каталог + 1 Яндекс, `onlineCount=1`, соседних каталожных пар **19** | 5,17 с (холодный пул) |
+| 2.3.19, первый запрос после старта хаба (SC-урожай ещё собирается) | 24 трека: **18 Яндекс + 6 каталог**, `onlineCount=18`, соседних пар **0** | 3,1–3,8 с |
+| 2.3.19, прогретый пул, `salt=777001` | 24 трека: **18 Яндекс + 6 SoundCloud**, каталога **0**, `onlineCount=24` | 0,5–0,9 с |
+| 2.3.19, прогретый пул, `salt=424242` | 24 трека: **18 Яндекс + 6 SoundCloud**, каталога **0**, `onlineCount=24` | 0,5–1,8 с |
 
-Порядок источников в прогретой волне (salt 777001):
-`Y Y Y Y C Y Y Y C L Y Y Y C Y Y Y C Y Y Y C Y Y` — 5 каталожных слотов
-разведены по 4, 9, 13, 17, 21, ни одного соседнего; локальный слот встал
-на 10-е место, порядок онлайна сохранён.
+Порядок источников в прогретой волне (пример): `Y Y Y Y S Y Y S Y Y Y S Y Y Y S Y Y S Y Y Y Y S` —
+первые слоты занимает быстрый Яндекс, SoundCloud равномерно подмешан дальше
+(6 из 24), каталожных слотов нет вовсе: каталог подключается только если
+онлайна не хватило на `limit`. Холодный первый запрос успевает до
+завершения SC-урожая, поэтому в нём 18 Яндекс + 6 каталога; на прогретом
+пуле состав стабильно 18 + 6.
 
-Замечание: в копии профиля онлайн-пул холодный и собирается 17 затравками,
-поэтому 17–18 яндекс-слотов; на прогретом живом пуле состав будет 18/6
-(доля 0.75) при том же равномерном разведении каталога.
+SoundCloud-воспроизведение (`/sc-audio?u=<permalink>`):
+- холодный `Range: bytes=0-2047` — **206 `audio/mp4`** за **7,9 с**
+  (yt-dlp качает HLS-поток целиком; прямой API SoundCloud отдаёт только HLS,
+  progressive-транскодинга нет);
+- повторный запрос того же трека — **206 за 6 мс** (файл уже в кэше);
+- до добавления повтора первый холодный запуск давал 502 за 1,5 с (устаревший
+  `client_id`/разовый сбой HLS), теперь `scDownload` повторяет один раз со
+  свежим `client_id` и отдаёт 206;
+- `warmScWave` прогревает первые 3 SC-трека волны, поэтому ранние SC-слоты
+  обычно уже в кэше к моменту включения.
 
-## Прочие источники (ВК и другие) — разведка
+## Spotify — разведка и следующий этап
 
-- **ВКонтакте.** Установленный `yt-dlp 2026.10.26` (`C:/ffmpeg/bin/yt-dlp.exe`)
-  имеет только `vk`, `vk:uservideos`, `vk:wallpost` — это видео и посты, а не
-  музыкальный каталог. ВК-аудио закрыто: нужен токен/логин пользователя и
-  неофициальные методы; в проект его подключать без согласия пользователя и
-  проверенного способа нельзя.
-- **SoundCloud** уже есть в проекте: `scSearch` (прямой API + fallback yt-dlp)
-  используется в поиске и как фолбэк `/yt-audio`; `sc-audio` отдаёт полный
-  файл. В волну как радио-источник по затравкам он пока не входит — это
-  главный кандидат на 2.3.20 (жанр phonk/hardtekk/slowed богат ремиксами,
-  slowed-версиями и андеграундом).
-- **YouTube** уже используется как основной фолбэк каталога и фолбэк для
-  iTunes-треков (`yt-audio`), а `ytSearch` есть в `hub.mjs`; как отдельный
-  онлайн-источник волны (поиск по артисту) он не подключён и добавляет
-  задержку/бот-чек.
-- **iTunes / Deezer** в проекте дают только 30-секундные превью (полный звук
-  для них берётся через YouTube); как полноценный источник полных треков не
-  подходят.
-- **Вывод:** без ВК расширять онлайн можно SoundCloud-радио (поиск по
-  затравкам → `sc-audio`) и YouTube-поиском для артистов, которых нет в
-  Яндексе. Это следующий этап (2.3.20), в 2.3.19 не входит.
+В 2.3.19 Spotify **не подключён**: без авторизации/ключей Web API закрыт
+(`api.spotify.com/v1/playlists/…` → 401), а полный звук Spotify защищён DRM
+(прямого аудиопотока нет). Проверено с хоста в РФ: публичный embed
+`open.spotify.com/embed/playlist/<id>` отвечает HTTP 200, но
+`pageProps.status=451` (geo-block), треклиста нет; `open.spotify.com/oembed`
+даёт только название/обложку/iframe, без треков и превью. `get_access_token`
+/ `api/token` без аккаунта не работают (403/400). Превью-URL `p.scdn.co`
+(30-секундные MP3 96 kbps) играют, но вне РФ их неоткуда получить; обложки
+`i.scdn.co` из РФ дают TCP reset. Вне РФ embed-снимок отдаёт до 50 треков
+плейлиста, у 49 из 50 есть `audioPreview.url` — то есть импорт публичных
+плейлистов Spotify возможен только вне РФ (или через прокси/VPN), а лайки и
+приватные плейлисты — только через OAuth пользователя.
+
+Что уже подготовлено отдельным модулем (в 2.3.19 не подключён к UI и волне):
+- `tools/spotify.mjs` — без секретов, сеть только через инжектируемый
+  `fetchImpl`: `parseSpotifyUrl`, `parseSpotifyEmbed`, `fetchSpotifyEmbed`,
+  `fetchSpotifyOembed`, `fetchSpotifyPlaylist`, `selectSpotifyTracks`,
+  `parseSpotifyApiPlaylist`, `parseSpotifyApiSavedTracks`, `toCatalogTracks`,
+  `spotifyTrackQueries`, `resolveSpotifyFullSound`, `SPOTIFY_CAPABILITIES`.
+  При geo-block бросает `SpotifyError('geo-blocked', {status:451, meta})`.
+- `tools/spotify.test.mjs` — 15 офлайн-тестов на фикстурах, **15 pass**.
+- План подключения (импорт по ссылке в онбординге/приложении, generic-merge
+  в каталог-плейлисты, полный звук через поиск SoundCloud/YouTube) —
+  `.tmp/spotify-integration.md`. Spotify как источник волны с полноценным
+  звуком невозможен; 30-секундные превью в волну не включаем.
 
 ## Проверки
 
 - `node --check tools/hub-server.mjs tools/wave-online.mjs tools/taste-guards.mjs` — ок.
 - Целевые: `node --test tools/wave-online.test.mjs tools/taste-guards.test.mjs
-  tools/yt-hybrid.test.mjs` — **79 pass, 0 fail**.
+  tools/yt-hybrid.test.mjs` — **82 pass, 0 fail**.
 - Полный бэкенд: `node --test --test-concurrency=2 tools/*.test.mjs` —
-  **1751 тест, 1736 pass, 15 skip, 0 fail**, `EXIT=0` (лог
-  `.tmp/full-backend-tests-2.3.19.out`, длительность ~81 с).
+  **1754 теста, 1739 pass, 15 skip, 0 fail**, `EXIT=0` (лог
+  `.tmp/full-backend-tests-2.3.19c.out`, длительность ~77 с).
 - Фронтенд: `node node_modules/vitest/vitest.mjs run src/mango/playback.test.tsx
   src/mango/search.test.tsx` — **2 файла, 165 тестов, 165 pass, 0 fail**
   (`playback.test.tsx` — 127, включая новый тест ПКМ в плеере).
 - Волна на изолированной копии профиля: см. таблицу выше, 3 соли, 0 соседних
-  каталожных пар, 17–18 яндекс-слотов.
-- Отладочные логи `MANGO_ONLINE_DEBUG` из `hub-server.mjs` удалены.
+  каталожных пар, 18 Яндекс + 6 SoundCloud на прогретом пуле, каталога 0.
+- Отладочные логи `MANGO_WAVE_DEBUG`/`wave-debug` из `hub-server.mjs` и
+  `wave-online.mjs` удалены.
 - Копия `.tmp/live-319-test` (включая копию токена) удалена; порт 4597 закрыт.
 
 ## Сборка 2.3.19
 
-- `node tools/build-hub-exe.mjs` — `build/mango-hub.exe` 97 МБ, встроенная
-  проверка: `/health ok`, `/stations — 46 станций`, `/wave — трек выдан`;
-  SHA-256 `1176BF02F8E9EE2ECB86249C620D216B57CDE6287F3A2A6FDF75F62DE9787124`.
-  Хэш совпадает с `web/src-tauri/target/release/mango-hub.exe` (тот же файл).
-- Tauri-сборка из `web`: `Mango Music_2.3.19_x64-setup.exe` (217 648 494 байт,
+- `node tools/build-hub-exe.mjs` — `build/mango-hub.exe` 101 509 448 байт,
+  встроенная проверка: `/health ok`, `/stations — 46 станций`, `/wave — трек выдан`;
+  SHA-256 `8719A0BF9FD6CC52B31BAC5C6930CE4CA805FD79CBB465E0CAE564679AE1D707`,
+  совпадает с `web/src-tauri/target/release/mango-hub.exe`.
+- Tauri-сборка из `web`: `Mango Music_2.3.19_x64-setup.exe` (217 648 088 байт,
   FileVersion и ProductVersion `2.3.19`), SHA-256
-  `59E09C04ED046CAD8AF95EC33473385DF1EB85BBC03CDC06F8D0A09481297283`;
+  `1C8F91F5CF44367D27E55D9097A33ED11457613C1AA3694657F7CAA58FCFABF7`;
   `mango-music.exe` (15 453 184 байт, ProductVersion `2.3.19`), SHA-256
-  `03C7F11BE9D567EAED34038A463277AB0E3944B434385D01AAABC73C84B359CB`.
+  `0B1587ECC6EAF6DF6A0B1BC233237A9E721E9C7B7C87065C0E5510C3A4F71ECF`.
   Сборка завершилась с `EXIT=1` только на шаге подписи (нет
   `TAURI_SIGNING_PRIVATE_KEY` — ожидаемо, подпись делает пользователь через
   `Sign-Mango.cmd`).
 - Релизная папка:
   `C:/Users/bkmz214/Desktop/deep/mango-release-2.3.19/` —
-  `Mango-Music_2.3.19_x64-setup.exe`, `MangoMusic.exe`, `Release-Notes.md`,
-  `Sign-Mango.cmd` (1076 байт, CRLF; проверяет SHA-256 и версию 2.3.19).
+  `Mango-Music_2.3.19_x64-setup.exe` (новый установщик с SoundCloud),
+  `MangoMusic.exe`, `Release-Notes.md`, `Sign-Mango.cmd` (обновлён под
+  новый SHA-256 установщика; версия 2.3.19). Старые файлы и хэши заменены.
+

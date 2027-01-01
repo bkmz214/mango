@@ -130,6 +130,7 @@ async function withLabHub(t, fn) {
       MANGO_AUDIO_CACHE: path.join(root, 'audio'), MANGO_LIBRARY: path.join(root, 'library'),
       MANGO_STAGING: path.join(root, 'staging'), YT_WARM_MAX: '0', GROW_CAP: '1', YTDLP_TIMEOUT: '1',
       WAVE_CATALOG_MIN: '10', EMBEDDER_URL: 'http://127.0.0.1:9', MANGO_PLAYLIST_WARM: '',
+      MANGO_SC_WAVE: '0',
     },
   })
   const ended = once(child, 'close')

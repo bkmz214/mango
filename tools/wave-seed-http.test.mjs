@@ -116,6 +116,7 @@ async function withFixtureHub(t, fn, opts = {}) {
       MANGO_STAGING: path.join(root, 'staging'), YT_WARM_MAX: '0', GROW_CAP: '1', YTDLP_TIMEOUT: '1',
       WAVE_CATALOG_MIN: '10', EMBEDDER_URL: opts.embedderUrl || 'http://127.0.0.1:9',
       MANGO_PLAYLIST_WARM: opts.playlistWarm ? '1' : '',
+      MANGO_SC_WAVE: '0',
     },
   })
   const ended = once(child, 'close')

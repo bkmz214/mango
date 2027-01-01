@@ -16,7 +16,7 @@ import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, hasYmRecording, scanLibrary, scSearch, ytSearch, ymAuthCheck, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { buildYandexTasteEvents, emptyYandexTaste, fetchYandexTaste, readYandexTaste, writeYandexTaste, yandexTasteStats } from './yandex-taste.mjs'
 import { nodeJsRuntimeArgs } from './node-runtime.mjs'
-import { getScClientId, scYtDlpArgs, scMatchTrack, scMatchSeed } from './sc-direct.mjs'
+import { getScClientId, scYtDlpArgs, scMatchTrack, scMatchSeed, resetScClientCache } from './sc-direct.mjs'
 import { createTransfer, selectTracks } from './ym-transfer.mjs'
 import { fetchAudsetLyrics } from './audset-lyrics.mjs'
 import { resolveDownloadRequest, downloadYmWithFallback } from './download-request.mjs'
@@ -70,7 +70,7 @@ import { createUnplayableStore } from './unplayable-wave.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto, deferSkipped } from './wave-local.mjs'
 import { backfillGenreTags, styleAnchors, styleTagForGenre } from './genre-styles.mjs'
-import { buildTasteSeeds, canonicalArtist, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare, isHolidayTitle, yandexArtistMatches, orderCatalogByReadiness, spreadCatalogInWave, relaxCooledOnline } from './wave-online.mjs'
+import { buildTasteSeeds, canonicalArtist, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare, isHolidayTitle, yandexArtistMatches, orderCatalogByReadiness, spreadCatalogInWave, relaxCooledOnline, scArtistMatches, soundcloudOnlineWaveItem, interleaveOnlineSources } from './wave-online.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
 import { buildWaveLadder } from './wave-ladder.mjs'
@@ -250,6 +250,7 @@ function sniffImage(buf) {
 // состояние yt-кэша должно жить между запросами, а не создаваться на каждый
 const ytWarming = new Map() // key -> promise: /yt-audio ждёт прогрев, а не отвечает 503
 const ytDownloading = new Map()
+const scDownloading = (globalThis.__scDownloading ||= new Map())
 // Какие файлы кэша уже меряем на громкость: без этого каждый запрос /yt-gain
 // запускал бы свой ffmpeg на тот же трек.
 const ytGainMeasuring = new Map()
@@ -5137,6 +5138,31 @@ async function yandexSeedTracks(name) {
 }
 
 
+/**
+ * Треки артиста из SoundCloud для онлайн-пула: полный звук через /sc-audio.
+ * Поиск SC шумный (ремиксы чужих каналов, короткие сниппеты), поэтому
+ * оставляем только треки, где затравка реально указана в кредите, и не
+ * короче 45 секунд.
+ */
+function scSeedTracks(name, rows) {
+  const out = []
+  const seen = new Set()
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || r.source !== 'soundcloud' || !/^sc:\d+$/.test(String(r.id || '')) || !/^https?:\/\//i.test(String(r.url || ''))) continue
+    if (r.policy === 'SNIP') continue
+    const dur = Number(r.duration) || 0
+    if (dur < 45) continue
+    if (!r.title || !r.artist || isHolidayTitle(r.title)) continue
+    if (!scArtistMatches(name, r)) continue
+    const id = String(r.id)
+    if (seen.has(id)) continue
+    seen.add(id)
+    out.push(r)
+    if (out.length >= 10) break
+  }
+  return out
+}
+
 /** Популярные артисты стиля в каталоге — запасные опоры, если курируемых нет. */
 function topArtistsByTag(db, tag, n = 4) {
   try {
@@ -5273,12 +5299,24 @@ function startOnlineRefresh(db, sig, seeds, gen) {
           put({ ...onlineWaveItem(e, seedInfo, scoreOnlineTrack(e, seed)), fallback: true })
         }
       }
+      const addSoundCloud = (seed, tracks) => {
+        const seedInfo = seedInfoOf(seed)
+        for (let si = 0; si < (tracks || []).length; si += 1) {
+          if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
+          // 0.99: при равной позиции первый трек Яндекса (быстрый поток)
+          // остаётся ведущим, а SoundCloud во втором проходе обгоняет вторые
+          // треки Яндекса и добавляет ремиксы/slowed-версии в волну.
+          const item = soundcloudOnlineWaveItem(tracks[si], seedInfo, scoreOnlineTrack({ via: 'artist', position: si }, seed) * 0.99)
+          if (item) put(item)
+        }
+      }
       const harvest = async (seed) => {
         if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
         const cacheKey = String(seed.value).toLowerCase()
         let entry = ONLINE.artistCache.get(cacheKey)
         if (entry && Date.now() - entry.at <= ONLINE_TTL) {
           addYandex(seed, entry.ymTracks)
+          addSoundCloud(seed, entry.scTracks)
           addRadio(seed, entry.tracks)
           return
         }
@@ -5293,12 +5331,25 @@ function startOnlineRefresh(db, sig, seeds, gen) {
         // открываются. iTunes-радио — только запасной вариант для артистов,
         // которых Яндекс не нашёл (или когда токена нет): его треки получают
         // fallback и выбираются лишь после всех яндексовских.
+        // SoundCloud ищем параллельно с Яндексом: он даёт то, чего в Яндексе
+        // нет (ремиксы, slowed/sped-версии, андеграунд), но не должен
+        // задерживать первый урожай Яндекса.
+        // MANGO_SC_WAVE=0 отключает SoundCloud в волне: офлайн-фикстуры
+        // подменяют только те хосты, что им нужны, а scSearch умеет
+        // проваливаться в yt-dlp (реальная сеть/процесс) и тогда тормозит
+        // весь урожай. В обычном приложении флаг не задан — SC включён.
+        const scPromise = process.env.MANGO_SC_WAVE === '0'
+          ? Promise.resolve([])
+          : within(scSearch(seed.value, 10, 5500), 5500)
         const ymTracks = await yandexSeedTracks(seed.value).catch(() => [])
         if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
         addYandex(seed, ymTracks)
-        const radio = ymTracks.length ? [] : await within(fetchArtistRadio(seed.value, deps), 4500).catch(() => [])
+        const scRows = scSeedTracks(seed.value, await scPromise)
         if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
-        entry = { at: Date.now(), tracks: radio || [], ymTracks: ymTracks || [] }
+        addSoundCloud(seed, scRows)
+        const radio = (ymTracks.length || scRows.length) ? [] : await within(fetchArtistRadio(seed.value, deps), 4500).catch(() => [])
+        if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
+        entry = { at: Date.now(), tracks: radio || [], ymTracks: ymTracks || [], scTracks: scRows }
         ONLINE.artistCache.set(cacheKey, entry)
         while (ONLINE.artistCache.size > 400) ONLINE.artistCache.delete(ONLINE.artistCache.keys().next().value)
         addRadio(seed, entry.tracks)
@@ -5399,7 +5450,16 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
   }
   if (ONLINE.gen !== gen || !ONLINE.pool.size) return []
   const cleaned = clean ? clean([...ONLINE.pool.values()]) : [...ONLINE.pool.values()]
-  return selectOnline(cleaned, { limit: Math.max(Math.ceil(limit * ratio) + 4, 6), events, skipKeys, salt })
+  // Запас +10 (а не +4): помимо первых 24 онлайн-слотов нужно ещё несколько
+  // вторых треков Яндекса, чтобы подмешать SoundCloud и не отдавать ему
+  // больше ~четверти волны из-за соли/шума.
+  const picked = selectOnline(cleaned, { limit: Math.max(Math.ceil(limit * ratio) + 10, 10), events, skipKeys, salt })
+  // Первые 3 слота оставляем быстрому Яндексу, дальше SoundCloud равномерно
+  // подмешивается в онлайн-слоты (target = сколько онлайн берёт волна), иначе
+  // выдача selectOnline отдавала бы в первые 18 слотов почти только Яндекс.
+  const wanted = Math.min(picked.length, Math.max(1, Math.ceil(limit * ratio)))
+  const mixed = interleaveOnlineSources(picked, { head: 3, target: wanted })
+  return mixed
 }
 
 // --- Тренды: «популярно прямо сейчас» ---------------------------------------
@@ -7789,16 +7849,14 @@ if (url.pathname === '/wave') {
           // каталога: без этого сид вне каталога получал только 5 тыс. чужих треков.
           const seedTaste = seedOnline ? onlineSeedsForSeed(seedArtist) : null
           const weakTaste = onboarding || !(ladder.meta && ladder.meta.ready)
-          // У готовой персональной волны онлайн (Яндекс + iTunes) занимает
-          // первые 3/4 очереди: по одному-два трека с каждой любимой затравки,
-          // сверенных по артисту. Остаток (6 из 24) — каталог, отранжированный
-          // эмбеддингами по вкусу: он даёт разнообразие и «соседние» жанры,
-          // а не только тех, кого уже лайкали. Онлайн идёт с первого слота,
-          // поэтому первые треки гарантированно играют; редкий сбой каталога
-          // в хвосте плеер пропускает сам и хаб помечает трек на 24 ч.
+          // У готовой персональной волны онлайн (Яндекс + SoundCloud) занимает
+          // всю очередь, а каталог — только запас: добивает, если онлайна
+          // не хватило на limit. 2.3.18–2.3.19 держали фиксированные 18/24
+          // онлайна и 6/24 каталога — каталожные шли фоном даже когда пул
+          // полон; теперь они подключаются лишь как страховка.
           const share = seedOnline ? 0.3
             : (weakTaste ? Math.max(0.6, onlineShare(onboarding))
-              : (personal && !onboarding ? 0.75 : onlineShare(onboarding)))
+              : (personal && !onboarding ? 1 : onlineShare(onboarding)))
           const skipKeys = new Set(waveList.map((r) => trackKey(r.artist, r.title)))
           if (excluded) {
             for (const k of excluded) {
@@ -7889,7 +7947,11 @@ if (url.pathname === '/wave') {
         if (ok.length >= Math.min(limit, 6)) out = ok
       }
       if (cooldown.size) {
-        const ok = out.filter((it) => !isCooledArtist(cooldown, it))
+        // Онлайн-пул уже прошёл cooldown в cleanOnline по мягкому правилу
+        // relaxCooledOnline; повторно выкидывать его здесь нельзя — иначе
+        // после бленда охлаждённые любимые артисты (весь Яндекс/SC) исчезали
+        // из волны, а оставался один каталог.
+        const ok = out.filter((it) => (it && it.online === true) || !isCooledArtist(cooldown, it))
         if (ok.length >= Math.min(limit, 6)) out = ok
       }
       return out
@@ -7997,6 +8059,7 @@ if (url.pathname === '/wave') {
       const warmable = onboarding ? results.filter(t => t.ytId || /^yt:[A-Za-z0-9_-]{11}$/.test(t.id)) : results
       try { warmYtFiles(warmable.slice(0, YT_WARM_MAX), url.searchParams.get('quality') === 'eco' ? 'eco' : 'high') } catch { /* прогрев — не повод падать */ }
     }
+    try { warmScWave(results) } catch { /* прогрев SoundCloud — не повод падать */ }
     return json(res, 200, {
       results,
       waveId,
@@ -8227,8 +8290,6 @@ if (url.pathname === '/yt-prepare') {
 // одного источника. Поэтому качаем трек в кэш и отдаём файл: первый запуск
 // ~3–8 с, второй — мгновенно, плюс появляется офлайн-копия. Потолок и
 // вытеснение — тот же LRU, что у yt-кэша.
-const scDownloading = (globalThis.__scDownloading ||= new Map())
-
 /**
  * Фолбэк «YouTube недоступен → SoundCloud».
  *
@@ -8313,6 +8374,25 @@ function ensureScFile(trackUrl) {
   return job
 }
 
+/**
+ * Фоновый прогрев первых SoundCloud-треков волны: /sc-audio сначала качает
+ * файл целиком (yt-dlp), поэтому к тому моменту, как до трека дойдёт очередь,
+ * он уже лежит в кэше. Первые 3 слота — Яндекс, так что времени хватает;
+ * ensureScFile сам дедуплицирует одновременные загрузки.
+ */
+function warmScWave(rows, max = 3) {
+  const urls = []
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || r.source !== 'soundcloud' || !/^https?:\/\//i.test(String(r.url || ''))) continue
+    if (urls.includes(r.url)) continue
+    urls.push(String(r.url))
+    if (urls.length >= max) break
+  }
+  urls.forEach((u, i) => {
+    setTimeout(() => { ensureScFile(u).catch(() => {}) }, 600 + i * 900)
+  })
+}
+
 const scClipJobs = (globalThis.__scClipJobs ||= new Map())
 function scClipFile(trackUrl, seconds) {
   return scCacheFile(trackUrl).replace(/\.m4a$/, '.clip' + seconds + '.m4a')
@@ -8348,10 +8428,9 @@ async function ensureScClip(trackUrl, seconds) {
   return job
 }
 
-async function scDownload(trackUrl, file) {
+function scDownloadOnce(trackUrl, file) {
   // Без client_id yt-dlp падает на SoundCloud с «Unable to extract client id».
-  const cid = await getScClientId({ timeoutMs: 4000 }).catch(() => '')
-  return new Promise((resolve, reject) => {
+  return getScClientId({ timeoutMs: 4000 }).catch(() => '').then((cid) => new Promise((resolve, reject) => {
     const tmp = file.replace(/\.m4a$/, '.part.m4a')
     execFile(pyBin(), ['-m', 'yt_dlp', '--no-warnings', '--no-playlist',
       ...nodeJsRuntimeArgs(), ...scYtDlpArgs(cid),
@@ -8366,7 +8445,20 @@ async function scDownload(trackUrl, file) {
           resolve(file)
         } catch (e) { reject(e) }
       })
-  })
+  }))
+}
+
+async function scDownload(trackUrl, file) {
+  try {
+    return await scDownloadOnce(trackUrl, file)
+  } catch (e) {
+    // SoundCloud/yt-dlp иногда падает на первом запуске (устаревший client_id,
+    // разовый 403/обрыв HLS). Один повтор со свежим client_id спасает трек
+    // волны от 502 на старте.
+    await new Promise((r) => setTimeout(r, 250))
+    try { resetScClientCache({}) } catch { /* best effort */ }
+    return scDownloadOnce(trackUrl, file)
+  }
 }
 
 /**
