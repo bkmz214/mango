@@ -70,7 +70,7 @@ import { createUnplayableStore } from './unplayable-wave.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto, deferSkipped } from './wave-local.mjs'
 import { backfillGenreTags, styleAnchors, styleTagForGenre } from './genre-styles.mjs'
-import { buildTasteSeeds, canonicalArtist, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare, isHolidayTitle } from './wave-online.mjs'
+import { buildTasteSeeds, canonicalArtist, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare, isHolidayTitle, yandexArtistMatches } from './wave-online.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
 import { buildWaveLadder } from './wave-ladder.mjs'
@@ -5089,8 +5089,21 @@ async function yandexSeedTracks(name) {
   if (hit && Date.now() - hit.at <= ONLINE_TTL) return hit.tracks
   let rows = []
   try { rows = await within(ymSearch(name, 25), 2500) || [] } catch { rows = [] }
-  const tracks = rows.filter(r => r && /^ym:\d+:\d*$/.test(String(r.id || '')) && r.title && r.artist &&
-    Number(r.duration) > 30 && !isHolidayTitle(r.title))
+  // Только треки, где затравка реально указана среди исполнителей: поиск
+  // Яндекса по имени цепляет совпадения по названию и чужим однофамильцам
+  // («Samik» → Cheikh Adda — Samik Ayniya (Live), «Flame Runner» → Eru Flow
+  // Flame — Blade Runner). Такие треки — мусор в волне, а не «твой артист».
+  const seen = new Set()
+  const tracks = []
+  for (const r of rows) {
+    if (!r || !/^ym:\d+:\d*$/.test(String(r.id || '')) || !r.title || !r.artist) continue
+    if (!(Number(r.duration) > 30) || isHolidayTitle(r.title)) continue
+    if (!yandexArtistMatches(name, r.artist)) continue
+    const id = String(r.id)
+    if (seen.has(id)) continue
+    seen.add(id)
+    tracks.push(r)
+  }
   ONLINE.ymArtistCache.set(key, { at: Date.now(), tracks })
   while (ONLINE.ymArtistCache.size > 400) ONLINE.ymArtistCache.delete(ONLINE.ymArtistCache.keys().next().value)
   return tracks
@@ -5116,7 +5129,7 @@ function onlineSeedsForTaste(db, events, choice) {
   const addArtist = (name, weight, source, style) => {
     const value = canonicalArtist(name)
     const key = String(value || '').trim().toLowerCase()
-    if (!key || seen.has(key) || out.length >= 14) return
+    if (!key || seen.has(key) || out.length >= 28) return
     seen.add(key)
     out.push({ kind: 'artist', value: String(value).trim(), weight, source, style: style || null })
   }
@@ -5178,6 +5191,11 @@ async function onlineRelatedArtists(name) {
  */
 function startOnlineRefresh(db, sig, seeds, gen) {
   if (ONLINE.running && ONLINE.runningGen === gen) return
+  // Прогон по этому набору затравок уже завершён: не перезапускаем его на
+  // каждый запрос волны. Повторный прогон заново тасует ограниченный пул
+  // (одни и те же треки вытесняют друг друга), и один и тот же salt начинал
+  // выдавать разные треки. Перезапуск — только при смене вкуса или по TTL.
+  if (ONLINE.doneGen === gen && ONLINE.sig === sig && Date.now() - (ONLINE.doneAt || 0) < ONLINE_TTL) return
   // Пул привязан к поколению: если вкус сменился, старый прогон дописывает
   // в свой (уже отвязанный) словарь и не может загрязнить новый.
   const pool = ONLINE.pool
@@ -5190,121 +5208,97 @@ function startOnlineRefresh(db, sig, seeds, gen) {
           known.add(trackKey(r.artist, r.title))
         }
       } catch { /* каталог без векторов — просто не сверяем */ }
-      // Быстрый первый урожай: сразу радио артиста (свои + похожие), а не
-      // только свои треки. Иначе пул из 8 треков одного артиста насыщался
-      // мгновенно, selectOnline оставлял один трек (лимит на артиста), и
-      // волна по сиду вне каталога получала 5% онлайна вместо 20–30%.
-      const fastSeeds = seeds.slice(0, 8)
-      await Promise.all(fastSeeds.map(async (seed, idx) => {
-        if (idx > 0) await new Promise((r) => setTimeout(r, idx * 140))
+      const seedInfoOf = (seed) => ({
+        value: seed.value,
+        weight: seed.weight,
+        style: seed.style,
+        label: seed.style ? tagLabel(seed.style) : seed.value,
+      })
+      const put = (item) => {
+        if (!item) return
+        const key = trackKey(item.artist, item.title)
+        if (known.has(key)) return
+        const prev = pool.get(key)
+        if (prev) {
+          // При равной оценке выбор детерминированный: Яндекс важнее iTunes
+          // (полный трек против превью), дальше — имя затравки.
+          const a = item, b = prev
+          const srcA = a.source === 'yandex' ? 0 : 1, srcB = b.source === 'yandex' ? 0 : 1
+          const notBetter = a.onlineScore < b.onlineScore ||
+            (a.onlineScore === b.onlineScore && (srcA > srcB || (srcA === srcB && String(a.seed || '') >= String(b.seed || ''))))
+          if (notBetter) return
+        }
+        pool.set(key, item)
+        while (pool.size > 480) pool.delete(pool.keys().next().value)
+      }
+      const addYandex = (seed, tracks) => {
+        const seedInfo = seedInfoOf(seed)
+        for (let yi = 0; yi < (tracks || []).length; yi += 1) {
+          if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
+          const t = tracks[yi]
+          put(yandexOnlineWaveItem(t, seedInfo, scoreOnlineTrack({ via: 'artist', position: yi }, seed)))
+        }
+      }
+      const addRadio = (seed, tracks) => {
+        const seedInfo = seedInfoOf(seed)
+        for (const e of tracks || []) {
+          if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
+          put({ ...onlineWaveItem(e, seedInfo, scoreOnlineTrack(e, seed)), fallback: true })
+        }
+      }
+      const harvest = async (seed) => {
         if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
         const cacheKey = String(seed.value).toLowerCase()
         let entry = ONLINE.artistCache.get(cacheKey)
-        if (!entry || Date.now() - entry.at > ONLINE_TTL) {
-          const deps = {
-            itunesSearch: (q, lim) => within(itunesSearch(q, lim), 3500),
-            relatedArtists: (name) => within(onlineRelatedArtists(name), 2500),
-          }
-          const [radio, ymTracks] = await Promise.all([
-            within(fetchArtistRadio(seed.value, deps), 4500).catch(() => []),
-            yandexSeedTracks(seed.value),
-          ])
-          entry = { at: Date.now(), tracks: radio || [], ymTracks: ymTracks || [] }
-          ONLINE.artistCache.set(cacheKey, entry)
-          while (ONLINE.artistCache.size > 400) ONLINE.artistCache.delete(ONLINE.artistCache.keys().next().value)
+        if (entry && Date.now() - entry.at <= ONLINE_TTL) {
+          addYandex(seed, entry.ymTracks)
+          addRadio(seed, entry.tracks)
+          return
         }
+        const deps = {
+          itunesSearch: (q, lim) => within(itunesSearch(q, lim), 3500),
+          relatedArtists: (name) => within(onlineRelatedArtists(name), 2500),
+        }
+        // Яндекс — основной источник: полный трек напрямую, без YouTube-резолва.
+        // Если Яндекс знает артиста, iTunes для этой затравки не трогаем совсем:
+        // там однофамильцы (Eightsight — Racks, US-рэпер вместо русского
+        // slowed-артиста) и превью-соседи, которые через /yt-audio часто не
+        // открываются. iTunes-радио — только запасной вариант для артистов,
+        // которых Яндекс не нашёл (или когда токена нет): его треки получают
+        // fallback и выбираются лишь после всех яндексовских.
+        const ymTracks = await yandexSeedTracks(seed.value).catch(() => [])
         if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
-        for (const e of entry.tracks || []) {
-          const key = trackKey(e.track.artist, e.track.title)
-          if (known.has(key)) continue
-          const score = scoreOnlineTrack(e, seed)
-          const prev = pool.get(key)
-          if (prev && prev.onlineScore >= score) continue
-          const seedInfo = {
-            value: seed.value,
-            weight: seed.weight,
-            style: seed.style,
-            label: seed.style ? tagLabel(seed.style) : seed.value,
-          }
-          pool.set(key, onlineWaveItem(e, seedInfo, score))
-        }
-        for (let yi = 0; yi < (entry.ymTracks || []).length; yi += 1) {
-          if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
-          const t = entry.ymTracks[yi]
-          const key = trackKey(t.artist, t.title)
-          if (known.has(key)) continue
-          const seedInfo = {
-            value: seed.value,
-            weight: seed.weight,
-            style: seed.style,
-            label: seed.style ? tagLabel(seed.style) : seed.value,
-          }
-          const item = yandexOnlineWaveItem(t, seedInfo, scoreOnlineTrack({ via: 'artist', position: yi }, seed))
-          if (!item) continue
-          const prev = pool.get(key)
-          if (prev && prev.onlineScore >= item.onlineScore) continue
-          pool.set(key, item)
-        }
-        while (pool.size > 240) pool.delete(pool.keys().next().value)
+        addYandex(seed, ymTracks)
+        const radio = ymTracks.length ? [] : await within(fetchArtistRadio(seed.value, deps), 4500).catch(() => [])
+        if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
+        entry = { at: Date.now(), tracks: radio || [], ymTracks: ymTracks || [] }
+        ONLINE.artistCache.set(cacheKey, entry)
+        while (ONLINE.artistCache.size > 400) ONLINE.artistCache.delete(ONLINE.artistCache.keys().next().value)
+        addRadio(seed, entry.tracks)
+      }
+      // Все затравки (до 28) собираем параллельно с разбегом 100 мс: Яндекс
+      // отвечает быстро, хвост из 8 артистов больше не собирается 25 секунд
+      // последовательно. После завершения прогон помечается doneGen, и пул
+      // больше не меняется до смены вкуса — один и тот же salt стабилен.
+      const FAST = 28
+      await Promise.all(seeds.slice(0, FAST).map(async (seed, idx) => {
+        if (idx > 0) await new Promise((r) => setTimeout(r, idx * 100))
+        try { await harvest(seed) } catch { /* один артист не валит урожай */ }
       }))
-      for (const seed of seeds.slice(8)) {
+      for (const seed of seeds.slice(FAST)) {
         if (ONLINE.gen !== gen || sig !== ONLINE.sig) break
         if (Date.now() - ONLINE.startedAt > 25000) break
-        const cacheKey = String(seed.value).toLowerCase()
-        let entry = ONLINE.artistCache.get(cacheKey)
-        if (!entry || Date.now() - entry.at > ONLINE_TTL) {
-          const wait = 220 - (Date.now() - ONLINE.lastItunesAt)
-          if (wait > 0) await new Promise((r) => setTimeout(r, wait))
-          const deps = {
-            itunesSearch: (q, lim) => within(itunesSearch(q, lim), 3500),
-            relatedArtists: (name) => within(onlineRelatedArtists(name), 2500),
-          }
-          const [radio, ymTracks] = await Promise.all([
-            fetchArtistRadio(seed.value, deps).catch(() => []),
-            yandexSeedTracks(seed.value),
-          ])
-          ONLINE.lastItunesAt = Date.now()
-          entry = { at: Date.now(), tracks: radio || [], ymTracks: ymTracks || [] }
-          ONLINE.artistCache.set(cacheKey, entry)
-          if (ONLINE.artistCache.size > 400) ONLINE.artistCache.delete(ONLINE.artistCache.keys().next().value)
-        }
-        for (const e of entry.tracks || []) {
-          if (ONLINE.gen !== gen || sig !== ONLINE.sig) break
-          const key = trackKey(e.track.artist, e.track.title)
-          if (known.has(key)) continue
-          const score = scoreOnlineTrack(e, seed)
-          const prev = pool.get(key)
-          if (prev && prev.onlineScore >= score) continue
-          const seedInfo = {
-            value: seed.value,
-            weight: seed.weight,
-            style: seed.style,
-            label: seed.style ? tagLabel(seed.style) : seed.value,
-          }
-          pool.set(key, onlineWaveItem(e, seedInfo, score))
-        }
-        for (let yi = 0; yi < (entry.ymTracks || []).length; yi += 1) {
-          if (ONLINE.gen !== gen || sig !== ONLINE.sig) break
-          const t = entry.ymTracks[yi]
-          const key = trackKey(t.artist, t.title)
-          if (known.has(key)) continue
-          const seedInfo = {
-            value: seed.value,
-            weight: seed.weight,
-            style: seed.style,
-            label: seed.style ? tagLabel(seed.style) : seed.value,
-          }
-          const item = yandexOnlineWaveItem(t, seedInfo, scoreOnlineTrack({ via: 'artist', position: yi }, seed))
-          if (!item) continue
-          const prev = pool.get(key)
-          if (prev && prev.onlineScore >= item.onlineScore) continue
-          pool.set(key, item)
-        }
-        while (pool.size > 240) pool.delete(pool.keys().next().value)
+        const wait = 180 - (Date.now() - ONLINE.lastItunesAt)
+        if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+        try { await harvest(seed) } catch { /* пропускаем битую затравку */ }
+        ONLINE.lastItunesAt = Date.now()
         await new Promise((r) => setTimeout(r, 60))
       }
     } finally {
-      if (ONLINE.running === task) ONLINE.running = null
+      if (ONLINE.running === task) {
+        ONLINE.running = null
+        if (ONLINE.gen === gen) { ONLINE.doneGen = gen; ONLINE.doneAt = Date.now() }
+      }
     }
   })()
   ONLINE.running = task
@@ -5352,7 +5346,7 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
     if (now - readyAt < 120) return readyVal
     readyAt = now
     const cleaned = clean ? clean([...ONLINE.pool.values()]) : [...ONLINE.pool.values()]
-    readyVal = selectOnline(cleaned, { limit: selectLimit, events, skipKeys, salt }).length >= Math.min(enough, selectLimit)
+    readyVal = selectOnline(cleaned, { limit: selectLimit, events, skipKeys, salt }).length >= Math.min(enough, selectLimit, Math.max(1, Math.ceil(limit * ratio)))
     return readyVal
   }
   // На смене вкуса и пока пул не готов (например, прогрев стартовал раньше
@@ -7754,14 +7748,16 @@ if (url.pathname === '/wave') {
           // каталога: без этого сид вне каталога получал только 5 тыс. чужих треков.
           const seedTaste = seedOnline ? onlineSeedsForSeed(seedArtist) : null
           const weakTaste = onboarding || !(ladder.meta && ladder.meta.ready)
-          // Волна не должна держаться за встроенный каталог: у готовой
-          // персональной волны онлайн (iTunes + Яндекс при токене) занимает все
-          // незащищённые слоты с первого места; каталог — только session/local
-          // и добор, если онлайн-пула не хватило. Так первые треки гарантированно
-          // играют, а не упираются в каталожный трек без источника.
+          // У готовой персональной волны онлайн (Яндекс + iTunes) занимает
+          // первые 3/4 очереди: по одному-два трека с каждой любимой затравки,
+          // сверенных по артисту. Остаток (6 из 24) — каталог, отранжированный
+          // эмбеддингами по вкусу: он даёт разнообразие и «соседние» жанры,
+          // а не только тех, кого уже лайкали. Онлайн идёт с первого слота,
+          // поэтому первые треки гарантированно играют; редкий сбой каталога
+          // в хвосте плеер пропускает сам и хаб помечает трек на 24 ч.
           const share = seedOnline ? 0.3
             : (weakTaste ? Math.max(0.6, onlineShare(onboarding))
-              : (personal && !onboarding ? 1 : onlineShare(onboarding)))
+              : (personal && !onboarding ? 0.75 : onlineShare(onboarding)))
           const skipKeys = new Set(waveList.map((r) => trackKey(r.artist, r.title)))
           if (excluded) {
             for (const k of excluded) {

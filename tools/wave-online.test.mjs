@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   buildTasteSeeds, onlineSignature, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem,
-  yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineSlotPositions, onlineShare, splitArtistName, isHolidayTitle, canonicalArtist,
+  yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineSlotPositions, onlineShare, splitArtistName, isHolidayTitle, canonicalArtist, yandexArtistMatches, creditArtistMatches,
 } from './wave-online.mjs'
 
 const track = (id, artist, title, extra = {}) => ({
@@ -290,4 +290,130 @@ test('selectOnline: не больше двух треков на ведущег�
   ]
   const picked = selectOnline(pool, { limit: 10, now })
   assert.deepEqual(picked.map((x) => x.title), ['One', 'Two', 'Four'])
+})
+
+test('yandexArtistMatches: сверяет артиста по целым словам, а не по совпадению названия', () => {
+  assert.equal(yandexArtistMatches('Samik', 'Cheikh Adda, Cheikh Bachir'), false, 'Samik Ayniya в названии — не артист Samik')
+  assert.equal(yandexArtistMatches('Samik', 'Илья Содеролов, Samik, Eightsight, Intuicia'), true)
+  assert.equal(yandexArtistMatches('Flame Runner', 'Eocæn'), false)
+  assert.equal(yandexArtistMatches('Flame Runner', 'Eru Flow Flame'), false)
+  assert.equal(yandexArtistMatches('Flame Runner', 'Aries Light Runner'), false)
+  assert.equal(yandexArtistMatches('Flame Runner', 'Flame Runner'), true)
+  assert.equal(yandexArtistMatches('Billy Marchiafava', 'Shotgun Willy, Billy Marchiafava'), true)
+  assert.equal(yandexArtistMatches('Sadfriendd', "Yb Wasg'ood, Sadfriendd, Obviousgod"), true)
+  assert.equal(yandexArtistMatches('BNYX®', 'Hardrock, BNYX®, F1lthy'), true)
+  assert.equal(yandexArtistMatches('', 'Anyone'), false)
+})
+
+test('buildTasteSeeds: вес составного кредита делится между соавторами, любимые не теряются', () => {
+  const now = 1_800_000_000_000
+  const seeds = buildTasteSeeds({
+    now,
+    choice: null,
+    events: [
+      { type: 'like', artist: 'sma$her & MXZI', title: 'A', ts: now - 1000 },
+      { type: 'like', artist: 'sma$her, MC DA$ILVA', title: 'B', ts: now - 2000 },
+      { type: 'like', artist: 'MUPP, SADFRIENDD & Sinizter', title: 'C', ts: now - 3000 },
+      { type: 'like', artist: 'Hardx & NXZE', title: 'D', ts: now - 4000 },
+    ],
+  })
+  const values = seeds.filter((s) => s.kind === 'artist').map((s) => s.value)
+  for (const name of ['sma$her', 'MXZI', 'MC DA$ILVA', 'MUPP', 'SADFRIENDD', 'Sinizter', 'Hardx', 'NXZE']) {
+    assert.ok(values.includes(name), `в затравках должен быть ${name}`)
+  }
+  assert.equal(values.filter((v) => v === 'sma$her').length, 1, 'sma$her не дублируется из-за двух коллабораций')
+})
+
+test('selectOnline: соавтор не чаще двух раз в волне, даже в разных коллаборациях и с разных затравок', () => {
+  const now = 1_800_000_000_000
+  const mk = (id, artist, title, seed, score) => ({ id, artist, title, source: 'yandex', online: true, onlineScore: score, seed })
+  const pool = [
+    mk('ym:1', 'Hardrock, BNYX®, F1lthy', 'WA\\VE', 'BNYX®', 3),
+    mk('ym:2', 'Benji Blue Bills, BNYX®', 'Morgan', 'Benji Blue Bills', 2.9),
+    mk('ym:3', 'Quavo, Yeat, BNYX®', 'New Trip', 'Quavo', 2.8),
+    mk('ym:4', 'Other Artist', 'Fine', 'Other', 2.7),
+  ]
+  const picked = selectOnline(pool, { limit: 10, now })
+  assert.deepEqual(picked.map((x) => x.id), ['ym:1', 'ym:2', 'ym:4'], 'третий трек с BNYX® в кредите отсечён')
+})
+
+test('selectOnline: круговой обход затравок — первый проход по одному треку с затравки, не больше двух с одной', () => {
+  const now = 1_800_000_000_000
+  const mk = (id, artist, title, seed, score) => ({ id, artist, title, source: 'yandex', online: true, onlineScore: score, seed })
+  const pool = [
+    mk('ym:1', 'Artist A', 'One', 'SeedS', 3),
+    mk('ym:2', 'Artist B', 'Two', 'SeedS', 2.9),
+    mk('ym:3', 'Artist C', 'Three', 'SeedS', 2.8),
+    mk('ym:4', 'Artist D', 'Four', 'SeedT', 2.7),
+  ]
+  const picked = selectOnline(pool, { limit: 10, now })
+  assert.deepEqual(picked.map((x) => x.id), ['ym:1', 'ym:4', 'ym:2'], 'сначала по одному с каждой затравки, потом второй с SeedS; третий с SeedS отсечён')
+})
+
+test('selectOnline: при равной оценке Яндекс идёт впереди iTunes', () => {
+  const now = 1_800_000_000_000
+  const it = { id: 'itunes:1', artist: 'Same Artist', title: 'It', source: 'itunes', online: true, onlineScore: 3, seed: 'A' }
+  const ym = { id: 'ym:1:1', artist: 'Same Artist', title: 'Ym', source: 'yandex', online: true, onlineScore: 3, seed: 'A' }
+  const picked = selectOnline([it, ym], { limit: 10, now })
+  assert.deepEqual(picked.map((x) => x.title), ['Ym'])
+})
+
+test('creditArtistMatches: похожий артист обязан быть отдельным участником кредита', () => {
+  assert.equal(creditArtistMatches('Pearl', 'Pearl Jam'), false, 'Pearl не должен цеплять Pearl Jam')
+  assert.equal(creditArtistMatches('Slo', 'Slowdive'), false)
+  assert.equal(creditArtistMatches('Pearl', 'Pearl'), true)
+  assert.equal(creditArtistMatches('Slo', 'Slo & Twilight'), true)
+  assert.equal(creditArtistMatches('Slo', 'Slo, Twilight & Tazzy'), true)
+  assert.equal(creditArtistMatches('Billy Marchiafava', 'Shotgun Willy, Billy Marchiafava'), true)
+  assert.equal(creditArtistMatches('Samik', 'Илья Содеролов, Samik, Eightsight, Intuicia'), true)
+  assert.equal(creditArtistMatches('', 'Anyone'), false)
+})
+
+test('fetchArtistRadio: треки похожих артистов с чужим именем (Pearl Jam по запросу Pearl) отсекаются', async () => {
+  const deps = {
+    itunesSearch: async (q) => {
+      if (q === 'TommyMuzzic') return []
+      if (q === 'Pearl') return [
+        track(1, 'Pearl Jam', 'Daughter'),
+        track(2, 'Pearl', 'Real Pearl Track'),
+      ]
+      if (q === 'Slo') return [
+        track(3, 'Slowdive', 'Alison'),
+        track(4, 'Slo & Twilight', 'Smack That - Slowed'),
+      ]
+      return []
+    },
+    relatedArtists: async () => ['Pearl', 'Slo'],
+  }
+  const res = await fetchArtistRadio('TommyMuzzic', deps)
+  const rel = res.filter((r) => r.via === 'related')
+  assert.deepEqual(rel.map((r) => r.track.title).sort(), ['Real Pearl Track', 'Smack That - Slowed'])
+  assert.ok(rel.every((r) => r.relatedTo === 'TommyMuzzic'))
+  assert.ok(!rel.some((r) => /Pearl Jam|Slowdive/.test(r.track.artist)))
+})
+
+test('fetchArtistRadio: skipOwn не берёт своих тёзок из iTunes (Eightsight — Racks), но оставляет похожих', async () => {
+  const deps = {
+    itunesSearch: async (q) => {
+      if (q === 'Eightsight') return [track(1, 'Eightsight', 'Racks')]
+      if (q === 'Nakama') return [track(2, 'Nakama & Nxxkz', 'Скорость')]
+      return []
+    },
+    relatedArtists: async () => ['Nakama'],
+  }
+  const full = await fetchArtistRadio('Eightsight', deps)
+  assert.ok(full.some((r) => r.via === 'artist' && r.track.title === 'Racks'))
+  const safe = await fetchArtistRadio('Eightsight', deps, { skipOwn: true })
+  assert.ok(!safe.some((r) => r.via === 'artist' || r.track.title === 'Racks'))
+  assert.ok(safe.some((r) => r.via === 'related' && r.track.title === 'Скорость'))
+})
+
+test('selectOnline: запасные iTunes-треки идут после яндексовских, даже если их оценка выше', () => {
+  const now = 1_800_000_000_000
+  const ym = { id: 'ym:1:1', artist: 'Yandex Artist', title: 'Y', source: 'yandex', online: true, onlineScore: 1.5, seed: 'A' }
+  const fb = { id: 'itunes:1', artist: 'Fallback Artist', title: 'F', source: 'itunes', online: true, onlineScore: 3, seed: 'B', fallback: true }
+  const onlyOne = selectOnline([fb, ym], { limit: 1, now })
+  assert.deepEqual(onlyOne.map((x) => x.id), ['ym:1:1'], 'пока есть основной источник, запасной слот не занимает')
+  const both = selectOnline([fb, ym], { limit: 10, now })
+  assert.deepEqual(both.map((x) => x.id), ['ym:1:1', 'itunes:1'], 'запасной добирает, когда основных не хватает')
 })

@@ -15,7 +15,7 @@
 // проверяются тестами без интернета.
 
 import { trackKey, eventWeight } from './rank.mjs'
-import { pickItunesTracks, normArtist } from './grow-sources.mjs'
+import { pickItunesTracks, normArtist, translitRu } from './grow-sources.mjs'
 
 const DAY = 86400000
 
@@ -62,7 +62,7 @@ export function splitArtistName(name) {
  * Затравки вкуса: артисты онбординга и истории + выбранные стили.
  * @returns {{kind:'artist'|'style', value:string, weight:number, source:string}[]}
  */
-export function buildTasteSeeds({ choice, events = [], downloads = [], now = Date.now(), limit = 12 } = {}) {
+export function buildTasteSeeds({ choice, events = [], downloads = [], now = Date.now(), limit = 28 } = {}) {
   const artists = []
   const styles = []
   const history = []
@@ -80,19 +80,34 @@ export function buildTasteSeeds({ choice, events = [], downloads = [], now = Dat
   const pos = new Map()
   const neg = new Map()
   const names = new Map()
+  // Составной кредит «A, B & C» — сигнал про каждого участника, а не только
+  // про первого. Раньше ключом был весь кредит целиком: лайки «sma$her & MXZI»
+  // и «sma$her, MC DA$ILVA» считались разными артистами, занимали места в
+  // топ-12 и схлопывались в одного при разборе на части — остальные любимые
+  // исполнители (MUPP, Hardx, NTLXSQ? и т.д.) в затравки не попадали. Теперь
+  // вес события делится между всеми участниками кредита.
+  const creditParts = (raw) => {
+    const full = canonicalArtist(raw)
+    const parts = splitArtistName(full)
+    return parts.length > 1 ? parts.slice(1) : parts
+  }
   for (const e of events || []) {
     if (!e || !e.artist || e.preview || e.technical) continue
     const age = Math.max(0, now - (Number(e.ts) || now))
     if (age > 90 * DAY) continue
     const type = String(e.type || '')
     if (type !== 'finish' && type !== 'like' && type !== 'skip' && type !== 'dislike') continue
-    const key = normArtist(e.artist)
-    if (!key) continue
     const w = eventWeight(e) / (1 + age / (30 * DAY))
     if (!w) continue
-    names.set(key, canonicalArtist(e.artist))
-    if (w > 0) pos.set(key, (pos.get(key) || 0) + w)
-    else neg.set(key, (neg.get(key) || 0) + Math.abs(w))
+    const parts = creditParts(e.artist).filter((part) => normArtist(part))
+    if (!parts.length) continue
+    const share = w / parts.length
+    for (const part of parts) {
+      const key = normArtist(part)
+      names.set(key, part)
+      if (share > 0) pos.set(key, (pos.get(key) || 0) + share)
+      else neg.set(key, (neg.get(key) || 0) + Math.abs(share))
+    }
   }
   // Скачанное — явный выбор: человек сам сохранил трек, даже если ещё не
   // дослушал его в приложении. Артисты свежих скачиваний идут в историю с
@@ -103,22 +118,27 @@ export function buildTasteSeeds({ choice, events = [], downloads = [], now = Dat
     const ts = Number(d.ts)
     const age = Math.max(0, now - (Number.isFinite(ts) ? ts : now))
     if (age > 90 * DAY) continue
-    const key = normArtist(d.artist)
-    if (!key) continue
-    names.set(key, canonicalArtist(d.artist))
-    pos.set(key, (pos.get(key) || 0) + 2 / (1 + age / (30 * DAY)))
+    const parts = creditParts(d.artist).filter((part) => normArtist(part))
+    if (!parts.length) continue
+    const share = (2 / (1 + age / (30 * DAY))) / parts.length
+    for (const part of parts) {
+      const key = normArtist(part)
+      names.set(key, part)
+      pos.set(key, (pos.get(key) || 0) + share)
+    }
   }
+  // Больше разных любимых артистов — по одному-два трека на каждого, а не
+  // по два с половины списка. 14 из истории + 8 из онбординга + стили.
+  const HISTORY_SEEDS = 14
   const top = [...pos.keys()]
     .map((key) => ({ key, net: (pos.get(key) || 0) - (neg.get(key) || 0) }))
     .filter((x) => x.net > 0)
-    .sort((a, b) => b.net - a.net)
-    .slice(0, 12)
+    .sort((a, b) => b.net - a.net || String(names.get(a.key) || a.key).localeCompare(String(names.get(b.key) || b.key)))
+    .slice(0, HISTORY_SEEDS)
   for (const { key } of top) {
-    // Составной кредит вроде «Cypariss, Scythermane & Lurk» iTunes целиком не
-    // находит — ведём в онлайн основного (первого) артиста.
-    const full = names.get(key) || key
-    const parts = splitArtistName(full)
-    add(history, { kind: 'artist', value: parts.length > 1 ? parts[1] : parts[0], weight: 3, source: 'history' })
+    // Вес как у онбординга: порядок решает обход затравок и соль, а не один
+    // «самый любимый» артист (лимиты selectOnline дают ему не больше двух треков).
+    add(history, { kind: 'artist', value: names.get(key) || key, weight: 3, source: 'history' })
   }
   const scoreOf = (raw) => {
     let p = 0
@@ -146,8 +166,56 @@ export function buildTasteSeeds({ choice, events = [], downloads = [], now = Dat
   }
   // Стили не вытесняются длинным списком артистов: человек может выбрать и
   // десять исполнителей, и пару жанров — в онлайне должны быть оба сигнала.
-  const out = [...history.slice(0, 12), ...artists.slice(0, 8), ...styles.slice(0, 5), ...history.slice(12)]
+  const out = [...history.slice(0, HISTORY_SEEDS), ...artists.slice(0, 8), ...styles.slice(0, 5), ...history.slice(HISTORY_SEEDS)]
   return out.slice(0, Math.max(1, limit))
+}
+
+/**
+ * Сверка артиста из выдачи Яндекса с затравкой. В отличие от artistMatches
+ * (там однословное имя ищется только по краям кредита), здесь имя может стоять
+ * в любом месте списка соавторов: «Sadfriendd» в «Yb Wasg'ood, Sadfriendd,
+ * Obviousgod» — это он же. Сверяем по целым словам в обоих алфавитах, поэтому
+ * «Samik» не совпадает с «Samik Ayniya» у Cheikh Adda (нет слова samik в
+ * имени артиста), а «Flame Runner» — с «Eru Flow Flame» / «Aries Light Runner».
+ */
+export function yandexArtistMatches(seedName, trackArtist) {
+  const q = normArtist(seedName)
+  const cand = normArtist(trackArtist)
+  if (!q || !cand) return false
+  const run = (hay, needle) => {
+    const h = hay.split(' ').filter(Boolean)
+    const n = needle.split(' ').filter(Boolean)
+    if (!n.length || n.length > h.length) return false
+    for (let i = 0; i + n.length <= h.length; i += 1) {
+      let ok = true
+      for (let k = 0; k < n.length; k += 1) if (h[i + k] !== n[k]) { ok = false; break }
+      if (ok) return true
+    }
+    return false
+  }
+  if (run(cand, q)) return true
+  return run(translitRu(cand), translitRu(q))
+}
+
+/**
+ * Строгая сверка для треков «похожих артистов»: имя должно быть отдельным
+ * исполнителем в кредите, а не началом чужого имени. Deezer относит к
+ * TommyMuzzic соседа «Pearl» — и поиск iTunes по нему приносил Pearl Jam —
+ * Daughter. Для своих затравок сравнение мягче (можно фичеринги), для
+ * рекомендаций — только точное совпадение части кредита.
+ */
+export function creditArtistMatches(name, trackArtist) {
+  const q = normArtist(name)
+  if (!q) return false
+  const tq = translitRu(q)
+  for (const part of splitArtistName(canonicalArtist(trackArtist))) {
+    const p = normArtist(part)
+    if (!p) continue
+    if (p === q) return true
+    const tp = translitRu(p)
+    if (tq && tp && tp === tq) return true
+  }
+  return false
 }
 
 export function onlineSignature(seeds) {
@@ -159,7 +227,7 @@ export function onlineSignature(seeds) {
  * deps.itunesSearch(name, limit) -> элементы вида { id, artist, title, preview, duration, ... }
  * deps.relatedArtists(name) -> имена похожих артистов
  */
-export async function fetchArtistRadio(name, deps, { ownLimit = 5, relatedArtists = 3, relatedPer = 3 } = {}) {
+export async function fetchArtistRadio(name, deps, { ownLimit = 5, relatedArtists = 3, relatedPer = 3, relatedIfOwnBelow = 3, skipOwn = false } = {}) {
   const out = []
   const seen = new Set()
   const push = (track, meta) => {
@@ -172,11 +240,18 @@ export async function fetchArtistRadio(name, deps, { ownLimit = 5, relatedArtist
     out.push({ track, ...meta })
   }
   let own = []
-  try {
-    const list = await deps.itunesSearch(name, 25)
-    own = pickItunesTracks(list, name, ownLimit)
-  } catch { /* iTunes не ответил — пробуем похожих */ }
+  if (!skipOwn) {
+    try {
+      const list = await deps.itunesSearch(name, 25)
+      own = pickItunesTracks(list, name, ownLimit)
+    } catch { /* iTunes не ответил — пробуем похожих */ }
+  }
   own.forEach((t, i) => push(t, { via: 'artist', position: i, seedArtist: name }))
+  // Похожие артисты — только когда своих треков в iTunes мало (редкий или
+  // малоизвестный исполнитель). Для популярных затравок хватает собственных
+  // треков, а граф похожих у рэп-артистов (BNYX®, Billy Marchiafava) приносил
+  // сплошной чужой рэп и лишние запросы к iTunes.
+  if (out.length >= relatedIfOwnBelow) return out
   let related = []
   try {
     related = (await deps.relatedArtists(name)) || []
@@ -193,7 +268,9 @@ export async function fetchArtistRadio(name, deps, { ownLimit = 5, relatedArtist
   const batches = await Promise.all(relNames.map(async (rn, ri) => {
     try {
       const list = await deps.itunesSearch(rn, 12)
-      return pickItunesTracks(list, rn, relatedPer).map((t, i) => ({ track: t, via: 'related', relatedTo: name, relatedRank: ri, position: i }))
+      return pickItunesTracks(list, rn, relatedPer)
+        .filter((t) => creditArtistMatches(rn, t.artist))
+        .map((t, i) => ({ track: t, via: 'related', relatedTo: name, relatedRank: ri, position: i }))
     } catch { return [] }
   }))
   for (const batch of batches) for (const item of batch) push(item.track, { via: item.via, relatedTo: item.relatedTo, relatedRank: item.relatedRank, position: item.position })
@@ -228,6 +305,7 @@ export function onlineWaveItem(entry, seed, score) {
     via: entry.via === 'related' ? 'related' : (seed.style ? 'style' : 'artist'),
     reason: entry.via === 'related' ? 'похож на ' + (entry.relatedTo || seed.value) : (seed.style ? 'стиль: ' + seed.label : 'твой артист'),
     onlineScore: Math.round(score * 1000) / 1000,
+    seed: String(seed.value || ''),
   }
   return item
 }
@@ -248,14 +326,25 @@ export function yandexOnlineWaveItem(track, seed, score) {
     via: seed.style ? 'style' : 'artist',
     reason: seed.style ? 'стиль: ' + (seed.label || seed.value) : 'твой артист',
     onlineScore: Math.round(score * 1000) / 1000,
+    seed: String(seed.value || ''),
   }
 }
 
 /**
- * Отобрать онлайн-кандидатов из пула: без недавно слышанного, без повторов
- * артиста, по убыванию оценки.
+ * Отобрать онлайн-кандидатов из пула: без недавно слышанного, по одному треку
+ * на точного артиста, не больше двух треков на ЛЮБОГО участника кредита
+ * (включая соавторов: BNYX®, Billy Marchiafava, Sadfriendd больше двух раз
+ * в волне не появятся, даже если каждый раз они в другом составе) и не больше
+ * двух треков на одну затравку.
+ *
+ * Первый проход — круговой обход: по одному лучшему треку с каждой затравки,
+ * поэтому волна складывается из разных любимых артистов, а не из топ-2
+ * половины списка. Второй проход добирает вторые треки затравок, если в волне
+ * ещё остались места.
  */
 export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), heardDays = 14, skipKeys = new Set(), salt = 0 } = {}) {
+  const MAX_PER_CREDIT = 2
+  const MAX_PER_SEED = 2
   const heard = new Set()
   for (const e of events || []) {
     if (!e || !e.artist || !e.title || e.preview) continue
@@ -276,28 +365,59 @@ export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), h
     return (h >>> 0) / 4294967296
   }
   const rank = (item) => (Number(item.onlineScore) || 0) * (saltSeed ? 0.72 + 0.56 * noise(item.id || (item.artist + '|' + item.title)) : 1)
-  const sorted = [...pool].sort((a, b) => rank(b) - rank(a) || String(a.id).localeCompare(String(b.id)))
+  // При равной оценке Яндекс впереди iTunes: он отдаёт полный трек напрямую
+  // (без YouTube-резолва, который часто упирается в bot-check), а для
+  // одноимённых артистов это ещё и правильный тёзка из того же региона.
+  const sourceBias = (item) => (item && item.source === 'yandex' ? 0 : 1)
+  // Запасной источник (iTunes-радио для артистов, которых Яндекс не знает)
+  // идёт после проверенных яндексовских треков: он нужен, только когда своих
+  // треков не хватило на долю онлайна. Так волна с токеном не тратит слоты
+  // на превью-соседей, которые потом не открываются через YouTube.
+  const fallbackBias = (item) => (item && item.fallback ? 1 : 0)
+  const sorted = [...pool].sort((a, b) => fallbackBias(a) - fallbackBias(b) || rank(b) - rank(a) || sourceBias(a) - sourceBias(b) || String(a.id).localeCompare(String(b.id)))
   const out = []
+  const used = new Set()
   const artists = new Set()
-  const leads = new Map()
+  const credits = new Map()
+  const seedUses = new Map()
   const keys = new Set(skipKeys || [])
-  for (const item of sorted) {
-    if (out.length >= limit) break
-    if (isHolidayTitle(item.title)) continue
+  const seedKeyOf = (item) => {
+    const raw = item && item.seed != null ? String(item.seed) : ''
+    return raw ? normArtist(raw) : ''
+  }
+  const creditKeys = (item) => [...new Set(splitArtistName(String(item.artist || '')).map((p) => normArtist(p)).filter(Boolean))]
+  const allowed = (item, pass) => {
+    if (used.has(item)) return false
+    if (isHolidayTitle(item.title)) return false
     const key = trackKey(item.artist, item.title)
-    if (heard.has(key) || keys.has(key)) continue
+    if (heard.has(key) || keys.has(key)) return false
     const a = normArtist(item.artist)
-    if (artists.has(a)) continue
-    // Финальный capArtists режет по ведущему артисту (первому в кредите).
-    // Не набираем больше двух треков одной группы: иначе они вылетят из
-    // готовой волны, и она станет короче limit.
-    const parts = splitArtistName(String(item.artist || ''))
-    const leadKey = normArtist(parts.length > 1 ? parts[1] : parts[0] || item.artist)
-    if (leadKey && (leads.get(leadKey) || 0) >= 2) continue
-    artists.add(a)
-    if (leadKey) leads.set(leadKey, (leads.get(leadKey) || 0) + 1)
-    keys.add(key)
+    if (!a || artists.has(a)) return false
+    const seedKey = seedKeyOf(item)
+    if (seedKey) {
+      const uses = seedUses.get(seedKey) || 0
+      if (pass === 0 && uses > 0) return false
+      if (pass > 0 && uses !== 1) return false
+      if (uses >= MAX_PER_SEED) return false
+    }
+    for (const c of creditKeys(item)) if ((credits.get(c) || 0) >= MAX_PER_CREDIT) return false
+    return true
+  }
+  const take = (item) => {
+    keys.add(trackKey(item.artist, item.title))
+    artists.add(normArtist(item.artist))
+    for (const c of creditKeys(item)) credits.set(c, (credits.get(c) || 0) + 1)
+    const seedKey = seedKeyOf(item)
+    if (seedKey) seedUses.set(seedKey, (seedUses.get(seedKey) || 0) + 1)
+    used.add(item)
     out.push(item)
+  }
+  for (let pass = 0; pass < MAX_PER_SEED && out.length < limit; pass += 1) {
+    for (const item of sorted) {
+      if (out.length >= limit) break
+      if (!allowed(item, pass)) continue
+      take(item)
+    }
   }
   return out
 }
@@ -347,7 +467,7 @@ export function blendOnlineIntoWave(list, online, { limit = 20, share = 0.4, fro
   // онлайн в самые первые слоты, а каталог оставляем в хвосте: равномерная
   // сетка иначе ставила каталожные (возможно, неиграющие) треки уже на 3-е
   // место. Для доли < 1 поведение прежнее — равномерное перемешивание.
-  const frontLoad = Number(share) >= 1
+  const frontLoad = start === 0
   let positions
   if (!keep.size) {
     positions = frontLoad
