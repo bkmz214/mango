@@ -212,3 +212,25 @@ test('cooldown по скипам: соавторы коллаба охлажда
   assert.equal(isCooledArtistName(map, 'Maskid & Someone'), true, 'коллаб с охлаждённым соавтором не проходит')
   assert.equal(isCooledArtistName(map, 'Other Artist'), false)
 })
+
+test('cooldown по скипам: лайк/дослушивание и заметное прослушивание не охлаждают артиста', () => {
+  const ev = (type, artist, title, hoursAgo, extra = {}) => ({ type, artist, title, ts: NOW - hoursAgo * HOUR, ...extra })
+  const events = [
+    // Лайкнутый трек и скип после лайка не считаются; второй ранний скип — только один.
+    ev('like', 'Liked Artist', 'A', 2),
+    ev('skip', 'Liked Artist', 'A', 1, { pos: 2, dur: 120 }),
+    ev('skip', 'Liked Artist', 'B', 1, { pos: 1, dur: 120 }),
+    // Прослушал 40 секунд из 120 и переключил — не отказ; дослушанный трек тоже.
+    ev('finish', 'Engaged', 'C', 4, { pos: 120, dur: 120 }),
+    ev('skip', 'Engaged', 'C', 1, { pos: 40, dur: 120 }),
+    ev('skip', 'Engaged', 'D', 2, { pos: 3, dur: 120 }),
+    ev('skip', 'Engaged', 'E', 3, { ratio: 0.3, dur: 100 }),
+    // Два ранних скипа по-прежнему дают паузу.
+    ev('skip', 'Early', 'F', 1, { pos: 2, dur: 120 }),
+    ev('skip', 'Early', 'G', 2, { pos: 3, dur: 120 }),
+  ]
+  const map = skippedArtistCooldowns(events, { now: NOW })
+  assert.equal(map.has(artistGroupKey('Early')), true)
+  assert.equal(map.has(artistGroupKey('Liked Artist')), false)
+  assert.equal(map.has(artistGroupKey('Engaged')), false)
+})

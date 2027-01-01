@@ -5451,7 +5451,12 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
     const cooled = skippedArtistCooldowns(Array.isArray(events) ? events : [], { now: Date.now() })
     if (cooled.size) {
       const kept = seeds.filter((s) => !isCooledArtistName(cooled, s.value))
-      if (kept.length) seeds = kept
+      const chilled = seeds.filter((s) => isCooledArtistName(cooled, s.value))
+      // Не оставляем волну на 5–6 затравках: при лимите 2 трека на затравку
+      // онлайн кончается на ~12 слотах, и остальное занимает каталог. Если
+      // некрутых затравок мало, охлаждённые идут запасом (их треки всё равно
+      // отсеет cleanOnline, а не они сами — основу пула).
+      seeds = kept.length >= Math.min(12, seeds.length) ? kept : [...kept, ...chilled]
     }
   } catch { /* фильтр затравок — не повод падать */ }
   if (!seeds.length) return []
@@ -5479,6 +5484,11 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
   // Квота «новых артистов» — четверть онлайн-слотов (6 из 24). Для волны по
   // конкретному треку/плейлисту затравки заданы явно — там квоты нет.
   const discoveryQuota = hasSeedOverride ? 0 : Math.max(1, Math.round(onlineTarget * 0.25))
+  const knownTarget = Math.max(1, onlineTarget - discoveryQuota)
+  // Когда затравок мало (история после серии скипов), двух треков с артиста
+  // не хватает на всю волну — добираем с той же затравки до 4, чтобы не
+  // отдавать половину очереди каталогу.
+  const maxPerSeed = Math.max(2, Math.min(4, Math.ceil((knownTarget + 4) / Math.max(1, seeds.length))))
   // Прежний прогон (если ещё жив) сам увидит новый gen и остановится; новый
   // стартует сразу и перехватывает ONLINE.running.
   startOnlineRefresh(db, sig, seeds, gen, { discovery: !hasSeedOverride, events })
@@ -5498,7 +5508,7 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
     readyAt = now
     const cleaned = clean ? clean([...ONLINE.pool.values()]) : [...ONLINE.pool.values()]
     const knownOnly = cleaned.filter((it) => !(it && it.discovery === true))
-    const knownCount = selectOnline(knownOnly, { limit: selectLimit, events, skipKeys, salt }).length
+    const knownCount = selectOnline(knownOnly, { limit: selectLimit, events, skipKeys, salt, maxPerSeed }).length
     // Знакомым нужно заполнить только их часть онлайн-слотов: остальное
     // займёт квота новых. Иначе при 23 доступных знакомых и target=24 пул
     // «не готов» никогда и первый запрос ждёт весь waitMs впустую.
@@ -5527,13 +5537,17 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
   // их после первых трёх слотов и равномерно внутри онлайн-части волны.
   const knownPool = cleaned.filter((it) => !(it && it.discovery === true))
   const discPool = cleaned.filter((it) => it && it.discovery === true)
-  const pickedKnown = selectOnline(knownPool, { limit: selectLimit, events, skipKeys, salt })
+  const pickedKnown = selectOnline(knownPool, { limit: selectLimit, events, skipKeys, salt, maxPerSeed })
   // Первые 3 слота оставляем быстрому Яндексу, дальше SoundCloud равномерно
   // подмешивается в онлайн-слоты (target = сколько онлайн берёт волна), иначе
   // выдача selectOnline отдавала бы в первые 18 слотов почти только Яндекс.
   const mixedKnown = interleaveOnlineSources(pickedKnown, { head: 3, target: onlineTarget })
   let disc = []
   if (discoveryQuota > 0 && discPool.length) {
+    // Если знакомых не хватило на их часть онлайн-слотов (после скипов,
+    // «уже слышал» и лимитов на артиста), добираем эти места новыми, а не
+    // отдаём их каталогу: каталог — только запас, онлайн — основа.
+    const discNeed = Math.min(onlineTarget, Math.max(discoveryQuota, onlineTarget - mixedKnown.length))
     const knownCredits = new Set()
     for (const it of mixedKnown.slice(0, onlineTarget)) {
       for (const part of splitArtistName(String(it.artist || ''))) {
@@ -5542,9 +5556,9 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
       }
     }
     disc = selectOnline(discPool, {
-      limit: Math.max(discoveryQuota * 2, 4), events, skipKeys, salt,
+      limit: Math.max(discNeed * 2, 4), events, skipKeys, salt,
       avoidCredits: knownCredits, maxPerCredit: 1,
-    }).slice(0, discoveryQuota)
+    }).slice(0, discNeed)
   }
   if (!disc.length) return mixedKnown
   return mergeDiscoveryIntoOnline(mixedKnown, disc, { head: 3, target: onlineTarget })
@@ -8550,16 +8564,22 @@ function scDownloadOnce(trackUrl, file) {
 }
 
 async function scDownload(trackUrl, file) {
-  try {
-    return await scDownloadOnce(trackUrl, file)
-  } catch (e) {
-    // SoundCloud/yt-dlp иногда падает на первом запуске (устаревший client_id,
-    // разовый 403/обрыв HLS). Один повтор со свежим client_id спасает трек
-    // волны от 502 на старте.
-    await new Promise((r) => setTimeout(r, 250))
-    try { resetScClientCache({}) } catch { /* best effort */ }
-    return scDownloadOnce(trackUrl, file)
+  let lastError
+  // SoundCloud/yt-dlp периодически обрывает соединение на первом запуске
+  // (устаревший client_id, разовый 403/обрыв HLS). Три попытки с короткой
+  // паузой и свежим client_id чаще спасают трек от 502.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await scDownloadOnce(trackUrl, file)
+    } catch (e) {
+      lastError = e
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 300 * (attempt + 1)))
+        try { resetScClientCache({}) } catch { /* best effort */ }
+      }
+    }
   }
+  throw lastError
 }
 
 /**

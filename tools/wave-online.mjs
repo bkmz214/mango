@@ -14,7 +14,7 @@
 // Модуль чистый: сеть и хранилище приходят через deps, поэтому правила
 // проверяются тестами без интернета.
 
-import { trackKey, eventWeight } from './rank.mjs'
+import { trackKey, eventWeight, playedRatio } from './rank.mjs'
 import { pickItunesTracks, normArtist, translitRu } from './grow-sources.mjs'
 
 const DAY = 86400000
@@ -91,12 +91,27 @@ export function buildTasteSeeds({ choice, events = [], downloads = [], now = Dat
     const parts = splitArtistName(full)
     return parts.length > 1 ? parts.slice(1) : parts
   }
+  // Скип после лайка/дослушивания и скип после заметного прослушивания
+  // («завлекла, но не удержала до конца») — не минус артисту.
+  const likedFinished = new Set()
+  for (const e of Array.isArray(events) ? events : []) {
+    if (!e || e.preview || e.technical) continue
+    if (e.type !== 'like' && e.type !== 'finish') continue
+    const k = trackKey(e.artist, e.title)
+    if (k !== '|') likedFinished.add(k)
+  }
   for (const e of events || []) {
     if (!e || !e.artist || e.preview || e.technical) continue
     const age = Math.max(0, now - (Number(e.ts) || now))
     if (age > 90 * DAY) continue
     const type = String(e.type || '')
     if (type !== 'finish' && type !== 'like' && type !== 'skip' && type !== 'dislike') continue
+    if (type === 'skip') {
+      if (likedFinished.has(trackKey(e.artist, e.title))) continue
+      const ratio = playedRatio(e)
+      const pos = Number(e.pos)
+      if ((ratio != null && ratio >= 0.25) || (Number.isFinite(pos) && pos >= 20)) continue
+    }
     const w = eventWeight(e) / (1 + age / (30 * DAY))
     if (!w) continue
     const parts = creditParts(e.artist).filter((part) => normArtist(part))
@@ -387,9 +402,9 @@ export function soundcloudOnlineWaveItem(track, seed, score) {
  * половины списка. Второй проход добирает вторые треки затравок, если в волне
  * ещё остались места.
  */
-export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), heardDays = 14, skipKeys = new Set(), salt = 0, avoidCredits = null, maxPerCredit = 2 } = {}) {
+export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), heardDays = 14, skipKeys = new Set(), salt = 0, avoidCredits = null, maxPerCredit = 2, maxPerSeed = 2 } = {}) {
   const MAX_PER_CREDIT = Math.max(1, Number(maxPerCredit) || 2)
-  const MAX_PER_SEED = 2
+  const MAX_PER_SEED = Math.max(1, Number(maxPerSeed) || 2)
   const heard = new Set()
   for (const e of events || []) {
     if (!e || !e.artist || !e.title || e.preview) continue
@@ -442,7 +457,7 @@ export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), h
     if (seedKey) {
       const uses = seedUses.get(seedKey) || 0
       if (pass === 0 && uses > 0) return false
-      if (pass > 0 && uses !== 1) return false
+      if (pass > 0 && uses !== pass) return false
       if (uses >= MAX_PER_SEED) return false
     }
     for (const c of creditKeys(item)) {

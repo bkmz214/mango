@@ -557,3 +557,26 @@ test('mergeDiscoveryIntoOnline: 6 новых из 24 после первых т�
   assert.equal(scarce.length, 16)
   assert.equal(scarce.filter((x) => x.discovery).length, 6)
 })
+
+test('selectOnline: maxPerSeed добирает с одной затравки больше двух треков, когда затравок мало', () => {
+  const now = 1_800_000_000_000
+  const mk = (i) => ({ id: 'ym:' + i, artist: 'Artist ' + i, title: 'T' + i, source: 'yandex', online: true, onlineScore: 10 - i, seed: 'SeedS' })
+  const pool = [0, 1, 2, 3, 4].map(mk)
+  assert.deepEqual(selectOnline(pool, { limit: 5, now }).map((x) => x.title), ['T0', 'T1'])
+  assert.deepEqual(selectOnline(pool, { limit: 4, now, maxPerSeed: 4 }).map((x) => x.title), ['T0', 'T1', 'T2', 'T3'])
+})
+
+test('buildTasteSeeds: скип после заметного прослушивания не минусует, лайк перекрывает скип', () => {
+  const now = 1_800_000_000_000
+  const events = [
+    { type: 'like', artist: 'X', title: 'Liked', ts: now - 3000, pos: 0 },
+    { type: 'skip', artist: 'X', title: 'Liked', ts: now - 2000, pos: 10, dur: 120 },
+    { type: 'finish', artist: 'Z', title: 'Hit', ts: now - 4000, pos: 120, dur: 120 },
+  ]
+  // 20 скипов Z после 30 секунд из 2 минут: «завлекла, но не удержала», не минус.
+  for (let i = 0; i < 20; i += 1) events.push({ type: 'skip', artist: 'Z', title: 'Long ' + i, ts: now - 1000 - i * 10, pos: 30, dur: 120 })
+  const seeds = buildTasteSeeds({ events, downloads: [], now })
+  const names = seeds.map((s) => s.value)
+  assert.ok(names.includes('X'), 'скип после лайка не отменяет позитив X')
+  assert.ok(names.includes('Z'), 'скипы после заметного прослушивания не обнуляют позитив Z')
+})

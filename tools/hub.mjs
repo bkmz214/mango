@@ -8,7 +8,7 @@ import { cfg, DATA_DIR } from './config.mjs'
 import { ensureNavidromeLibrary } from './navidrome-library.mjs'
 import { readYmToken, verifyBySound } from './track-verify.mjs'
 import { checkDownloaded } from './import-gate.mjs'
-import { scSearchDirect, getScClientId, scArtworkUrl } from './sc-direct.mjs'
+import { scSearchDirect, getScClientId, scArtworkUrl, resetScClientCache } from './sc-direct.mjs'
 import { nodeJsRuntimeArgs } from './node-runtime.mjs'
 import { publishTagged } from './import-art.mjs'
 import { startAndWaitScan } from './library-scan.mjs'
@@ -573,11 +573,19 @@ export async function scSearch(q, limit = 6, timeout = 45000) {
   // вместо 4–9 с и падений «Unable to extract client id» у yt-dlp). Если сам API
   // ответил (даже пусто) — не тратим ещё 6 с на запуск yt-dlp с тем же поиском.
   const directTimeout = Math.max(1200, Math.min(timeout - 1500, 6000))
-  try {
-    return await scSearchDirect(q, { limit, timeoutMs: directTimeout, splitScTitle })
-  } catch (e) {
-    console.log('[sc-search] прямой API недоступен, fallback yt-dlp:', String(e?.message || e).slice(0, 100))
+  let directError = null
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await scSearchDirect(q, { limit, timeoutMs: directTimeout, splitScTitle })
+    } catch (e) {
+      directError = e
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 200))
+        try { resetScClientCache() } catch { /* best effort */ }
+      }
+    }
   }
+  console.log('[sc-search] прямой API недоступен, fallback yt-dlp:', String(directError?.message || directError).slice(0, 100))
   const clientId = await getScClientId({ timeoutMs: 4000 }).catch(() => '')
   const pyOpts = 'quiet=True, no_warnings=True, cachedir=False, extract_flat=True, skip_download=True, socket_timeout=3, extractor_retries=0, retries=0' +
     (clientId ? ", extractor_args={'soundcloud': {'client_id': [" + JSON.stringify(clientId) + "]}}" : '')

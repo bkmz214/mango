@@ -1503,6 +1503,11 @@ button.now-cover[disabled] { cursor: default; }
   .shell .player .now-cover { width:46px; height:46px; }
   .shell .main .content { padding-inline:20px; padding-top:20px; }
   .shell .main .card { max-width:158px; }
+  /* На волне сетка рейла сама задаёт ширину карточки (3 колонки до 1080px).
+     Ограничение 158px оставляло пустоту справа и уводило «…» к краю
+     колонки, далеко от обложки. */
+  .shell.wave-home .main .rail :is(.card-wrap,.card) { width:100%; max-width:none; }
+  .shell.wave-home .main .rail .card-art { height:auto; aspect-ratio:1; }
 }
 .sugg-entry, .search-listen { display:flex; align-items:center; gap:10px; }
 .sugg-entry > .sugg-row, .search-listen { flex:1; min-width:0; text-align:left; }

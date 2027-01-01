@@ -12,7 +12,7 @@
  * Модуль чистый: файлы и сеть приходят вызывающим кодом.
  */
 
-import { eventWeight, trackKey, normStr } from './rank.mjs'
+import { eventWeight, trackKey, normStr, playedRatio } from './rank.mjs'
 import { artistGroupKey } from './artist-affinity.mjs'
 import { normalizeKey } from './catalog.mjs'
 import { trackLang } from './lang.mjs'
@@ -39,9 +39,9 @@ export const ARTIST_COOLDOWN = {
   longWindowDays: 7,
   longCooldownDays: 3,
 }
-// Скипы тоже утомляют артиста: 2 разных скипнутых трека за 6 часов — пауза 12 часов.
-// Срабатывает и на быстрые скипы (<5 с): они не учат глобальный вектор вкуса,
-// но не дают одному и тому же артисту идти волной.
+// Скипы тоже утомляют артиста: 2 разных рано брошенных трека за 6 часов —
+// пауза 12 часов. Скип после лайка/дослушивания или после заметного
+// прослушивания (>= 25% или >= 20 с) сюда не идёт: это не отказ от артиста.
 export const ARTIST_SKIP_COOLDOWN = {
   minSkips: 2,
   windowHours: 6,
@@ -408,6 +408,14 @@ export function skippedArtistCooldowns(events = [], {
   cooldownHours = ARTIST_SKIP_COOLDOWN.cooldownHours,
 } = {}) {
   const winMs = Math.max(1, Number(windowHours) || 0) * HOUR
+  const likedOrFinished = new Set()
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (!ev || ev.preview || ev.technical) continue
+    const type = String(ev.type || '')
+    if (type !== 'like' && type !== 'finish') continue
+    const k = trackKey(ev.artist, ev.title)
+    if (k !== '|') likedOrFinished.add(k)
+  }
   const byArtist = new Map()
   for (const ev of Array.isArray(events) ? events : []) {
     if (!ev || ev.preview || ev.technical) continue
@@ -415,6 +423,10 @@ export function skippedArtistCooldowns(events = [], {
     const artist = String(ev.artist || '').trim()
     const titleKey = normStr(ev.title || '')
     if (!artist || !titleKey) continue
+    if (likedOrFinished.has(trackKey(ev.artist, ev.title))) continue
+    const ratio = playedRatio(ev)
+    const pos = Number(ev.pos)
+    if ((ratio != null && ratio >= 0.25) || (Number.isFinite(pos) && pos >= 20)) continue
     const ts = Number(ev.ts) || 0
     if (!(ts > 0) || ts > now) continue
     for (const key of artistCreditKeys(artist)) {
