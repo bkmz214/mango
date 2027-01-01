@@ -16,7 +16,7 @@ import crypto from 'node:crypto'
 import { deezerSearch, deezerTrack, downloadTrack, itunesArtistSearch, itunesSearch, killCurrentChild, hasYmRecording, scanLibrary, scSearch, ytSearch, ymAuthCheck, ymAuthState, ymDownload, ymLoginPoll, ymLoginStart, ymPlaylistTracks, ymSearch, ymStreamUrl, ymToken } from './hub.mjs'
 import { buildYandexTasteEvents, emptyYandexTaste, fetchYandexTaste, readYandexTaste, writeYandexTaste, yandexTasteStats } from './yandex-taste.mjs'
 import { nodeJsRuntimeArgs } from './node-runtime.mjs'
-import { getScClientId, scYtDlpArgs, scMatchTrack, scMatchSeed, resetScClientCache } from './sc-direct.mjs'
+import { getScClientId, scYtDlpArgs, scMatchTrack, scMatchSeed, resetScClientCache, scSearchDirect } from './sc-direct.mjs'
 import { createTransfer, selectTracks } from './ym-transfer.mjs'
 import { fetchAudsetLyrics } from './audset-lyrics.mjs'
 import { resolveDownloadRequest, downloadYmWithFallback } from './download-request.mjs'
@@ -70,8 +70,8 @@ import { createUnplayableStore } from './unplayable-wave.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto, deferSkipped } from './wave-local.mjs'
 import { backfillGenreTags, styleAnchors, styleTagForGenre } from './genre-styles.mjs'
-import { buildTasteSeeds, canonicalArtist, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare, isHolidayTitle, yandexArtistMatches, orderCatalogByReadiness, spreadCatalogInWave, relaxCooledOnline, scArtistMatches, soundcloudOnlineWaveItem, interleaveOnlineSources } from './wave-online.mjs'
-import { itunesTracksFor } from './grow-sources.mjs'
+import { buildTasteSeeds, canonicalArtist, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare, isHolidayTitle, yandexArtistMatches, orderCatalogByReadiness, spreadCatalogInWave, relaxCooledOnline, scArtistMatches, soundcloudOnlineWaveItem, interleaveOnlineSources, mergeDiscoveryIntoOnline } from './wave-online.mjs'
+import { itunesTracksFor, normArtist } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
 import { buildWaveLadder } from './wave-ladder.mjs'
 import { savedArtwork } from './import-art.mjs'
@@ -5242,7 +5242,7 @@ async function onlineRelatedArtists(name) {
  * паузой, чтобы не злить iTunes; останавливается при смене вкуса или через
  * 25 с, результаты копятся в ONLINE.pool и переживают несколько запросов волны.
  */
-function startOnlineRefresh(db, sig, seeds, gen) {
+function startOnlineRefresh(db, sig, seeds, gen, opts = {}) {
   if (ONLINE.running && ONLINE.runningGen === gen) return
   // Прогон по этому набору затравок уже завершён: не перезапускаем его на
   // каждый запрос волны. Повторный прогон заново тасует ограниченный пул
@@ -5266,6 +5266,7 @@ function startOnlineRefresh(db, sig, seeds, gen) {
         weight: seed.weight,
         style: seed.style,
         label: seed.style ? tagLabel(seed.style) : seed.value,
+        relatedTo: seed.relatedTo || null,
       })
       const put = (item) => {
         if (!item) return
@@ -5338,16 +5339,21 @@ function startOnlineRefresh(db, sig, seeds, gen) {
         // подменяют только те хосты, что им нужны, а scSearch умеет
         // проваливаться в yt-dlp (реальная сеть/процесс) и тогда тормозит
         // весь урожай. В обычном приложении флаг не задан — SC включён.
+        // Для discovery-затравок не запускаем медленный yt-dlp-фолбэк:
+        // только прямой API с коротким сроком, иначе первый холодный запрос
+        // ждал бы фазу новых артистов по 5.5 с на каждого.
         const scPromise = process.env.MANGO_SC_WAVE === '0'
           ? Promise.resolve([])
-          : within(scSearch(seed.value, 10, 5500), 5500)
+          : seed.relatedTo
+            ? within(scSearchDirect(seed.value, { limit: 10, timeoutMs: 2000 }).catch(() => []), 2000)
+            : within(scSearch(seed.value, 10, 5500), 5500)
         const ymTracks = await yandexSeedTracks(seed.value).catch(() => [])
         if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
         addYandex(seed, ymTracks)
         const scRows = scSeedTracks(seed.value, await scPromise)
         if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
         addSoundCloud(seed, scRows)
-        const radio = (ymTracks.length || scRows.length) ? [] : await within(fetchArtistRadio(seed.value, deps), 4500).catch(() => [])
+        const radio = seed.relatedTo ? [] : ((ymTracks.length || scRows.length) ? [] : await within(fetchArtistRadio(seed.value, deps), 4500).catch(() => []))
         if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
         entry = { at: Date.now(), tracks: radio || [], ymTracks: ymTracks || [], scTracks: scRows }
         ONLINE.artistCache.set(cacheKey, entry)
@@ -5358,11 +5364,58 @@ function startOnlineRefresh(db, sig, seeds, gen) {
       // отвечает быстро, хвост из 8 артистов больше не собирается 25 секунд
       // последовательно. После завершения прогон помечается doneGen, и пул
       // больше не меняется до смены вкуса — один и тот же salt стабилен.
+      // «Новые артисты»: для 3 ведущих затравок берём похожих через Deezer
+      // (не больше 3 на затравку, до 8 всего), исключая уже известных,
+      // охлаждённых и недавно скипнутых, и ищем их в том же Яндексе/SC как
+      // обычных артистов. Их треки получают discovery:true и причину
+      // «похож на X»; iTunes-радио для них не запускаем.
+      let discoveryTask = null
+      if (opts.discovery) {
+        const knownSeedKeys = new Set(seeds.map((s) => String(s.value || '').trim().toLowerCase()))
+        let cooled = new Map()
+        try { cooled = skippedArtistCooldowns(Array.isArray(opts.events) ? opts.events : [], { now: Date.now() }) } catch { cooled = new Map() }
+        const bases = seeds.filter((s) => !s.style && s.source !== 'seed').slice(0, 4)
+        discoveryTask = (async () => {
+          try {
+            const lists = await Promise.all(bases.map(async (s) => ({
+              seed: s,
+              names: await within(onlineRelatedArtists(s.value), 3000).catch(() => []),
+            })))
+            const discoverySeeds = []
+            const seen = new Set()
+            for (const { seed, names } of lists) {
+              let taken = 0
+              for (const raw of names || []) {
+                const value = String(raw || '').trim()
+                const key = value.toLowerCase()
+                if (!key || key.length < 2 || knownSeedKeys.has(key) || seen.has(key)) continue
+                if (cooled.size && isCooledArtistName(cooled, value)) continue
+                seen.add(key)
+                discoverySeeds.push({
+                  kind: 'artist', value, weight: (Number(seed.weight) || 3) * 0.85,
+                  source: 'related', style: null, relatedTo: seed.value,
+                })
+                taken += 1
+                if (taken >= 3 || discoverySeeds.length >= 10) break
+              }
+              if (discoverySeeds.length >= 10) break
+            }
+            await Promise.all(discoverySeeds.map(async (seed, idx) => {
+              if (idx > 0) await new Promise((r) => setTimeout(r, idx * 90))
+              if (ONLINE.gen !== gen || sig !== ONLINE.sig) return
+              try { await harvest(seed) } catch { /* один похожий артист не валит урожай */ }
+            }))
+          } finally {
+            if (ONLINE.gen === gen) ONLINE.discoveryDoneGen = gen
+          }
+        })()
+      }
       const FAST = 28
-      await Promise.all(seeds.slice(0, FAST).map(async (seed, idx) => {
+      const knownTask = Promise.all(seeds.slice(0, FAST).map(async (seed, idx) => {
         if (idx > 0) await new Promise((r) => setTimeout(r, idx * 100))
         try { await harvest(seed) } catch { /* один артист не валит урожай */ }
       }))
+      await Promise.all(discoveryTask ? [knownTask, discoveryTask] : [knownTask])
       for (const seed of seeds.slice(FAST)) {
         if (ONLINE.gen !== gen || sig !== ONLINE.sig) break
         if (Date.now() - ONLINE.startedAt > 25000) break
@@ -5402,6 +5455,7 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
     }
   } catch { /* фильтр затравок — не повод падать */ }
   if (!seeds.length) return []
+  const hasSeedOverride = Array.isArray(seedOverride) && seedOverride.length > 0
   const sig = seeds.map((s) => s.value.toLowerCase() + '|' + (s.style || '')).join('||')
   const freshSig = sig !== ONLINE.sig
   if (freshSig) {
@@ -5409,17 +5463,25 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
     ONLINE.gen = (ONLINE.gen || 0) + 1
     ONLINE.pool = new Map()
     ONLINE.startedAt = Date.now()
+    ONLINE.discoveryDoneGen = null
   }
   const gen = ONLINE.gen
-  // Прежний прогон (если ещё жив) сам увидит новый gen и остановится; новый
-  // стартует сразу и перехватывает ONLINE.running.
-  startOnlineRefresh(db, sig, seeds, gen)
   const ratio = Number.isFinite(share) ? share : onlineShare(onboarding)
+  const onlineTarget = Math.max(1, Math.ceil(limit * ratio))
   // Ждём не меньше двух затравок: один артист и его соседи — это ещё не
   // разнообразие, а вот 16+ кандидатов уже дают выбор на всю волну.
-  const want = Math.max(16, Math.ceil(limit * ratio) + 8)
+  const want = Math.max(16, onlineTarget + 8)
   const enough = Math.max(1, Math.min(want, Number(poolTarget) > 0 ? Number(poolTarget) : want))
-  const selectLimit = Math.max(Math.ceil(limit * ratio) + 4, 6)
+  // Запас +10 (а не +4): помимо первых 24 онлайн-слотов нужно ещё несколько
+  // вторых треков, чтобы подмешать SoundCloud и не отдавать ему больше
+  // ~четверти волны из-за соли/шума.
+  const selectLimit = Math.max(onlineTarget + 10, 10)
+  // Квота «новых артистов» — четверть онлайн-слотов (6 из 24). Для волны по
+  // конкретному треку/плейлисту затравки заданы явно — там квоты нет.
+  const discoveryQuota = hasSeedOverride ? 0 : Math.max(1, Math.round(onlineTarget * 0.25))
+  // Прежний прогон (если ещё жив) сам увидит новый gen и остановится; новый
+  // стартует сразу и перехватывает ONLINE.running.
+  startOnlineRefresh(db, sig, seeds, gen, { discovery: !hasSeedOverride, events })
   const t0 = Date.now()
   // Готовность пула = сколько онлайн-треков реально выберет selectOnline из
   // текущего пула (с учётом прослушанного за 14 дней, skipKeys, лимита
@@ -5435,7 +5497,16 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
     if (now - readyAt < 120) return readyVal
     readyAt = now
     const cleaned = clean ? clean([...ONLINE.pool.values()]) : [...ONLINE.pool.values()]
-    readyVal = selectOnline(cleaned, { limit: selectLimit, events, skipKeys, salt }).length >= Math.min(enough, selectLimit, Math.max(1, Math.ceil(limit * ratio)))
+    const knownOnly = cleaned.filter((it) => !(it && it.discovery === true))
+    const knownCount = selectOnline(knownOnly, { limit: selectLimit, events, skipKeys, salt }).length
+    // Знакомым нужно заполнить только их часть онлайн-слотов: остальное
+    // займёт квота новых. Иначе при 23 доступных знакомых и target=24 пул
+    // «не готов» никогда и первый запрос ждёт весь waitMs впустую.
+    const enoughKnown = knownCount >= Math.min(enough, selectLimit, Math.max(1, onlineTarget - discoveryQuota))
+    // Для волны с квотой новых ждём фоновую фазу подбора похожих артистов
+    // (но не дольше 8 с), иначе первый ответ после старта хаба был бы без них.
+    const discoveryPending = discoveryQuota > 0 && ONLINE.discoveryDoneGen !== gen && now - (ONLINE.startedAt || now) < 6000
+    readyVal = enoughKnown && !discoveryPending
     return readyVal
   }
   // На смене вкуса и пока пул не готов (например, прогрев стартовал раньше
@@ -5450,16 +5521,33 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
   }
   if (ONLINE.gen !== gen || !ONLINE.pool.size) return []
   const cleaned = clean ? clean([...ONLINE.pool.values()]) : [...ONLINE.pool.values()]
-  // Запас +10 (а не +4): помимо первых 24 онлайн-слотов нужно ещё несколько
-  // вторых треков Яндекса, чтобы подмешать SoundCloud и не отдавать ему
-  // больше ~четверти волны из-за соли/шума.
-  const picked = selectOnline(cleaned, { limit: Math.max(Math.ceil(limit * ratio) + 10, 10), events, skipKeys, salt })
+  // Знакомые артисты и «новые» выбираются раздельно: сначала обычный пул
+  // (соль, лимиты, SoundCloud), затем до discoveryQuota новых артистов без
+  // пересечения по кредитам с уже выбранными. mergeDiscoveryIntoOnline ставит
+  // их после первых трёх слотов и равномерно внутри онлайн-части волны.
+  const knownPool = cleaned.filter((it) => !(it && it.discovery === true))
+  const discPool = cleaned.filter((it) => it && it.discovery === true)
+  const pickedKnown = selectOnline(knownPool, { limit: selectLimit, events, skipKeys, salt })
   // Первые 3 слота оставляем быстрому Яндексу, дальше SoundCloud равномерно
   // подмешивается в онлайн-слоты (target = сколько онлайн берёт волна), иначе
   // выдача selectOnline отдавала бы в первые 18 слотов почти только Яндекс.
-  const wanted = Math.min(picked.length, Math.max(1, Math.ceil(limit * ratio)))
-  const mixed = interleaveOnlineSources(picked, { head: 3, target: wanted })
-  return mixed
+  const mixedKnown = interleaveOnlineSources(pickedKnown, { head: 3, target: onlineTarget })
+  let disc = []
+  if (discoveryQuota > 0 && discPool.length) {
+    const knownCredits = new Set()
+    for (const it of mixedKnown.slice(0, onlineTarget)) {
+      for (const part of splitArtistName(String(it.artist || ''))) {
+        const k = normArtist(part)
+        if (k) knownCredits.add(k)
+      }
+    }
+    disc = selectOnline(discPool, {
+      limit: Math.max(discoveryQuota * 2, 4), events, skipKeys, salt,
+      avoidCredits: knownCredits, maxPerCredit: 1,
+    }).slice(0, discoveryQuota)
+  }
+  if (!disc.length) return mixedKnown
+  return mergeDiscoveryIntoOnline(mixedKnown, disc, { head: 3, target: onlineTarget })
 }
 
 // --- Тренды: «популярно прямо сейчас» ---------------------------------------
@@ -7238,7 +7326,10 @@ if (url.pathname === '/wave-playlist') {
           waveList = merged.results
           onlineAdded = merged.added
         }
-      } catch { /* онлайн необязателен: волна остаётся каталожной */ }
+      } catch (e) {
+        // Онлайн необязателен: волна остаётся каталожной, но причину видно в логе.
+        console.error('[wave-online]', String((e && e.stack) || e).slice(0, 400))
+      }
     }
     let finalList = capArtists(unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(waveList), wantsNoAi(url)), excluded)), MAX_PER_ARTIST)
     if (waveFilter) {
@@ -7670,7 +7761,14 @@ if (url.pathname === '/wave') {
     const cleanOnlineBase = (list) => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
     const cleanOnline = (list) => {
       const base = cleanOnlineBase(list).filter((item) => autoLangOk(item) && !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)))
-      return relaxCooledOnline(base, (item) => isCooledArtist(cooldown, item))
+      // Cooldown смягчаем отдельно для знакомых и новых: иначе 70+ свежих
+      // discovery-треков делали fresh >= 16 и relaxCooledOnline выбрасывал
+      // все охлаждённые знакомые артисты, оставляя волну без основы.
+      const isCooled = (item) => isCooledArtist(cooldown, item)
+      const known = []
+      const disc = []
+      for (const item of base) ((item && item.discovery === true) ? disc : known).push(item)
+      return relaxCooledOnline(known, isCooled).concat(relaxCooledOnline(disc, isCooled))
     }
     if (seedRequested) {
       // Радио по треку не должно начинать с того же трека: косинус 1.0
@@ -7900,7 +7998,10 @@ if (url.pathname === '/wave') {
             onlineAdded = merged.added
           }
         }
-      } catch { /* онлайн необязателен: волна остаётся каталожной */ }
+      } catch (e) {
+        // Онлайн необязателен: волна остаётся каталожной, но причину видно в логе.
+        console.error('[wave-online]', String((e && e.stack) || e).slice(0, 400))
+      }
     }
     // Локальная подмешка и свежие релизы добавляются ПОСЛЕ cleanWave лестницы —
     // прогоняем весь список через тот же фильтр ещё раз, иначе скрытый артист

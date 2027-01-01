@@ -4,7 +4,7 @@ import {
   buildTasteSeeds, onlineSignature, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem,
   yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineSlotPositions, onlineShare, splitArtistName, isHolidayTitle, canonicalArtist, yandexArtistMatches, creditArtistMatches,
   orderCatalogByReadiness, spreadCatalogInWave, isCatalogWaveRow, relaxCooledOnline,
-  scArtistMatches, soundcloudOnlineWaveItem, interleaveOnlineSources,
+  scArtistMatches, soundcloudOnlineWaveItem, interleaveOnlineSources, mergeDiscoveryIntoOnline,
 } from './wave-online.mjs'
 
 const track = (id, artist, title, extra = {}) => ({
@@ -507,4 +507,53 @@ test('interleaveOnlineSources: SoundCloud равномерно попадает 
   const scFirst = interleaveOnlineSources([s(0), y(1), s(1), y(2), y(3), y(4), y(5)], { head: 2, target: 6 })
   assert.deepEqual(scFirst.slice(0, 2).map((x) => x.source), ['yandex', 'yandex'])
   assert.ok(scFirst.slice(2, 6).some((x) => x.source === 'soundcloud'), 'SoundCloud остаётся внутри целей')
+})
+
+test('discovery-элементы: причина «похож на X», флаг discovery и via related у Яндекса и SoundCloud', () => {
+  const seed = { value: 'Ghostface Playa', weight: 2.5, style: null, relatedTo: 'MUPP' }
+  const ym = yandexOnlineWaveItem({ id: 'ym:1:2', artist: 'Ghostface Playa', title: 'Track', duration: 180 }, seed, 2.2)
+  assert.equal(ym.reason, 'похож на MUPP')
+  assert.equal(ym.via, 'related')
+  assert.equal(ym.discovery, true)
+  assert.equal(ym.relatedTo, 'MUPP')
+  const sc = soundcloudOnlineWaveItem({ id: 'sc:10', url: 'https://soundcloud.com/g/p', artist: 'Ghostface Playa', title: 'Track', duration: 180 }, seed, 2.1)
+  assert.equal(sc.reason, 'похож на MUPP')
+  assert.equal(sc.via, 'related')
+  assert.equal(sc.discovery, true)
+  const normal = yandexOnlineWaveItem({ id: 'ym:1:2', artist: 'MUPP', title: 'Track', duration: 180 }, { value: 'MUPP', weight: 3 }, 2.5)
+  assert.equal(normal.reason, 'твой артист')
+  assert.equal(normal.discovery, undefined)
+})
+
+test('selectOnline: avoidCredits не пускает артиста из знакомых, maxPerCredit=1 даёт разных новых', () => {
+  const mk = (i, artist, discovery = true) => ({
+    id: (discovery ? 'sc:' : 'ym:') + i, artist, title: 'T' + i, source: discovery ? 'soundcloud' : 'yandex',
+    onlineScore: 2, seed: 'seed-' + i, ...(discovery ? { discovery: true } : {}),
+  })
+  const known = [mk(1, 'MUPP', false), mk(2, 'Hardx', false)]
+  const disc = [mk(3, 'MUPP'), mk(4, 'Ghostface Playa'), mk(5, 'Ghostface Playa, Co'), mk(6, 'KSLV Noh')]
+  const picked = selectOnline(disc, { limit: 5, avoidCredits: new Set(['mupp']), maxPerCredit: 1 })
+  assert.deepEqual(picked.map((x) => x.id), ['sc:4', 'sc:6'], 'MUPP исключён, повтор артиста не берётся')
+  const pickedKnown = selectOnline(disc, { limit: 5, avoidCredits: new Set(['mupp']), maxPerCredit: 2 })
+  assert.ok(pickedKnown.every((x) => !String(x.artist).toLowerCase().includes('mupp')), 'avoidCredits работает при любом лимите')
+})
+
+test('mergeDiscoveryIntoOnline: 6 новых из 24 после первых трёх слотов, без соседних, хвост сохранён', () => {
+  const mk = (prefix, n) => Array.from({ length: n }, (_, i) => ({ id: prefix + i, artist: prefix + 'A' + i, title: 'T' + i, discovery: prefix === 'd' ? true : undefined }))
+  const known = mk('k', 30)
+  const disc = mk('d', 8)
+  const out = mergeDiscoveryIntoOnline(known, disc.slice(0, 6), { head: 3, target: 24 })
+  assert.equal(out.length, 36, 'ничего не потеряно')
+  assert.deepEqual(out.slice(0, 3).map((x) => x.id), ['k0', 'k1', 'k2'], 'первые три — знакомые')
+  const first = out.slice(0, 24)
+  const dIn = first.filter((x) => x.discovery)
+  assert.equal(dIn.length, 6, 'в первых 24 ровно квота новых (6)')
+  assert.equal(new Set(dIn.map((x) => x.id)).size, 6)
+  for (let i = 4; i < 24; i += 1) assert.ok(!(first[i].discovery && first[i - 1].discovery), 'новые не идут подряд')
+  const ids = out.map((x) => x.id)
+  assert.equal(new Set(ids).size, ids.length, 'дублей нет')
+  assert.deepEqual(mergeDiscoveryIntoOnline(known, [], { head: 3, target: 24 }), known, 'без новых порядок не меняется')
+  const scarce = mergeDiscoveryIntoOnline(known.slice(0, 10), disc.slice(0, 6), { head: 3, target: 24 })
+  assert.equal(scarce.length, 16)
+  assert.equal(scarce.filter((x) => x.discovery).length, 6)
 })

@@ -20,7 +20,7 @@ const themes = [
 const words=(s:string)=>s.toLowerCase().replaceAll('ё','е').match(/[\p{L}\d]+/gu) || []
 type List={name:string; source:string; covers:string[]; rows?:HubMedia[]; id?:number; personal?:boolean}
 type Props={query:string; catalog:(args:object)=>Promise<any>; art:(s?:string)=>string
-  personal:{key:string;title:string;artist:string;songId?:string;cover?:string;duration?:number}[]
+  personal:{key:string;title:string;artist:string;songId?:string;cover?:string;duration?:number;reason?:string;why?:{kind?:string}}[]
   visible:(artist:string,title:string)=>boolean; play:(rows:HubMedia[],index:number,name:string)=>void
   saved:string[]; refresh:()=>Promise<void>; reset:()=>void; pinned:string[]; togglePin:(name:string)=>void; requested:string
   onTrackMenu?:(e:MouseEvent, track:HubMedia)=>void}
@@ -37,6 +37,18 @@ function matchesTheme(terms:string[],theme:string[]){
 }
 function tracks(data:Track[]):HubMedia[]{
   return data.filter(t=>t.id && t.title && t.artist?.name).map(t=>({id:'dz:'+t.id,artist:t.artist.name,title:t.title,cover:t.album?.cover_medium,duration:t.duration,preview:t.preview,source:'deezer',popularity:t.rank}))
+}
+/** Личные подборки из микса дня: только то, что хаб уже подобрал под этот профиль. */
+function personalLists(personal:Props['personal']):List[]{
+  const rows=personal.slice(0,40).map(x=>({...x,id:x.key})) as (HubMedia & {reason?:string;why?:{kind?:string}})[]
+  if(!rows.length)return []
+  const make=(name:string,source:string,subset:typeof rows):List=>({name,source,rows:subset,covers:subset.map(r=>r.cover||''),personal:true})
+  const out:List[]=[make('Для тебя','Твой микс',rows)]
+  const taste=rows.filter(r=>/похоже на твой вкус|рядом с твоим вкусом/i.test(r.reason||'') || (r.why?.kind==='taste' && !/новое/i.test(r.reason||'')))
+  if(taste.length>=4)out.push(make('Точно в твой вкус','По твоим прослушиваниям',taste.slice(0,30)))
+  const fresh=rows.filter(r=>/новое для тебя/i.test(r.reason||'') || r.why?.kind==='near')
+  if(fresh.length>=3)out.push(make('Новое для тебя','Треки рядом с твоим вкусом',fresh.slice(0,30)))
+  return out
 }
 export function thematicSongs(query:string,catalog:Props['catalog']):Promise<HubMedia[]> | undefined {
   const terms=themeTerms(query)
@@ -114,7 +126,11 @@ export function SearchLists({query,catalog,art,personal,visible,play,saved,refre
   const lists:List[]=[]
   let keyword=query
   themes.forEach(([name,search,tags],i)=>{
-    if(!matchesTheme(terms,[name,search,tags]))return
+    const pinnedTheme=Boolean(requested && matchesTheme(themeTerms(requested),[name,search,tags]))
+    // При пустом запросе и загруженном личном миксе общие темы не показываем:
+    // витрина «Плейлисты» должна состоять из подборок под пользователя, а не
+    // из одинакового для всех набора «Для дрифта / Hardstyle / …».
+    if(!(terms.length ? matchesTheme(terms,[name,search,tags]) : (!personal.length || pinnedTheme)))return
     if(!lists.length && terms.length)keyword=search
     const rows=seeds[i].filter(x=>visible(x.artist,x.title))
     if(rows.length)lists.push({name,source:'Mango',rows,covers:rows.map(r=>r.cover)})
@@ -144,8 +160,7 @@ export function SearchLists({query,catalog,art,personal,visible,play,saved,refre
   const latest=fresh.filter(t=>visible(t.artist,t.title))
   if(wantsFresh && latest.length)lists.unshift({name:freshName,source:'Релизы за 30 дней',rows:latest,covers:latest.map(t=>t.cover||'')})
   if(!terms.length && personal.length){
-    const rows=personal.slice(0,40).map(x=>({...x,id:x.key}))
-    lists.unshift({name:'Для тебя',source:'По твоим вкусам',personal:true,rows,covers:rows.map(x=>x.cover||'')})
+    for(const card of personalLists(personal).reverse())lists.unshift(card)
   }
   useEffect(()=>{
     if(requested){const found=lists.find(x=>x.name===requested);if(found)setOpen(found)}

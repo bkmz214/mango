@@ -108,6 +108,32 @@ it('дрифт: открывает готовую подборку без сет
   expect(add.mock.calls[0][1].artist).toBe('Kordhell')
 })
 
+it('подборки на вкладке поиска строятся из личного микса, а не из общих тем',async()=>{
+  const mk=(artist:string,title:string,reason:string,kind:string)=>({artist,title,id:'cat:1',score:1,reason,why:{kind}})
+  vi.spyOn(api,'hubMix').mockResolvedValue({ready:true,evidence:1,results:[
+    mk('akkiemi','paranoia','похоже на твой вкус','taste'),
+    mk('UdieNnx','STRUCT','похоже на твой вкус','taste'),
+    mk('Hardx','od1n','рядом с твоим вкусом','taste'),
+    mk('Casper','on a mission','похоже на твой вкус','taste'),
+    mk('decaying','AVANGARD','новое для тебя','near'),
+    mk('nashi','SARRA','новое для тебя','taste'),
+    mk('Luke Muzzic','Radio','новое для тебя','near'),
+  ]})
+  const input=await start()
+  fireEvent.change(input,{target:{value:''}})
+  await act(async()=>{fireEvent.click(screen.getByText('Поиск'))})
+  await waitFor(()=>expect(screen.getByText('Точно в твой вкус')).toBeTruthy())
+  const box=screen.getByLabelText('Готовые плейлисты')
+  expect(within(box).getByText('Для тебя')).toBeTruthy()
+  expect(within(box).getByText('Новое для тебя')).toBeTruthy()
+  expect(within(box).queryByText('Для дрифта')).toBeNull()
+  expect(within(box).queryByText('Hardstyle')).toBeNull()
+  // Личная подборка открывается и играет треки из микса, а не статический seed.
+  fireEvent.click(within(box).getByText('Новое для тебя'))
+  expect(within(box).getByText('decaying')).toBeTruthy()
+  expect(within(box).queryByText('Murder In My Mind')).toBeNull()
+})
+
 it('онлайн-плейлист: подгружает вторую страницу и ставит треки в очередь по порядку',async()=>{
   const input=await start()
   const invoke=vi.fn(async(_cmd,args)=>JSON.stringify(args.section==='playlists'?{data:[{id:42,title:'Winter Mix',nb_tracks:2}]}:

@@ -314,6 +314,7 @@ export function onlineWaveItem(entry, seed, score) {
 export function yandexOnlineWaveItem(track, seed, score) {
   const id = String(track && track.id || '')
   if (!/^ym:\d+:\d*$/.test(id) || !track.title || !track.artist) return null
+  const relatedTo = seed.relatedTo || ''
   return {
     id,
     title: track.title,
@@ -323,10 +324,11 @@ export function yandexOnlineWaveItem(track, seed, score) {
     duration: Number(track.duration) || 0,
     source: 'yandex',
     online: true,
-    via: seed.style ? 'style' : 'artist',
-    reason: seed.style ? 'стиль: ' + (seed.label || seed.value) : 'твой артист',
+    via: relatedTo ? 'related' : (seed.style ? 'style' : 'artist'),
+    reason: seed.style ? 'стиль: ' + (seed.label || seed.value) : (relatedTo ? 'похож на ' + relatedTo : 'твой артист'),
     onlineScore: Math.round(score * 1000) / 1000,
     seed: String(seed.value || ''),
+    ...(relatedTo ? { discovery: true, relatedTo } : {}),
   }
 }
 
@@ -354,6 +356,7 @@ export function soundcloudOnlineWaveItem(track, seed, score) {
   const id = String(track && track.id || '')
   const url = String(track && track.url || '')
   if (!/^sc:\d+$/.test(id) || !/^https?:\/\//i.test(url) || !track.title || !track.artist) return null
+  const relatedTo = seed.relatedTo || ''
   return {
     id,
     url,
@@ -364,10 +367,11 @@ export function soundcloudOnlineWaveItem(track, seed, score) {
     duration: Number(track.duration) || 0,
     source: 'soundcloud',
     online: true,
-    via: seed.style ? 'style' : 'artist',
-    reason: seed.style ? 'стиль: ' + (seed.label || seed.value) : 'твой артист',
+    via: relatedTo ? 'related' : (seed.style ? 'style' : 'artist'),
+    reason: seed.style ? 'стиль: ' + (seed.label || seed.value) : (relatedTo ? 'похож на ' + relatedTo : 'твой артист'),
     onlineScore: Math.round(score * 1000) / 1000,
     seed: String(seed.value || ''),
+    ...(relatedTo ? { discovery: true, relatedTo } : {}),
   }
 }
 
@@ -383,8 +387,8 @@ export function soundcloudOnlineWaveItem(track, seed, score) {
  * половины списка. Второй проход добирает вторые треки затравок, если в волне
  * ещё остались места.
  */
-export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), heardDays = 14, skipKeys = new Set(), salt = 0 } = {}) {
-  const MAX_PER_CREDIT = 2
+export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), heardDays = 14, skipKeys = new Set(), salt = 0, avoidCredits = null, maxPerCredit = 2 } = {}) {
+  const MAX_PER_CREDIT = Math.max(1, Number(maxPerCredit) || 2)
   const MAX_PER_SEED = 2
   const heard = new Set()
   for (const e of events || []) {
@@ -441,7 +445,10 @@ export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), h
       if (pass > 0 && uses !== 1) return false
       if (uses >= MAX_PER_SEED) return false
     }
-    for (const c of creditKeys(item)) if ((credits.get(c) || 0) >= MAX_PER_CREDIT) return false
+    for (const c of creditKeys(item)) {
+      if (avoidCredits && avoidCredits.has(c)) return false
+      if ((credits.get(c) || 0) >= MAX_PER_CREDIT) return false
+    }
     return true
   }
   const take = (item) => {
@@ -506,12 +513,41 @@ export function interleaveOnlineSources(list, { head = 3, target = null, cloudSh
 }
 
 /**
- * Cooldown артиста — мягкое правило «отдохнуть», а не запрет: после
- * активного вечера под него попадают почти все любимые артисты, и онлайн-
- * радио оставалось без единой песни. Если свежих кандидатов меньше minFresh,
- * добиваем пул охлаждёнными (незнакомые треки тех же артистов — всё ещё новое;
- * прослушанное за 14 дней отсеивает selectOnline).
+ * Вставить квоту «новых» артистов в уже перемешанную онлайн-очередь:
+ * первые `head` слотов остаются за знакомыми, дальше discovery равномерно
+ * распределяются в пределах первых `target` слотов. Лишние знакомые и новые
+ * уходят в хвост.
  */
+export function mergeDiscoveryIntoOnline(knownMixed, discovery, { head = 3, target = null } = {}) {
+  const list = Array.isArray(knownMixed) ? knownMixed.slice() : []
+  const disc = (Array.isArray(discovery) ? discovery : []).filter(Boolean)
+  if (!disc.length) return list
+  if (!list.length) return disc.slice()
+  const total = list.length + disc.length
+  const tgt = Math.max(1, Math.min(total, Math.floor(Number(target) || total)))
+  const h = Math.max(0, Math.min(tgt, list.length, Math.floor(Number(head) || 0)))
+  const slots = tgt - h
+  if (slots < 2) return list.concat(disc)
+  const dCount = Math.min(disc.length, Math.floor(slots / 2))
+  if (dCount < 1) return list.concat(disc)
+  const needKnown = slots - dCount
+  const bodyKnown = list.slice(h, h + needKnown)
+  // Знакомых не хватило на тело очереди — просто добавляем новых в конец.
+  if (bodyKnown.length < needKnown) return list.concat(disc)
+  const pos = new Set()
+  for (let i = 0; i < dCount; i += 1) {
+    let p = Math.min(slots - 1, Math.floor(((i + 1) * slots) / (dCount + 1)))
+    while (pos.has(p)) p += 1
+    pos.add(p)
+  }
+  if (pos.size !== dCount) return list.concat(disc)
+  const bodyDisc = disc.slice(0, dCount)
+  const body = []
+  let di = 0, ki = 0
+  for (let i = 0; i < slots; i += 1) body.push(pos.has(i) ? bodyDisc[di++] : bodyKnown[ki++])
+  return list.slice(0, h).concat(body, list.slice(h + needKnown), disc.slice(dCount))
+}
+
 /**
  * Cooldown артиста — мягкое правило «отдохнуть», а не запрет: после
  * активного вечера под него попадают почти все любимые артисты, и онлайн-
