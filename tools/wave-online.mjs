@@ -342,13 +342,21 @@ export function blendOnlineIntoWave(list, online, { limit = 20, share = 0.4, fro
   const growth = Math.max(0, finalLen - result.length)
   const replaceCount = Math.max(0, items.length - growth)
   const keep = protectedIndexSet(protect, result)
+  // Когда онлайн должен занять всю волну (share >= 1), но пул короче limit
+  // (первый прогон после старта, пока iTunes/Яндекс отдают мало), ставим
+  // онлайн в самые первые слоты, а каталог оставляем в хвосте: равномерная
+  // сетка иначе ставила каталожные (возможно, неиграющие) треки уже на 3-е
+  // место. Для доли < 1 поведение прежнее — равномерное перемешивание.
+  const frontLoad = Number(share) >= 1
   let positions
   if (!keep.size) {
-    positions = onlineSlotPositions(result.length, replaceCount, start)
+    positions = frontLoad
+      ? Array.from({ length: Math.min(replaceCount, Math.max(0, result.length - start)) }, (_, i) => start + i)
+      : onlineSlotPositions(result.length, replaceCount, start)
   } else {
     const allowed = []
     for (let i = start; i < result.length; i += 1) if (!keep.has(i)) allowed.push(i)
-    positions = spreadAllowedPositions(allowed, replaceCount)
+    positions = frontLoad ? allowed.slice(0, replaceCount) : spreadAllowedPositions(allowed, replaceCount)
   }
   let used = 0
   for (const pos of positions) {

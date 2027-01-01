@@ -188,6 +188,22 @@ test('blendOnlineIntoWave: пустая очередь и пустой онла�
   assert.equal(blendOnlineIntoWave([], [{ id: 'itunes:1', artist: 'A', title: 'B' }], { limit: 10 }).added, 1)
 })
 
+test('blendOnlineIntoWave: при share=1 онлайн в первых слотах, каталог только в хвосте', () => {
+  const head = Array.from({ length: 6 }, (_, i) => ({ id: 'cat:' + i, artist: 'Artist' + i, title: 'T' + i }))
+  const online = Array.from({ length: 3 }, (_, i) => ({ id: 'ym:' + i, artist: 'Online' + i, title: 'O' + i }))
+  const { results, added } = blendOnlineIntoWave(head, online, { limit: 6, share: 1, from: 0 })
+  assert.equal(added, 3)
+  assert.equal(results.length, 6)
+  assert.deepEqual(results.slice(0, 3).map((r) => r.id), ['ym:0', 'ym:1', 'ym:2'])
+  assert.deepEqual(results.slice(3).map((r) => r.id), ['cat:3', 'cat:4', 'cat:5'])
+  // Защищённый локальный слот не заменяется, но онлайн всё равно идёт в начало.
+  const protectedRes = blendOnlineIntoWave(
+    [{ id: 'local:1', artist: 'Me', title: 'Mine', arm: { bucket: 'local' } }, ...head],
+    online, { limit: 7, share: 1, from: 0, protect: (r) => r?.arm?.bucket === 'local' },
+  )
+  assert.deepEqual(protectedRes.results.slice(0, 4).map((r) => r.id), ['local:1', 'ym:0', 'ym:1', 'ym:2'])
+})
+
 test('onlineSlotPositions: только хвост после первых трёх, без дублей', () => {
   const pos = onlineSlotPositions(20, 8)
   assert.equal(pos.length, 8)

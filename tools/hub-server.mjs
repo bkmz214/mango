@@ -5336,21 +5336,29 @@ async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onb
   // разнообразие, а вот 16+ кандидатов уже дают выбор на всю волну.
   const want = Math.max(16, Math.ceil(limit * ratio) + 8)
   const enough = Math.max(1, Math.min(want, Number(poolTarget) > 0 ? Number(poolTarget) : want))
-  // На смене вкуса ждём первый урожай; на том же — только короткую догрузку,
-  // дальше пул растёт фоном.
-  const budget = freshSig ? waitMs : Math.min(waitMs, 150)
+  const selectLimit = Math.max(Math.ceil(limit * ratio) + 4, 6)
   const t0 = Date.now()
-  // Мало набрать размер пула: selectOnline держит не больше одного трека
-  // артиста, и пул из 10 треков одного исполнителя даёт 1 онлайн-слот.
-  // Ждём, пока появится достаточно разных артистов (или закончится прогон).
-  const needArtists = Math.min(5, Math.max(3, Math.ceil(limit * ratio)))
+  // Готовность пула = сколько онлайн-треков реально выберет selectOnline из
+  // текущего пула (с учётом прослушанного за 14 дней, skipKeys, лимита
+  // артистов и ведущих). Раньше считались строки/ёмкость «в лоб», и пул из
+  // 78 треков, из которых половина уже слушана или делит артиста, объявлялся
+  // готовым, отдавая 14 онлайн-слотов вместо 24. Пересчёт тяжёлый, поэтому
+  // не чаще раза в 120 мс.
+  let readyAt = 0
+  let readyVal = false
   const poolReady = () => {
     if (ONLINE.pool.size < enough) return false
-    if (needArtists <= 1) return true
-    const artists = new Set()
-    for (const item of ONLINE.pool.values()) artists.add(String(item.artist || '').toLowerCase())
-    return artists.size >= needArtists
+    const now = Date.now()
+    if (now - readyAt < 120) return readyVal
+    readyAt = now
+    const cleaned = clean ? clean([...ONLINE.pool.values()]) : [...ONLINE.pool.values()]
+    readyVal = selectOnline(cleaned, { limit: selectLimit, events, skipKeys, salt }).length >= Math.min(enough, selectLimit)
+    return readyVal
   }
+  // На смене вкуса и пока пул не готов (например, прогрев стартовал раньше
+  // первого запроса) ждём первый урожай до waitMs; на готовом пуле — только
+  // короткую догрузку 150 мс, дальше пул растёт фоном.
+  const budget = (freshSig || !poolReady()) ? waitMs : Math.min(waitMs, 150)
   while (Date.now() - t0 < budget) {
     if (ONLINE.gen !== gen) break
     if (poolReady()) break
@@ -7706,8 +7714,11 @@ if (url.pathname === '/wave') {
     let localAdded = 0
     const isPolicyProtected = row => Boolean(row && row.arm &&
       (row.arm.bucket === 'explore' || row.arm.bucket === 'session'))
-    const isNotOnlineReplaceable = row => Boolean(row && row.arm &&
-      (row.arm.bucket === 'explore' || row.arm.bucket === 'session' || row.arm.bucket === 'local'))
+    // Онлайн — основной источник волны: защищаем только локальную библиотеку
+    // (она точно играет). Слоты explore и session каталога тоже заменяются
+    // онлайном, иначе они снова ставили в волну неиграющие каталожные треки,
+    // а «текущий настрой» и так учтён в событиях вкуса для онлайн-затравок.
+    const isNotOnlineReplaceable = row => Boolean(row && row.arm && row.arm.bucket === 'local')
     if (scope === 'all' && !onboarding) {
       try {
         // Доля считается от видимой части, а не от всей порции: при догрузке
@@ -7744,11 +7755,13 @@ if (url.pathname === '/wave') {
           const seedTaste = seedOnline ? onlineSeedsForSeed(seedArtist) : null
           const weakTaste = onboarding || !(ladder.meta && ladder.meta.ready)
           // Волна не должна держаться за встроенный каталог: у готовой
-          // персональной волны онлайн-добор (iTunes + Яндекс при токене) —
-          // основной источник разнообразия: 60% слотов, каталог — меньшая часть.
+          // персональной волны онлайн (iTunes + Яндекс при токене) занимает все
+          // незащищённые слоты с первого места; каталог — только session/local
+          // и добор, если онлайн-пула не хватило. Так первые треки гарантированно
+          // играют, а не упираются в каталожный трек без источника.
           const share = seedOnline ? 0.3
             : (weakTaste ? Math.max(0.6, onlineShare(onboarding))
-              : (personal && !onboarding ? Math.max(onlineShare(onboarding), 0.6) : onlineShare(onboarding)))
+              : (personal && !onboarding ? 1 : onlineShare(onboarding)))
           const skipKeys = new Set(waveList.map((r) => trackKey(r.artist, r.title)))
           if (excluded) {
             for (const k of excluded) {
@@ -7773,7 +7786,11 @@ if (url.pathname === '/wave') {
                 try { const imported = readYandexTasteEvents(); return imported.length ? [...(events || []), ...imported] : events } catch { return events }
               })() : null,
               choice: personal ? choice : null, onboarding, limit, share, salt,
-              waitMs: seedOnline ? 3200 : (onboarding ? 7000 : 3000),
+              // Первый прогон после старта хаба набирает онлайн-пул с нуля:
+              // при медленном iTunes/Яндексе 6.5 с не хватало (21–24 слота
+              // получались только со второго запроса). 9 с — потолок первого
+              // ожидания; на готовом пуле ответ идёт сразу (ожидание 150 мс).
+              waitMs: seedOnline ? 3200 : (onboarding ? 7000 : 9000),
               clean: cleanOnline,
               skipKeys,
               seeds: seedOnline ? seedTaste : null,
@@ -7782,7 +7799,7 @@ if (url.pathname === '/wave') {
           const externalPicked = (await externalPromise).filter((item) => autoLangOk(item) && !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
           const allPicked = externalPicked.length ? [...externalPicked, ...picked] : picked
           if (allPicked.length) {
-            const merged = blendOnlineIntoWave(waveList, allPicked, { limit, share, from: seedOnline || !weakTaste ? 3 : 0,
+            const merged = blendOnlineIntoWave(waveList, allPicked, { limit, share, from: 0,
               protect: isNotOnlineReplaceable })
             waveList = merged.results
             onlineAdded = merged.added
@@ -8890,16 +8907,24 @@ if (url.pathname === '/yt-audio') {
           const dead = scUrl !== null && isDefinitiveMiss(e)
           if (unavailableAudio.record(scKey, cleanMiss, scUrl === null) || dead) {
             if (dead) unplayableWave.add(artist, title, { dead: true })
+            else unplayableWave.add(artist, title)
             return { error: 'Трек временно недоступен', status: 424 }
           }
           if (scUrl === null) {
             return { error: 'Резервный поиск не ответил. Повторите попытку', status: 503 }
           }
+          // Ни YouTube, ни SoundCloud не дали подходящей записи (bot-check, нет
+          // полной версии). Убираем трек из волны на сутки, не объявляя мёртвым
+          // навсегда: при ручном поиске он по-прежнему пробуется.
+          unplayableWave.add(artist, title)
           return { error: 'Не удалось получить подходящую запись с YouTube или SoundCloud', status: 502 }
         }
         if (Date.now() >= until || res.headersSent || res.destroyed) return { error: 'Истёк срок запуска', status: 504 }
         const scFile = await ensureScFile(scUrl).catch(() => null)
-        if (!scFile) return { error: 'Не удалось загрузить резервную запись', status: 502 }
+        if (!scFile) {
+          unplayableWave.add(artist, title)
+          return { error: 'Не удалось загрузить резервную запись', status: 502 }
+        }
         const selected = scPickCache.get(scKey)
         if (selected?.url === scUrl && cacheFileOk(scFile)) {
           selected.published = true
