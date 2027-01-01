@@ -4,6 +4,7 @@ import {
   buildTasteFilter, trackRegion, tasteFilterPenalty, tasteFilterBlocks,
   learnedGenrePenalties, artistCooldowns, artistCooldownPenalties,
   skippedArtistCooldowns, ARTIST_SKIP_COOLDOWN,
+  artistCreditKeys, isCooledArtistName,
   positiveOtherTaste,
   REGION_PENALTY, ARTIST_COOLDOWN_PENALTY,
 } from './taste-guards.mjs'
@@ -192,4 +193,22 @@ test('positiveOtherTaste: не-доминирующий язык остаётс�
   assert.ok(!allow.tags.has('pop'), 'скипнутый стиль не становится исключением')
   assert.ok(allow.artists.has(artistGroupKey('Hardstyle Demon')))
   assert.ok(!allow.artists.has(artistGroupKey('Кино')), 'доминирующий язык не нуждается в исключении')
+})
+
+test('cooldown по скипам: соавторы коллаба охлаждаются вместе с первым артистом', () => {
+  const ev = (type, artist, title, hoursAgo) => ({ type, artist, title, ts: NOW - hoursAgo * HOUR })
+  assert.deepEqual(new Set(artistCreditKeys('tontrader, Maskid')), new Set(['tontrader', 'maskid']))
+  assert.ok(artistCreditKeys('Alpha & Beta feat. Gamma').includes('gamma'))
+  const one = [ev('skip', 'tontrader, Maskid', 'do it x hoodtrap', 1)]
+  assert.equal(skippedArtistCooldowns(one, { now: NOW }).has('maskid'), false, 'одного скипа мало')
+  const two = [
+    ...one,
+    ev('skip', 'tontrader, Maskid', 'Voyage Voyage x mylancore slowed', 0.5),
+  ]
+  const map = skippedArtistCooldowns(two, { now: NOW })
+  assert.ok(map.has(artistGroupKey('tontrader')), 'первый артист охлаждён')
+  assert.ok(map.has('maskid'), 'соавтор Maskid тоже охлаждён — из-за него он снова лез в волну')
+  assert.equal(isCooledArtistName(map, 'Maskid'), true)
+  assert.equal(isCooledArtistName(map, 'Maskid & Someone'), true, 'коллаб с охлаждённым соавтором не проходит')
+  assert.equal(isCooledArtistName(map, 'Other Artist'), false)
 })

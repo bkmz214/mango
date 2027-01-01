@@ -70,7 +70,7 @@ import { createUnplayableStore } from './unplayable-wave.mjs'
 import { filterByDislikes, artistDislikeSet, langDislikeSet, dislikeKeyOf } from './dislike-levels.mjs'
 import { parseLocalShare, pickLocalCandidates, mergeLocalInto, deferSkipped } from './wave-local.mjs'
 import { backfillGenreTags, styleAnchors, styleTagForGenre } from './genre-styles.mjs'
-import { buildTasteSeeds, canonicalArtist, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare, isHolidayTitle, yandexArtistMatches } from './wave-online.mjs'
+import { buildTasteSeeds, canonicalArtist, splitArtistName, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem, yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineShare, isHolidayTitle, yandexArtistMatches, orderCatalogByReadiness, spreadCatalogInWave, relaxCooledOnline } from './wave-online.mjs'
 import { itunesTracksFor } from './grow-sources.mjs'
 import { seedsFromSearches, seedsFromPlaylists, seedsFromLikes, seedsFromHistory, mergeTasteSeeds } from './taste-seeds.mjs'
 import { buildWaveLadder } from './wave-ladder.mjs'
@@ -109,7 +109,7 @@ import { langProfile, langMultipliers, catalogLangShares, topLangs, trackLang, d
 import { eraStationList, ERA_STATION_MIN } from './release-year.mjs'
 import { yearProfile, yearMultipliers, catalogYearShares } from './year-signal.mjs'
 import { affinityMap, affinitySeeds, graphReserve, artistGroupKey } from './artist-affinity.mjs'
-import { buildTasteFilter, artistCooldownPenalties, tasteFilterBlocks, skippedArtistCooldowns, ARTIST_COOLDOWN_PENALTY, positiveOtherTaste } from './taste-guards.mjs'
+import { buildTasteFilter, artistCooldownPenalties, tasteFilterBlocks, skippedArtistCooldowns, ARTIST_COOLDOWN_PENALTY, positiveOtherTaste, isCooledArtistName } from './taste-guards.mjs'
 import { artistMatches } from './grow-sources.mjs'
 import { mergeYandex, syncYandexPlaylists, storePath as playlistStorePath } from './catalog-playlists.mjs'
 import { cachedPlaylistTaste, discoveryBonus, playlistTrackKey } from './playlist-taste.mjs'
@@ -661,6 +661,21 @@ function ytFileKey(artist, title, quality, ytId) {
 
 function ytDirectKey(artist, title, ytId) {
   return ytId ? 'video:' + ytId : (artist + '|' + title).toLowerCase()
+}
+
+/**
+ * Соседние rr-хосты для той же подписанной ссылки googlevideo: медленная или
+ * молчащая нода не должна заставлять ждать полного переизвлечения. Формат
+ * ссылки: https://rr3---sn-xxxx.googlevideo.com/videoplayback?...
+ */
+function ytMirrorUrls(base) {
+  const m = /^(https?:\/\/)rr(\d+)(---[a-z0-9.-]+\.googlevideo\.com)(\/.*)$/i.exec(String(base || ''))
+  if (!m) return []
+  const list = []
+  for (const n of [2, 6, 1, 3]) {
+    if (n !== Number(m[2])) list.push(m[1] + 'rr' + n + m[3] + m[4])
+  }
+  return list
 }
 
 const playback = new AsyncLocalStorage()
@@ -2553,9 +2568,22 @@ function warmFile(key, artist, title, file, quality, videoId = null) {
   const job = ytDownload(artist, title, file, quality, warm, null, warm, videoId)
   job.warm = warm
   ytWarming.set(key, job)
-  if (typeof ytWarmBackoff !== 'undefined') job.then(() => { ytWarmBackoff.recordSuccess() }, (e) => {
+  const warmTrackKeyOf = () => (typeof trackKey === 'function' ? trackKey(artist, title) : (String(artist || '').toLowerCase() + '|' + String(title || '').toLowerCase()))
+  if (typeof ytWarmBackoff !== 'undefined') job.then(() => {
+    ytWarmBackoff.recordSuccess()
+    try { globalThis.__ytWarmFails?.delete(warmTrackKeyOf()) } catch { /* счётчик не критичен */ }
+  }, (e) => {
     const st = ytWarmBackoff.recordFailure(e)
     console.log('[warm]', JSON.stringify({ ok: false, artist, title, ...st }))
+    // Счётчик неудач прогрева: трек, который не греется (битый экстракт,
+    // bot-check, мёртвые зеркала), не ставим в раннюю часть очереди, пока
+    // есть готовые варианты. Иначе человек упирается в 10-секундную тишину.
+    try {
+      const warmTrackKey = warmTrackKeyOf()
+      const fails = (globalThis.__ytWarmFails ||= new Map())
+      fails.set(warmTrackKey, (fails.get(warmTrackKey) || 0) + 1)
+      if (fails.size > 600) fails.delete(fails.keys().next().value)
+    } catch { /* счётчик не критичен */ }
     // Подтверждённого «нигде нет» хватит надолго: не тянем такой трек в волну
     // снова и не запускаем поиск на каждом обновлении.
     if (isDefinitiveMiss(e) && globalThis.__unplayableWave) {
@@ -3789,8 +3817,7 @@ function waveTasteFilter({ db = null, events = [], extraTracks = [] } = {}) {
 }
 
 function isCooledArtist(cooldowns, item) {
-  const key = artistGroupKey(item && item.artist)
-  return Boolean(key && cooldowns && cooldowns.has(key))
+  return isCooledArtistName(cooldowns, item && item.artist)
 }
 
 function readExternalSources() {
@@ -5310,8 +5337,19 @@ function startOnlineRefresh(db, sig, seeds, gen) {
  * waitMs, пока наберётся достаточно (или закончится прогон).
  */
 async function onlineWaveCandidates(db, { events, seedEvents = null, choice, onboarding, limit, waitMs, clean, skipKeys, share, salt = 0, seeds: seedOverride = null, poolTarget = null }) {
-  const seeds = Array.isArray(seedOverride) && seedOverride.length ? seedOverride
+  let seeds = Array.isArray(seedOverride) && seedOverride.length ? seedOverride
     : onlineSeedsForTaste(db, Array.isArray(seedEvents) && seedEvents.length ? seedEvents : events, choice)
+  // Артист, которого только что скипнули (2+ разных трека за 6 ч), не ведёт
+  // волну 12 ч — ни сам, ни как соавтор скинутого коллаба. Иначе онбординг-
+  // затравки (Maskid, NTLXSQ?) продолжали бы поставлять треки, которые
+  // человек уже дважды пропустил.
+  try {
+    const cooled = skippedArtistCooldowns(Array.isArray(events) ? events : [], { now: Date.now() })
+    if (cooled.size) {
+      const kept = seeds.filter((s) => !isCooledArtistName(cooled, s.value))
+      if (kept.length) seeds = kept
+    }
+  } catch { /* фильтр затравок — не повод падать */ }
   if (!seeds.length) return []
   const sig = seeds.map((s) => s.value.toLowerCase() + '|' + (s.style || '')).join('||')
   const freshSig = sig !== ONLINE.sig
@@ -7570,7 +7608,10 @@ if (url.pathname === '/wave') {
       return tags.some((t) => autoLangPolicy.tags.has(t))
     }
     const cleanOnlineBase = (list) => unplayableWave.filter(dropExcluded(filterAiMarked(filterDisliked(list), wantsNoAi(url)), excluded))
-    const cleanOnline = (list) => cleanOnlineBase(list).filter((item) => autoLangOk(item) && !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)) && !isCooledArtist(cooldown, item))
+    const cleanOnline = (list) => {
+      const base = cleanOnlineBase(list).filter((item) => autoLangOk(item) && !isRecentSkip(item) && !(waveFilter && tasteFilterBlocks(waveFilter, item)))
+      return relaxCooledOnline(base, (item) => isCooledArtist(cooldown, item))
+    }
     if (seedRequested) {
       // Радио по треку не должно начинать с того же трека: косинус 1.0
       // гарантирует ему первое место, и волна выглядит как «ничего не нашлось».
@@ -7900,6 +7941,28 @@ if (url.pathname === '/wave') {
       } catch { /* нет подсказки */ }
       waveList = spaceArtists(waveList, { previous, window: 4, head: 15 })
     }
+    // Каталожные треки не должны идти сплошным блоком в хвосте: часть из них
+    // не греется (YouTube то bot-check, то EXTRACT_FAILED) и стартует с
+    // задержкой. Сначала уже закэшированные (0), затем непроверенные (1),
+    // «тяжёлые» с двумя провалами прогрева (2) — в конец очереди; потом
+    // разводим их равномерно между онлайн-слотами, не раньше третьего места.
+    {
+      try {
+        const q = url.searchParams.get('quality') === 'eco' ? 'eco' : 'high'
+        const adir = path.join(audioCacheDir(), 'yt')
+        const fails = globalThis.__ytWarmFails
+        waveList = orderCatalogByReadiness(waveList, (it) => {
+          const artist = String(it.artist || ''), title = String(it.title || '')
+          if (!artist || !title) return 1
+          const key = ytFileKey(artist, title, q, null)
+          const file = ytCachePath(adir, key, null, () => resolveCache[(artist + '|' + title).toLowerCase()]?.id)
+          if (cacheFileOk(file)) return 0
+          const n = fails ? (fails.get(trackKey(artist, title)) || 0) : 0
+          return n >= 2 ? 2 : 1
+        })
+      } catch { /* порядок — не повод падать */ }
+    }
+    waveList = spreadCatalogInWave(waveList, { start: 2 })
     scheduleListenBrainzEnrich()
     perf.record('wave', Date.now() - tWave)
     perf.record('wave:' + scope, Date.now() - tWave)
@@ -8761,6 +8824,22 @@ if (url.pathname === '/yt-audio') {
             const why = e.httpStatus ? 'http-' + e.httpStatus : /не ответил за/.test(e.message) ? 'headers-timeout' : 'stream-failed'
             console.log('[yt-attempt]', JSON.stringify({trace:playback.getStore()?.trace,stage:'cached-m4a',status:why,elapsedMs:Date.now()-tProg}))
             ytUrlCache.delete(ckey)
+            // Медленная нода: та же подписанная ссылка на соседнем rr-хосте
+            // часто живая. Пробуем два зеркала с коротким сроком на заголовки,
+            // прежде чем уходить в холодное извлечение и полную закачку:
+            // иначе один молчащий хост стоил 2 с таймаута + 8 с холодного пути.
+            if (why === 'headers-timeout' || e?.code === 'ECONNRESET' || e?.code === 'ESLOWNODE') {
+              for (const mUrl of ytMirrorUrls(resolved).slice(0, 2)) {
+                if (res.headersSent) break
+                try {
+                  r = await streamToResponse(mUrl, file, res, { timeout: 30000, headerTimeout: 1400, headers: cached?.headers || null, onFirstByte: () => { firstByteAt = Date.now() - tProg } })
+                  evictYtCache(path.dirname(file))
+                  const total = Date.now() - tProg
+                  console.log('[yt] ' + artist + ' - ' + title + ': ' + total + 'ms ' + JSON.stringify({ mode: 'progressive-mirror', firstByte: firstByteAt, host: new URL(mUrl).host }))
+                  return r
+                } catch (mErr) { if (res.headersSent) throw mErr }
+              }
+            }
             // Молчание CDN — не протухшая ссылка, а медленный хост. Вторая
             // такая же попытка с новой ссылкой снова повиснет и добавит ещё
             // столько же: замер 2026-12-06 дал 4 + 4 с ожидания и 11.7 с на

@@ -6024,7 +6024,7 @@ export default function App2() {
         </div>
       </main>
 
-      <footer className="player" onKeyDown={e=>{if(artistPage && e.key==='Escape'){e.preventDefault();e.stopPropagation();setArtistPage('')}}}>
+      <footer className="player" onContextMenu={e=>current && openCtx(e,current)} onKeyDown={e=>{if(artistPage && e.key==='Escape'){e.preventDefault();e.stopPropagation();setArtistPage('')}}}>
         <div className="now" onContextMenu={e=>current && openCtx(e,current)}>
           <button className="now-cover" aria-label={current ? 'Все версии: ' + current.title : 'Ничего не играет'} data-tip={current ? 'Все версии трека' : undefined} disabled={!current} onClick={() => { if (current) void openSong(current.artist, current.title, current.cover, current.songId) }}><Cover src={current?.cover} songId={current?.songId} /></button>
           {/* Пустой плеер: одна заглушка, а не три. Без трека подпись молчит. */}

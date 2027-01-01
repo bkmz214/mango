@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   buildTasteSeeds, onlineSignature, fetchArtistRadio, scoreOnlineTrack, onlineWaveItem,
   yandexOnlineWaveItem, selectOnline, blendOnlineIntoWave, onlineSlotPositions, onlineShare, splitArtistName, isHolidayTitle, canonicalArtist, yandexArtistMatches, creditArtistMatches,
+  orderCatalogByReadiness, spreadCatalogInWave, isCatalogWaveRow, relaxCooledOnline,
 } from './wave-online.mjs'
 
 const track = (id, artist, title, extra = {}) => ({
@@ -416,4 +417,53 @@ test('selectOnline: запасные iTunes-треки идут после ян�
   assert.deepEqual(onlyOne.map((x) => x.id), ['ym:1:1'], 'пока есть основной источник, запасной слот не занимает')
   const both = selectOnline([fb, ym], { limit: 10, now })
   assert.deepEqual(both.map((x) => x.id), ['ym:1:1', 'itunes:1'], 'запасной добирает, когда основных не хватает')
+})
+
+test('orderCatalogByReadiness: закэшированные каталожные впереди, провалившие прогрев — в конце, онлайн не трогаем', () => {
+  const online = (i) => ({ id: 'ym:' + i + ':' + i, artist: 'Y' + i, title: 'T' + i, source: 'yandex', online: true })
+  const cat = (i, extra = {}) => ({ id: 'cat:' + i, artist: 'C' + i, title: 'K' + i, source: 'catalog', ...extra })
+  const list = [online(1), online(2), cat(1), cat(2), cat(3), online(3)]
+  const levels = { 'cat:1': 2, 'cat:2': 0, 'cat:3': 1 }
+  const out = orderCatalogByReadiness(list, (it) => levels[it.id])
+  assert.deepEqual(out.map((x) => x.id), ['ym:1:1', 'ym:2:2', 'cat:2', 'cat:3', 'cat:1', 'ym:3:3'])
+  assert.equal(out[0], list[0], 'онлайн-слоты и их порядок сохранены')
+  const local = { id: 'cat:local:5', artist: 'L', title: 'Local', source: 'catalog', songId: 'song-5' }
+  const withLocal = orderCatalogByReadiness([local, cat(1), cat(2)], (it) => (it.id === 'cat:2' ? 0 : 2))
+  assert.equal(withLocal[0], local, 'локальный трек не считается каталожным')
+})
+
+test('spreadCatalogInWave: каталожные не идут подряд и не занимают первые два места', () => {
+  const rows = []
+  for (let i = 0; i < 17; i += 1) rows.push({ id: 'ym:' + i + ':' + i, artist: 'Y' + i, title: 'T' + i, source: 'yandex', online: true })
+  for (let i = 0; i < 7; i += 1) rows.push({ id: 'cat:' + i, artist: 'C' + i, title: 'K' + i, source: 'catalog' })
+  const out = spreadCatalogInWave(rows, { start: 2 })
+  assert.equal(out.length, rows.length)
+  assert.equal(new Set(out.map((x) => x.id)).size, rows.length, 'ничего не потеряно и не задвоено')
+  assert.deepEqual(out.slice(0, 2).map((x) => x.id), ['ym:0:0', 'ym:1:1'], 'первые два места — онлайн')
+  for (let i = 1; i < out.length; i += 1) {
+    assert.ok(!(isCatalogWaveRow(out[i - 1]) && isCatalogWaveRow(out[i])), 'каталожные не соседствуют на позиции ' + i)
+  }
+  const cats = out.filter(isCatalogWaveRow).map((x) => x.id)
+  assert.deepEqual(cats, ['cat:0', 'cat:1', 'cat:2', 'cat:3', 'cat:4', 'cat:5', 'cat:6'], 'порядок каталожных (по готовности) сохранён')
+  const online = out.filter((x) => !isCatalogWaveRow(x)).map((x) => x.id)
+  assert.deepEqual(online, rows.slice(0, 17).map((x) => x.id), 'порядок онлайна сохранён')
+  // Граничные случаи: без каталожных и только каталожные — без изменений.
+  const onlyOnline = rows.slice(0, 5)
+  assert.deepEqual(spreadCatalogInWave(onlyOnline), onlyOnline)
+  const onlyCats = rows.slice(17)
+  assert.deepEqual(spreadCatalogInWave(onlyCats), onlyCats)
+})
+
+test('relaxCooledOnline: при нехватке свежих добирает охлаждёнными, при избытке — только свежие', () => {
+  const mk = (i) => ({ id: 'ym:' + i + ':' + i, artist: 'A' + i, title: 'T' + i })
+  const cooledSet = new Set(['A0', 'A1', 'A2'])
+  const isCooled = (it) => cooledSet.has(it.artist)
+  const few = Array.from({ length: 5 }, (_, i) => mk(i))
+  const mixed = relaxCooledOnline(few, isCooled)
+  assert.equal(mixed.length, 5, 'охлаждённые вернулись в пул, а не оставили волну без онлайна')
+  assert.deepEqual(mixed.slice(0, 2).map((x) => x.id), ['ym:3:3', 'ym:4:4'], 'свежие идут раньше охлаждённых')
+  const many = Array.from({ length: 20 }, (_, i) => mk(i))
+  const onlyFresh = relaxCooledOnline(many, isCooled)
+  assert.equal(onlyFresh.length, 17)
+  assert.ok(onlyFresh.every((it) => !isCooled(it)), 'когда свежих достаточно, охлаждённые не нужны')
 })

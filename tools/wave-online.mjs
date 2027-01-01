@@ -423,6 +423,86 @@ export function selectOnline(pool, { limit = 8, events = [], now = Date.now(), h
 }
 
 /**
+ * Каталожные треки — по готовности: уже закэшированные (0) впереди,
+ * непроверенные (1) следом, треки с провалившимся прогревом (2) в конце.
+ * Онлайн и локальные слоты остаются на местах; порядок внутри групп
+ * сохраняется (стабильная сортировка).
+ */
+/**
+ * Cooldown артиста — мягкое правило «отдохнуть», а не запрет: после
+ * активного вечера под него попадают почти все любимые артисты, и онлайн-
+ * радио оставалось без единой песни. Если свежих кандидатов меньше minFresh,
+ * добиваем пул охлаждёнными (незнакомые треки тех же артистов — всё ещё новое;
+ * прослушанное за 14 дней отсеивает selectOnline).
+ */
+export function relaxCooledOnline(list, isCooled, { minFresh = 16 } = {}) {
+  const rows = Array.isArray(list) ? list : []
+  if (typeof isCooled !== 'function') return rows.slice()
+  const fresh = []
+  const cooled = []
+  for (const item of rows) (isCooled(item) ? cooled : fresh).push(item)
+  if (fresh.length >= minFresh) return fresh
+  return fresh.concat(cooled)
+}
+
+export function orderCatalogByReadiness(list, levelOf) {
+  const rows = Array.isArray(list) ? list.slice() : []
+  if (typeof levelOf !== 'function') return rows
+  const positions = []
+  const cats = []
+  rows.forEach((it, i) => {
+    if (!it || it.songId) return
+    const isCat = it.source === 'catalog' || /^cat:\d+$/.test(String(it.id || ''))
+    if (!isCat) return
+    positions.push(i)
+    cats.push({ it, i, lvl: Number(levelOf(it)) || 0 })
+  })
+  if (cats.length < 2) return rows
+  cats.sort((a, b) => a.lvl - b.lvl || a.i - b.i)
+  positions.forEach((pos, i) => { rows[pos] = cats[i].it })
+  return rows
+}
+
+/** Каталожный ли это слот (не локальный файл и не онлайн). */
+export function isCatalogWaveRow(it) {
+  return Boolean(it && !it.songId && (it.source === 'catalog' || /^cat:\d+$/.test(String(it.id || ''))))
+}
+
+/**
+ * Развести каталожные треки по очереди, чтобы они не шли сплошным блоком.
+ *
+ * 2.3.18 ставила онлайн в начало, а каталог оставался хвостом: при доле 0.75
+ * после последнего онлайн-трека шли 6–7 каталожных подряд. Теперь порядок
+ * не-каталожных строк сохраняется, а каталожные расставляются равномерно
+ * (первая позиция — не раньше `start`, соседние каталожные не слипаются,
+ * пока это возможно). Порядок самих каталожных строк (по готовности)
+ * сохраняется: закэшированные окажутся раньше «тяжёлых».
+ */
+export function spreadCatalogInWave(list, { start = 2 } = {}) {
+  const rows = Array.isArray(list) ? list : []
+  const n = rows.length
+  if (n < 3) return rows.slice()
+  const cats = rows.filter(isCatalogWaveRow)
+  const others = rows.filter((it) => !isCatalogWaveRow(it))
+  const c = cats.length
+  if (!c || c === n) return rows.slice()
+  const st = Math.max(0, Math.min(Math.floor(Number(start) || 0), n))
+  const from = n - st >= c && n > 6 ? st : 0
+  const span = n - from
+  const slots = new Set()
+  for (let i = 0; i < c; i += 1) slots.add(Math.min(n - 1, from + Math.floor(((i + 0.5) * span) / c)))
+  if (slots.size !== c) return rows.slice()
+  const out = []
+  let ci = 0
+  let oi = 0
+  for (let pos = 0; pos < n; pos += 1) {
+    if (slots.has(pos)) out.push(cats[ci++])
+    else out.push(others[oi++])
+  }
+  return out
+}
+
+/**
  * Встроить онлайн-треки в уже собранную волну.
  *
  * Первые три места не трогаем (это точные попадания каталога/открывашки),

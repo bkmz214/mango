@@ -48,6 +48,31 @@ export const ARTIST_SKIP_COOLDOWN = {
   cooldownHours: 12,
 }
 
+/**
+ * Ключи всех участников кредита: для «A, B & C» — и A, и B, и C.
+ * Скип коллаборации — сигнал про каждого соавтора, а не только про первого:
+ * «tontrader, Maskid» иначе охлаждал только tontrader, а Maskid продолжал
+ * приходить в волну из своих онбординг-затравок.
+ */
+export function artistCreditKeys(name) {
+  const raw = String(name || '').trim()
+  if (!raw) return []
+  const out = new Set()
+  const keysOf = (s) => { const k = artistGroupKey(s); if (k) out.add(k) }
+  keysOf(raw)
+  const parts = raw.split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bvs\.?\b|\bx\b|\bwith\b)\s*/i)
+    .map((s) => s.trim()).filter((s) => s.length >= 2)
+  if (parts.length > 1) for (const p of parts) keysOf(p)
+  return [...out]
+}
+
+/** Охлаждён ли артист (или любой из соавторов трека) по карте cooldown'ов. */
+export function isCooledArtistName(cooldowns, artist) {
+  if (!cooldowns || !cooldowns.size) return false
+  for (const key of artistCreditKeys(artist)) if (cooldowns.has(key)) return true
+  return false
+}
+
 // Язык -> регион. Это не про национальность человека, а про музыкальный
 // рынок/язык: волна не должна уводить в чужой регион, которого нет в профиле.
 const LANG_REGION = {
@@ -392,12 +417,12 @@ export function skippedArtistCooldowns(events = [], {
     if (!artist || !titleKey) continue
     const ts = Number(ev.ts) || 0
     if (!(ts > 0) || ts > now) continue
-    const key = artistGroupKey(artist)
-    if (!key) continue
-    let byTrack = byArtist.get(key)
-    if (!byTrack) { byTrack = new Map(); byArtist.set(key, byTrack) }
-    const prev = byTrack.get(titleKey)
-    if (prev == null || ts > prev) byTrack.set(titleKey, ts)
+    for (const key of artistCreditKeys(artist)) {
+      let byTrack = byArtist.get(key)
+      if (!byTrack) { byTrack = new Map(); byArtist.set(key, byTrack) }
+      const prev = byTrack.get(titleKey)
+      if (prev == null || ts > prev) byTrack.set(titleKey, ts)
+    }
   }
   const out = new Map()
   for (const [key, byTrack] of byArtist) {

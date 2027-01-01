@@ -1696,3 +1696,17 @@ it('волна: ручной выбор не подменяется соседн
   expect(audio.src).not.toContain('Song1')
   expect(audio.src).toContain('Song0')
 })
+
+it('плеер: ПКМ по пустому месту панели открывает меню текущего трека', async () => {
+  await wave()
+  expect(screen.queryByRole('menu')).toBeNull()
+  const center = document.querySelector('footer.player .center') as HTMLElement
+  expect(center).toBeTruthy()
+  await act(async () => { fireEvent.contextMenu(center, { clientX: 320, clientY: 640 }) })
+  expect(screen.getByRole('menu')).toBeTruthy()
+  await act(async () => { fireEvent.keyDown(document, { key: 'Escape' }) })
+  expect(screen.queryByRole('menu')).toBeNull()
+  const footer = document.querySelector('footer.player') as HTMLElement
+  await act(async () => { fireEvent.contextMenu(footer, { clientX: 900, clientY: 640 }) })
+  expect(screen.getByRole('menu')).toBeTruthy()
+})
