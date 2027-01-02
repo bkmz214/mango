@@ -1,6 +1,6 @@
 # Mango Music: starts everything needed for the app.
-#   .\start-all.ps1            start all services
-#   .\start-all.ps1 -App       also launch MangoMusic.exe
+#   .\scripts\start-all.ps1            start all services
+#   .\scripts\start-all.ps1 -App       also launch MangoMusic.exe
 #
 # ASCII only: Windows PowerShell 5.1 mangles UTF-8 in scripts.
 param(
@@ -8,7 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
+$root = Split-Path -Parent $PSScriptRoot
 $logs = "$root\.tmp"
 if (-not (Test-Path $logs)) { New-Item -ItemType Directory -Path $logs | Out-Null }
 

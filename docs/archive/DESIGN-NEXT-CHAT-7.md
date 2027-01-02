@@ -33,7 +33,7 @@
 | `tools/wave-catalog.mjs` | `tools/trend-store.test.mjs` |
 | `web/src/api.ts` | `tools/trend-boost.test.mjs` |
 | `web/src/mango/App2.tsx` | `tools/translit.test.mjs` |
-| `web/src/mango/tokens.css` | `docs/design-audit/after-90…96.png` (7 шт.) |
+| `web/src/mango/tokens.css` | `docs/design/audit/after-90…96.png` (7 шт.) |
 
 **Проверки, которые должны проходить:**
 
@@ -236,7 +236,7 @@ CH="/c/Users/bkmz214/AppData/Local/ms-playwright/chromium_headless_shell-1254/ch
 
 4. **Автоаудит вёрстки** на 1440 / 1280 / 980: клип, выход за вьюпорт, цели < 32 px,
    шрифт < 11 px.
-5. Скриншоты — в `docs/design-audit/`, номера продолжать с `after-97`.
+5. Скриншоты — в `docs/design/audit/`, номера продолжать с `after-97`.
 
 **Правила проверки, которые вывели кровью:**
 
@@ -301,7 +301,7 @@ CH="/c/Users/bkmz214/AppData/Local/ms-playwright/chromium_headless_shell-1254/ch
 | Каталог (SQLite) | `tools/catalog.mjs` |
 | Исключение сыгранного | `tools/wave-exclude.mjs` |
 | Тесты | `tools/*.test.mjs` (40 файлов, 370 тестов) |
-| Скриншоты | `docs/design-audit/` |
+| Скриншоты | `docs/design/audit/` |
 
 Данные: `data/catalog.db` (SQLite, 4854 трека + векторы), `data/listen.json`
 (события), `data/history.json`, `data/searches.json`, `data/catalog-playlists.json`,

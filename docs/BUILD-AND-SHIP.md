@@ -21,7 +21,7 @@ node tools/build-release.mjs --skip-ui  # без пересборки фронт
 |---|---|---|
 | `build/mango-hub.exe` | ~100 МБ | `node tools/build-hub-exe.mjs` |
 | `build/embedder/mango-embedder/` | ~106 МБ | `node tools/build-embedder-exe.mjs` |
-| `embedder/models/audio.onnx*` | 1.2 ГБ | `get-model-weights.ps1` |
+| `embedder/models/audio.onnx*` | 1.2 ГБ | `scripts/get-model-weights.ps1` |
 | `bin/` (ffmpeg, ffprobe, python) | 263 МБ | `node tools/fetch-runtime.mjs` |
 | `navidrome.exe` | 71 МБ | `node tools/fetch-navidrome.mjs` |
 | `navidrome-seed.db` | — | в git |
@@ -83,7 +83,7 @@ node tools/check-installed.mjs
   это деньгами, а не кодом.
 - **Автообновление.** `tauri-plugin-updater` не подключён: каждая правка — это
   новая разноска exe руками. Пока людей мало, дешевле так.
-- **Модели MuQ/torch (2.5–4 ГБ).** Скачиваются `get-model-weights.ps1` только под
+- **Модели MuQ/torch (2.5–4 ГБ).** Скачиваются `scripts/get-model-weights.ps1` только под
   VPN с HuggingFace. В поставке идёт ONNX-путь (`embedder/models/audio.onnx`),
   его хватает для векторов.
 - **Системный Node и Python.** Не нужны: `mango-hub.exe` и `mango-embedder.exe`

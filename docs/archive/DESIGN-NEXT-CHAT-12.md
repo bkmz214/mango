@@ -454,7 +454,7 @@ ocr delegate rule <файл…>             # чей чеклист примен
 | Сидинг каталога | `tools/catalog-seed.mjs`, `tools/catalog-artists.mjs` |
 | Досчёт векторов | `tools/catalog-embed.mjs` |
 | Тесты | `tools/*.test.mjs` (535 тестов) |
-| Скриншоты | `docs/design-audit/` |
+| Скриншоты | `docs/design/audit/` |
 | **Аудит 30.11** | **`docs/AUDIT-2026-11-30.md`** |
 
 Данные: `data/catalog.db`, `data/artist-graph.json`, `data/listen.json`,

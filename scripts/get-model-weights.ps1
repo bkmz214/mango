@@ -1,14 +1,14 @@
 # Downloads MuQ-MuLan weights (~2.5-4 GB) into .hf of this project.
 # RUN WITH VPN ON: large HuggingFace files fail on TLS handshake from this network.
 #
-#   .\get-model-weights.ps1
+#   .\scripts\get-model-weights.ps1
 #
 # If still slow, use the mirror:
-#   $env:HF_ENDPOINT='https://hf-mirror.com'; .\get-model-weights.ps1
+#   $env:HF_ENDPOINT='https://hf-mirror.com'; .\scripts\get-model-weights.ps1
 
 $ErrorActionPreference = 'Stop'
 
-$root = $PSScriptRoot
+$root = Split-Path -Parent $PSScriptRoot
 $env:HF_HOME = "$root\.hf"
 $py = "$root\embedder\.venv\Scripts\python.exe"
 

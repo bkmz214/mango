@@ -54,7 +54,7 @@
 
 | Коммит | Что |
 |---|---|
-| `8495c0a` | три направления главной: макеты + скриншоты в `docs/design-next/` |
+| `8495c0a` | три направления главной: макеты + скриншоты в `docs/design/next/` |
 | `e20039d` | направление C в коде: приветствие, градиентный акцент, карточки 196 px, заголовки 24 px |
 | `7a76654` | фильтр ИИ по тегам файла (`web/src/ai-tags.ts`) |
 | `71b03ce` | ручные пометки ИИ: меню трека, хаб `/ai-marks`, бейдж |
@@ -218,7 +218,7 @@ CH="/c/Users/bkmz214/AppData/Local/ms-playwright/chromium_headless_shell-1254/ch
 | Хаб (сервер) | `tools/hub-server.mjs` |
 | Ранжирование, источники | `tools/rank.mjs`, `tools/sources.mjs` |
 | Пометки ИИ | `tools/ai-marks.mjs`, `web/src/ai-tags.ts`, `web/src/ai-queue.ts` |
-| Макеты и скриншоты | `docs/design-next/` |
+| Макеты и скриншоты | `docs/design/next/` |
 
 Правится почти всё в двух файлах: `App2.tsx` + `tokens.css`.
 

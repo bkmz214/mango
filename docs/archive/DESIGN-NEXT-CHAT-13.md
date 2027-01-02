@@ -342,7 +342,7 @@ document.querySelectorAll('audio').forEach(a => { a.muted = true; a.pause() })
 | Мастер первого запуска | `web/src/mango/Setup.tsx` |
 | Настройки звука | `web/src/mango/HardwareSettings.tsx` |
 | Тесты | `tools/*.test.mjs` (564), `embedder/test_server.py` (8) |
-| Скриншоты | `docs/design-audit/` |
+| Скриншоты | `docs/design/audit/` |
 
 Данные: `data/catalog.db`, `data/artist-graph.json`, `data/listen.json`,
 `data/history.json`, `data/library-vectors.json`, `data/seed-vectors.json`,

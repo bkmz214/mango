@@ -178,7 +178,7 @@ CH="/c/Users/bkmz214/AppData/Local/ms-playwright/chromium_headless_shell-1254/ch
 Для замеров запросов удобно вешать хук на `window.fetch` через `Page.addScriptToEvaluateOnNewDocument`.
 
 4. **Автоаудит вёрстки** на 1440 / 1280 / 980: клип, выход за вьюпорт, цели < 32 px, шрифт < 11 px.
-5. Скриншоты — в `docs/design-audit/`, номера продолжать с `after-89`.
+5. Скриншоты — в `docs/design/audit/`, номера продолжать с `after-89`.
 
 **Правила проверки, которые вывели кровью:**
 
@@ -222,7 +222,7 @@ CH="/c/Users/bkmz214/AppData/Local/ms-playwright/chromium_headless_shell-1254/ch
 | Исключение сыгранного из выдачи | `tools/wave-exclude.mjs` |
 | Обложки | `tools/fix-covers.mjs` |
 | Тесты | `tools/*.test.mjs` (33 файла, 284 теста) |
-| Скриншоты | `docs/design-audit/` |
+| Скриншоты | `docs/design/audit/` |
 
 Данные: `data/catalog.db` (SQLite, 4705 треков + векторы), `data/listen.json` (события), `data/history.json` (20 недавних), `data/searches.json`, `data/library-vectors.json` (локальные), `data/seed-vectors.json`.
 

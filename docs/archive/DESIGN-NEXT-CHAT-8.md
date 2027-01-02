@@ -297,7 +297,7 @@ curl -s -X POST 'http://127.0.0.1:4540/grow'
 | Матрица векторов | `tools/vector-cache.mjs` |
 | Каталог (SQLite) | `tools/catalog.mjs` |
 | Тесты | `tools/*.test.mjs` (41 файл, 399 тестов) |
-| Скриншоты | `docs/design-audit/` |
+| Скриншоты | `docs/design/audit/` |
 | Замеры чата №7 | `docs/notes-2026-11-29-trends.md` |
 
 Данные: `data/catalog.db`, `data/artist-graph.json`, `data/listen.json`,

@@ -70,7 +70,7 @@ slxughter, VELER.** Это хардстайл/хардтекк/фо́нк. Вк�
 
 Локальные треки в UI: бейдж «в библиотеке», `reason` на карточке и в «Дальше
 в волне», раскладка не ломается на 1440/1280/980, локальный трек играет через
-`/audio?u=…:4533/rest/stream`. Скриншоты `docs/design-audit/after-97*`.
+`/audio?u=…:4533/rest/stream`. Скриншоты `docs/design/audit/after-97*`.
 
 ### `6737333` + чистка каталога — 4918 → 4731
 
@@ -450,7 +450,7 @@ document.querySelectorAll('audio').forEach(a => { a.muted = true; a.pause() })
 | Матрица векторов | `tools/vector-cache.mjs` |
 | Каталог (SQLite) | `tools/catalog.mjs` |
 | Тесты | `tools/*.test.mjs` (45 файлов, 457 тестов) |
-| Скриншоты | `docs/design-audit/` |
+| Скриншоты | `docs/design/audit/` |
 
 Данные: `data/catalog.db`, `data/artist-graph.json`, `data/listen.json`,
 `data/history.json`, `data/library-vectors.json`, `data/seed-vectors.json`,

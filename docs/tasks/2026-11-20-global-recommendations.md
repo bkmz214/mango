@@ -101,7 +101,7 @@ npm --prefix web run build && cargo build --release      # exe
   онлайн-артисты, фоновая сборка), волна (метки по месту, scope own/new), каталог
   (сидинг по артистам, фильтры мусора), локальные треки в профиле, обложки
   (каталог/дефолт/свои), свои обложки плейлистов.
-- Сервисы: `pwsh -File .\start-all.ps1` (Navidrome 4533, hub 4540, embedder 8090).
+- Сервисы: `pwsh -File .\scripts/start-all.ps1` (Navidrome 4533, hub 4540, embedder 8090).
   Приложение из сессии запускать через `Start-Process`, не через `&` внутри фонового job
   (иначе его убивает очистка дерева процессов).
 - `hub-server.mjs`, `api.ts` — CRLF; `App2.tsx`, `wave-catalog.mjs` — LF. Патчить

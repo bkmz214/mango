@@ -342,7 +342,7 @@ document.querySelectorAll('audio').forEach(a => { a.muted = true; a.pause() })
 | Матрица векторов | `tools/vector-cache.mjs` |
 | Каталог (SQLite) | `tools/catalog.mjs` |
 | Тесты | `tools/*.test.mjs` (48 файлов, 507 тестов) |
-| Скриншоты | `docs/design-audit/` |
+| Скриншоты | `docs/design/audit/` |
 
 Данные: `data/catalog.db`, `data/artist-graph.json`, `data/listen.json`,
 `data/history.json`, `data/library-vectors.json`, `data/seed-vectors.json`,

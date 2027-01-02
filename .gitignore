@@ -91,3 +91,6 @@ build/
 # Бинарники приложения (ffmpeg ~200 МБ, встроенный Python с yt-dlp ~46 МБ).
 # В git не едут: ставятся `node tools/fetch-runtime.mjs`.
 bin/
+
+# Локальный артефакт плеера
+track.m4a.json

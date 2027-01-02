@@ -174,7 +174,7 @@ CH="/c/Users/bkmz214/AppData/Local/ms-playwright/chromium_headless_shell-1254/ch
 
 4. **Автоаудит вёрстки** на 1440 / 1280 / 980: клип, выход за вьюпорт,
    цели < 32 px, шрифт < 11 px. Должно быть 0 замечаний.
-5. Скриншоты — в `docs/design-audit/`, номера продолжать с `after-80`.
+5. Скриншоты — в `docs/design/audit/`, номера продолжать с `after-80`.
 
 **Правила проверки, которые вывели кровью:**
 
@@ -222,7 +222,7 @@ CH="/c/Users/bkmz214/AppData/Local/ms-playwright/chromium_headless_shell-1254/ch
 | Обложки (подбор и вшивание) | `tools/fix-covers.mjs` + `.test.mjs` |
 | Порядок плейлистов | `tools/catalog-playlists.mjs` |
 | Тесты | `tools/*.test.mjs` |
-| Скриншоты | `docs/design-audit/` |
+| Скриншоты | `docs/design/audit/` |
 
 ---
 

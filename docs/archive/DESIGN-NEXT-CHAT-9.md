@@ -136,7 +136,7 @@ node tools/wave-eval.mjs       # замер вкуса, см. ниже
 играет через `/audio?u=…:4533/rest/stream`. `localCount` фронт по-прежнему
 не читает — поле есть в ответе, UI его не показывает.
 
-Скриншоты — `docs/design-audit/after-97*`.
+Скриншоты — `docs/design/audit/after-97*`.
 
 ---
 
@@ -370,7 +370,7 @@ curl -s 'http://127.0.0.1:4540/taste/profile'          # профиль вкус
 | Матрица векторов | `tools/vector-cache.mjs` |
 | Каталог (SQLite) | `tools/catalog.mjs` |
 | Тесты | `tools/*.test.mjs` (43 файла, 432 теста) |
-| Скриншоты | `docs/design-audit/` |
+| Скриншоты | `docs/design/audit/` |
 
 Данные: `data/catalog.db`, `data/artist-graph.json`, `data/listen.json`,
 `data/history.json`, `data/library-vectors.json`, `data/seed-vectors.json`,
