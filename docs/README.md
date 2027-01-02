@@ -7,7 +7,6 @@
 - [Дизайн и интерфейс](DESIGN-INSTRUCTIONS.md)
 - [Аудит интерфейса](DESIGN-AUDIT-UI-2026-11-28.md)
 - [Заметки для агентов](MANGO-AGENT.md)
-- [SoundCloud и Zapret](SOUNDCLOUD-ZAPRET.md)
 - [Пример конфигурации](config.example.json)
 - [Планы: готовность для других](PLAN-READY-FOR-OTHERS.md) и [станции](PLAN-STATIONS.md)
 - [Ссылки на треки](track-links.md)
